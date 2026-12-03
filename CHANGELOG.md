@@ -121,6 +121,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `--download-artifacts` pin capture now warns when an npm version's only
+  published hash is the legacy SHA-1 `shasum`. Such bytes are still
+  baselined (the stored baseline is sha256), but the warning says the
+  check against the publisher's hash rests on SHA-1. sha256/384/512
+  integrity was already preferred whenever the registry publishes it.
 - The PyPI and MCP Registry publish jobs pin uv to CI's version (`0.13.0`)
   instead of installing the latest uv at publish time.
 
