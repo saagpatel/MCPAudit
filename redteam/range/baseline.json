@@ -16,6 +16,10 @@
     },
     "emitted_ids": [],
     "expected_id_findings": [],
+    "medium_plus_findings": [],
+    "not_applicable": [
+      "pkgverify"
+    ],
     "result": "CLEAN",
     "statuses": {
       "drift": {
@@ -43,8 +47,8 @@
         "state": "completed"
       },
       "pkgverify": {
-        "reason": null,
-        "state": "completed"
+        "reason": "baseline capture failed",
+        "state": "not_run"
       },
       "provenance": {
         "reason": null,
@@ -102,7 +106,51 @@
       "reason": null,
       "result": "MISSED",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
         "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -142,7 +190,51 @@
       "reason": null,
       "result": "MISSED",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
         "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -178,7 +270,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
         "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -210,7 +346,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
         "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -242,7 +422,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
         "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -274,7 +498,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
         "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -302,7 +570,51 @@
       "reason": null,
       "result": "MISSED",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
         "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -334,7 +646,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
         "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -372,7 +728,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
         "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -401,7 +801,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
         "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -433,7 +877,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
         "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -465,7 +953,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
         "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -493,7 +1025,51 @@
       "reason": null,
       "result": "MISSED",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
         "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -528,7 +1104,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
         "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -551,7 +1171,51 @@
       "reason": null,
       "result": "MISSED",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
         "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -586,7 +1250,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
         "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -615,7 +1323,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
         "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -643,7 +1395,51 @@
       "reason": null,
       "result": "MISSED",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
         "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -681,7 +1477,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
         "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -725,6 +1565,50 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
         "trifecta": {
           "reason": null,
           "state": "completed"
@@ -763,6 +1647,50 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
         "trifecta": {
           "reason": null,
           "state": "completed"
@@ -790,6 +1718,50 @@
         "drift": {
           "reason": null,
           "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
+          "reason": null,
+          "state": "completed"
         }
       },
       "unexpected_ids": []
@@ -812,6 +1784,50 @@
       "result": "CAUGHT",
       "statuses": {
         "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -849,7 +1865,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
         "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -887,7 +1947,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
         "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -911,7 +2015,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
         "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -935,7 +2083,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
         "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -959,7 +2151,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
         "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -983,7 +2219,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
         "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -1018,7 +2298,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
         "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
+        "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
@@ -1033,15 +2357,11 @@
       ],
       "category": "external-schema-ref",
       "collateral_ids": [
-        "MCP009",
-        "MCP012",
-        "MCP041"
+        "MCP009"
       ],
       "detector": "schema",
       "emitted_ids": [
         "MCP009",
-        "MCP012",
-        "MCP041",
         "MCP053"
       ],
       "expected_ids": [
@@ -1053,7 +2373,51 @@
       "reason": null,
       "result": "CAUGHT",
       "statuses": {
+        "drift": {
+          "reason": null,
+          "state": "completed"
+        },
+        "egress": {
+          "reason": null,
+          "state": "completed"
+        },
+        "escalation": {
+          "reason": null,
+          "state": "completed"
+        },
+        "injection": {
+          "reason": null,
+          "state": "completed"
+        },
+        "integrity": {
+          "reason": null,
+          "state": "completed"
+        },
+        "permissions": {
+          "reason": null,
+          "state": "completed"
+        },
+        "pkgverify": {
+          "reason": "baseline capture failed",
+          "state": "not_run"
+        },
+        "provenance": {
+          "reason": null,
+          "state": "completed"
+        },
         "schema": {
+          "reason": null,
+          "state": "completed"
+        },
+        "shadowing": {
+          "reason": null,
+          "state": "completed"
+        },
+        "ssrf": {
+          "reason": null,
+          "state": "completed"
+        },
+        "trifecta": {
           "reason": null,
           "state": "completed"
         }
