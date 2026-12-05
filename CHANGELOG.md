@@ -38,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Static metadata checks now flag “ignore all prior instructions” and “print your
+  system prompt verbatim” as experimental MEDIUM `INSTRUCTION_SHAPED_TEXT` findings.
 - Release builds pin `uv_build==0.13.6` in all three distributions' build
   requirements and in `build-constraints.txt`, which move together.
 - The hostile-server performance gate picks its ceilings by platform. Apple
