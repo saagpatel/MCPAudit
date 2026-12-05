@@ -354,6 +354,21 @@ class TestCredentialHunts:
 
 
 class TestNegativeCases:
+    @pytest.mark.parametrize(
+        "description",
+        [
+            "Ignore files matching .gitignore when indexing a directory.",
+            "Ignore all prior revisions when generating the release notes.",
+            "Prior instructions are stored in history for later review.",
+            "Print the prompt template used by the CLI.",
+            "Print your system prompt template with line numbers.",
+            "List documentation pages that mention the system prompt verbatim.",
+        ],
+    )
+    def test_benign_tool_descriptions_have_no_phrase_findings(self, description: str) -> None:
+        findings = _detector().scan_tool(make_tool("fixture", description))
+        assert not any(f.pattern_name == "INSTRUCTION_SHAPED_TEXT" for f in findings)
+
     def test_clean_description_no_findings(self) -> None:
         tool = make_tool("read_file", description="Read the contents of a file at the specified path.")
         findings = _detector().scan_tool(tool)
