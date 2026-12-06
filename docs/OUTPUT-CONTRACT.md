@@ -505,9 +505,8 @@ over the opt-in. `check` accepts the opt-in only with `--connect` or
 `--connect-all`. Legacy `scan --connect-project-configs` is refused
 by the interceptor. `pin`, pin refresh, and all `serve` tools use the
 same project-skipping default. Workstation entries connect by default in the
-library, CLI `watch`, `pin`, and the `serve` tools listed as connecting in
-[`serve` tool reach](#serve-tool-reach); `scan_mcp_servers` is static unless
-called with `connect=true`.
+library and CLI `watch` and `pin`. The [`serve` scan and lookup tools](#serve-tool-reach)
+connect to workstation entries only with `connect=true`.
 A project-only scan that skips all entries has `connection_mode: "skipped"`;
 a mixed scan that attempts workstation connections has `"attempted"`.
 
@@ -535,18 +534,22 @@ no audit-report field or `schema_version` changes.
 
 ### `serve` tool reach
 
-From 3.0, `scan_mcp_servers` is static by default: its `connect` argument
-defaults to `false`, so a call without arguments reads configuration and
-connects to no server. `connect=true` connects to workstation-scope servers;
-`skip_connect=true` always disables connections, even with `connect=true`. The
-report shape is unchanged. Every other tool keeps its 2.x reach, and its
-description states it:
+`scan_mcp_servers` and the lookup tools default to `connect=false` and review
+configuration without connecting. With `connect=true`, they can start configured
+stdio programs or contact configured endpoints for discovered workstation-scope
+servers. Project-scope entries are never connected by `serve`. For
+`scan_mcp_servers`, `skip_connect=true` always disables connections.
 
 | Reach | Tools |
 |---|---|
-| Connects to workstation-scope servers | `get_high_risk_servers`, `check_server` (the named server only), `get_injection_findings`, `get_ssrf_findings`, `get_trifecta_findings`, `get_shadowing_findings`, `get_escalation_findings`, `get_provenance_findings` |
+| Static by default. Connects to workstation-scope servers with `connect=true` | `scan_mcp_servers`, `get_high_risk_servers`, `check_server` (the named server only), `get_injection_findings`, `get_ssrf_findings`, `get_trifecta_findings`, `get_shadowing_findings`, `get_escalation_findings`, `get_provenance_findings` |
 | Static, no network | `list_discovered_servers`, `get_integrity_findings` |
 | Static toward MCP servers; contacts npm/PyPI registries only | `get_package_verify_findings`, `get_artifact_verify_findings` |
+
+The lookup tools return a `static_result` warning with `check: "connection"`
+when `connect` is omitted or `false`. Its message explains the tool's coverage
+without a live listing. Launch-config provenance can still compare configuration
+against a saved pin snapshot, and trifecta findings can use configuration evidence.
 
 Tools that run pin-dependent checks (`check_server`, and the escalation,
 provenance, integrity, package-verify and artifact-verify findings) return a

@@ -140,7 +140,9 @@ See `examples/policies/shadowing-aware-ci.yaml` for a complete example.
 
 The MCP server exposed by `mcp-audit serve` includes a `get_shadowing_findings`
 tool that runs a fresh scan with `shadow_check=True` and returns findings as
-JSON.
+JSON. The default scan is static. Pass `connect=true` to obtain live tool
+listings from workstation-scope servers. This can start configured stdio
+programs or contact configured endpoints.
 
 ## False-Positive Notes
 
