@@ -424,7 +424,7 @@ async def test_serve_check_server_verifies_saved_pin(
         )
 
     monkeypatch.setattr(ServerConnector, "connect", connect)
-    result = await server._build_mcp_server().call_tool("check_server", {"name": "fixture"})
+    result = await server._build_mcp_server().call_tool("check_server", {"name": "fixture", "connect": True})
     payload = json.loads(result.structured_content["result"])
     assert payload["pin_verification"]["state"] == "verified"
     assert payload["drift_findings"] == []

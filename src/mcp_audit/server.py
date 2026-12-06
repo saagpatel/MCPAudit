@@ -110,7 +110,11 @@ async def _scan(
                 "which can start configured stdio programs or contact configured endpoints."
             ),
         )
-        return report.model_copy(update={"warnings": [*report.warnings, warning]})
+        warnings = sorted(
+            [*report.warnings, warning],
+            key=lambda item: (tuple(sorted(item.servers)), item.code, item.message),
+        )
+        return report.model_copy(update={"warnings": warnings})
     return report
 
 
@@ -414,7 +418,6 @@ def _build_mcp_server() -> Any:
         """
         report = await _scan(
             ScanOptions(skip_connect=not connect, provenance_check=True),
-            static_note="Provenance compares launch configuration with the saved pin snapshot.",
         )
         report = report.redacted()
         all_findings = []

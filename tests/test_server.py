@@ -496,9 +496,9 @@ async def test_findings_tools_thread_flags_and_wrap_findings_with_warnings(
 
     assert set(payload) == {"findings", "warnings"}
     assert payload["findings"] == []
-    assert [warning["code"] for warning in payload["warnings"]] == (
-        ["static_result"] if allows_connect else []
-    )
+    # Provenance reads launch config and pins only, so a static run is complete: no note.
+    expects_note = allows_connect and tool_name != "get_provenance_findings"
+    assert [warning["code"] for warning in payload["warnings"]] == (["static_result"] if expects_note else [])
     options = seen["options"]
     assert getattr(options, flag) is True
     assert options.skip_connect is True
@@ -523,11 +523,10 @@ async def test_findings_tools_surface_coverage_warnings(monkeypatch: pytest.Monk
     app = _build_mcp_server()
     payload = _tool_json(await app.call_tool("get_provenance_findings", {}))
     assert payload["findings"] == []
-    emitted, static = payload["warnings"]
+    [emitted] = payload["warnings"]
     assert emitted["code"] == "pin_baseline_missing"
     assert emitted["check"] == "provenance_check"
     assert emitted["servers"] == []
-    assert static["code"] == "static_result"
 
 
 @pytest.mark.anyio

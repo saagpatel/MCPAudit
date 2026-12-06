@@ -229,7 +229,9 @@ async def test_every_serve_tool_skips_project(workspace: Path, monkeypatch: pyte
     monkeypatch.setattr(ServerConnector, "connect", unexpected_connect)
     app = _build_mcp_server()
     for tool in await app.list_tools():
-        args = {"name": "fixture"} if tool.name == "check_server" else {}
+        args: dict[str, object] = {"name": "fixture"} if tool.name == "check_server" else {}
+        if "connect" in (tool.input_schema.get("properties") or {}):
+            args["connect"] = True
         result = await app.call_tool(tool.name, args)
         assert not result.is_error, tool.name
         assert not sentinel.exists(), tool.name

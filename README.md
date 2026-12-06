@@ -18,15 +18,12 @@ not that a server is malicious or unsafe.
 
 > [!IMPORTANT]
 > The package is `mcp-audits`; the command is `mcp-audit`.
-> The default check is static. `check --connect` and `--connect-all` can start
-> configured local programs or contact configured endpoints. Legacy `scan` never
-> connects: it refuses connecting forms with exit 2 before discovery. Package
-> verification, downloads, and LLM analysis are separate opt-in operations.
-> The `mcp-audit serve` scan and lookup tools also default to static review.
-> Pass `connect=true` to probe workstation-scope servers. See the
-> [server tool reach contract](docs/OUTPUT-CONTRACT.md#serve-tool-reach).
-> MCPAudit does not edit configs, and reports environment variable key names,
-> never their values. Review generated reports before sharing them.
+> The default check is static, as are [`serve` tools](docs/OUTPUT-CONTRACT.md#serve-tool-reach) without `connect=true`.
+> `check --connect` and `--connect-all` can start configured local programs or
+> contact configured endpoints. Legacy `scan` never connects: it refuses
+> connecting forms with exit 2 before discovery. Package verification, downloads,
+> and LLM analysis are separate opt-in operations. MCPAudit does not edit configs,
+> and reports environment variable key names, never their values. Review generated reports before sharing them.
 
 ## Try it
 
