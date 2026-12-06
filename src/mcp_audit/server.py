@@ -84,7 +84,12 @@ def _install_to_config(config_path: Path, server_name: str = "mcp-audit") -> boo
             temporary_path.unlink(missing_ok=True)
 
 
-async def _scan(options: ScanOptions, *, servers: list[ServerConfig] | None = None) -> AuditReport:
+async def _scan(
+    options: ScanOptions,
+    *,
+    servers: list[ServerConfig] | None = None,
+    static_note: str | None = None,
+) -> AuditReport:
     """Run the scan engine with the user's override file loaded.
 
     Forward an explicit server list unchanged so the engine skips discovery.
@@ -94,7 +99,19 @@ async def _scan(options: ScanOptions, *, servers: list[ServerConfig] | None = No
     from mcp_audit.overrides import OverrideApplier, load_override_config
 
     applier = OverrideApplier(load_override_config())
-    return await run_scan(options, servers=servers, override_applier=applier)
+    report = await run_scan(options, servers=servers, override_applier=applier)
+    if options.skip_connect and static_note is not None:
+        warning = ScanWarning(
+            code="static_result",
+            check="connection",
+            message=(
+                f"Static result: no server was started or contacted. {static_note} "
+                "Pass connect=true to enable live probing of workstation-scope servers, "
+                "which can start configured stdio programs or contact configured endpoints."
+            ),
+        )
+        return report.model_copy(update={"warnings": [*report.warnings, warning]})
+    return report
 
 
 def _findings_payload(report: AuditReport, findings: list[dict[str, Any]]) -> str:
@@ -157,17 +174,20 @@ def _build_mcp_server() -> Any:
         return report.model_dump_json(indent=2)
 
     @app.tool()  # type: ignore[untyped-decorator]
-    async def get_high_risk_servers() -> Annotated[CallToolResult, _ListToolPayload]:
+    async def get_high_risk_servers(connect: bool = False) -> Annotated[CallToolResult, _ListToolPayload]:
         """Return servers with composite risk score ≥ 7.0 as a JSON list of name/score objects.
 
-        Reach: connects to every discovered workstation-scope MCP server, which can start
-        configured local programs or contact configured endpoints. Project-scope entries
-        are not connected and are reported as `project_config_not_connected` warnings.
+        Reach: static by default. Pass connect=true to connect to discovered workstation-scope
+        servers, which can start configured stdio programs or contact configured endpoints.
+        Project-scope entries are never connected and are reported as `project_config_not_connected` warnings.
 
         Coverage warnings, including project_config_not_connected, are in
         structuredContent.warnings and a second text block alongside the list.
         """
-        report = await _scan(ScanOptions())
+        report = await _scan(
+            ScanOptions(skip_connect=not connect),
+            static_note="Risk scores use configuration and overrides without live tool metadata.",
+        )
         report = report.redacted()
         high_risk: list[dict[str, object]] = [
             {"name": a.server.name, "score": a.risk_score.composite if a.risk_score else 0.0}
@@ -177,12 +197,12 @@ def _build_mcp_server() -> Any:
         return _list_payload(report, high_risk)
 
     @app.tool()  # type: ignore[untyped-decorator]
-    async def check_server(name: str) -> str:
+    async def check_server(name: str, connect: bool = False) -> str:
         """Audit one uniquely named server, including its pin check. Returns JSON audit result.
 
-        Reach: connects to the named server when it is workstation-scope, which can start
-        its configured local program or contact its configured endpoint. A project-scope
-        entry is not connected and is reported as a `project_config_not_connected` warning.
+        Reach: static by default. Pass connect=true to connect to the named workstation-scope
+        server, which can start its configured stdio program or contact its configured endpoint.
+        A project-scope entry is never connected and is reported as a `project_config_not_connected` warning.
         A withheld pin baseline (`pin_baseline_withheld`) appears as partial coverage in
         `warnings`, not as a tool failure.
         """
@@ -202,21 +222,28 @@ def _build_mcp_server() -> Any:
                 f"Server '{name}' is ambiguous: {len(matches)} discovered entries share this name"
             )
 
-        report = await _scan(ScanOptions(pin_check=True), servers=[matches[0]])
+        report = await _scan(
+            ScanOptions(skip_connect=not connect, pin_check=True),
+            servers=[matches[0]],
+            static_note="Tool metadata and pin drift checks that need a live tool listing are omitted.",
+        )
         report = report.redacted()
         payload = report.audits[0].model_dump(mode="json")
         payload["warnings"] = [warning.model_dump() for warning in report.warnings]
         return json.dumps(payload, indent=2)
 
     @app.tool()  # type: ignore[untyped-decorator]
-    async def get_injection_findings() -> str:
+    async def get_injection_findings(connect: bool = False) -> str:
         """Return all prompt injection findings across all servers. Returns JSON `{findings, warnings}`.
 
-        Reach: connects to every discovered workstation-scope MCP server, which can start
-        configured local programs or contact configured endpoints. Project-scope entries
-        are not connected and are reported as `project_config_not_connected` warnings.
+        Reach: static by default. Pass connect=true to connect to discovered workstation-scope
+        servers, which can start configured stdio programs or contact configured endpoints.
+        Project-scope entries are never connected and are reported as `project_config_not_connected` warnings.
         """
-        report = await _scan(ScanOptions(inject_check=True))
+        report = await _scan(
+            ScanOptions(skip_connect=not connect, inject_check=True),
+            static_note="Injection findings require live tool, prompt, or resource metadata.",
+        )
         report = report.redacted()
         all_findings = []
         for audit in report.audits:
@@ -237,14 +264,17 @@ def _build_mcp_server() -> Any:
         return _findings_payload(report, all_findings)
 
     @app.tool()  # type: ignore[untyped-decorator]
-    async def get_ssrf_findings() -> str:
+    async def get_ssrf_findings(connect: bool = False) -> str:
         """Return all SSRF findings across all servers. Returns JSON `{findings, warnings}`.
 
-        Reach: connects to every discovered workstation-scope MCP server, which can start
-        configured local programs or contact configured endpoints. Project-scope entries
-        are not connected and are reported as `project_config_not_connected` warnings.
+        Reach: static by default. Pass connect=true to connect to discovered workstation-scope
+        servers, which can start configured stdio programs or contact configured endpoints.
+        Project-scope entries are never connected and are reported as `project_config_not_connected` warnings.
         """
-        report = await _scan(ScanOptions(ssrf_check=True))
+        report = await _scan(
+            ScanOptions(skip_connect=not connect, ssrf_check=True),
+            static_note="SSRF findings require live tool or resource metadata.",
+        )
         report = report.redacted()
         all_findings = []
         for audit in report.audits:
@@ -263,14 +293,17 @@ def _build_mcp_server() -> Any:
         return _findings_payload(report, all_findings)
 
     @app.tool()  # type: ignore[untyped-decorator]
-    async def get_trifecta_findings() -> str:
+    async def get_trifecta_findings(connect: bool = False) -> str:
         """Return per-server and fleet-level lethal-trifecta findings. Returns JSON `{findings, warnings}`.
 
-        Reach: connects to every discovered workstation-scope MCP server, which can start
-        configured local programs or contact configured endpoints. Project-scope entries
-        are not connected and are reported as `project_config_not_connected` warnings.
+        Reach: static by default. Pass connect=true to connect to discovered workstation-scope
+        servers, which can start configured stdio programs or contact configured endpoints.
+        Project-scope entries are never connected and are reported as `project_config_not_connected` warnings.
         """
-        report = await _scan(ScanOptions(trifecta_check=True))
+        report = await _scan(
+            ScanOptions(skip_connect=not connect, trifecta_check=True),
+            static_note="Trifecta findings use configuration evidence only, without live metadata.",
+        )
         report = report.redacted()
         all_findings = []
         for audit in report.audits:
@@ -303,14 +336,17 @@ def _build_mcp_server() -> Any:
         return _findings_payload(report, all_findings)
 
     @app.tool()  # type: ignore[untyped-decorator]
-    async def get_shadowing_findings() -> str:
+    async def get_shadowing_findings(connect: bool = False) -> str:
         """Return all cross-server tool-name shadowing findings. Returns JSON `{findings, warnings}`.
 
-        Reach: connects to every discovered workstation-scope MCP server, which can start
-        configured local programs or contact configured endpoints. Project-scope entries
-        are not connected and are reported as `project_config_not_connected` warnings.
+        Reach: static by default. Pass connect=true to connect to discovered workstation-scope
+        servers, which can start configured stdio programs or contact configured endpoints.
+        Project-scope entries are never connected and are reported as `project_config_not_connected` warnings.
         """
-        report = await _scan(ScanOptions(shadow_check=True))
+        report = await _scan(
+            ScanOptions(skip_connect=not connect, shadow_check=True),
+            static_note="Shadowing findings require live tool listings.",
+        )
         report = report.redacted()
         all_findings = []
         for f in report.shadowing_findings:
@@ -327,19 +363,22 @@ def _build_mcp_server() -> Any:
         return _findings_payload(report, all_findings)
 
     @app.tool()  # type: ignore[untyped-decorator]
-    async def get_escalation_findings() -> str:
+    async def get_escalation_findings(connect: bool = False) -> str:
         """Return capability-escalation findings vs the pin baseline. Returns JSON `{findings, warnings}`.
 
-        Reach: connects to every discovered workstation-scope MCP server, which can start
-        configured local programs or contact configured endpoints. Project-scope entries
-        are not connected and are reported as `project_config_not_connected` warnings.
+        Reach: static by default. Pass connect=true to connect to discovered workstation-scope
+        servers, which can start configured stdio programs or contact configured endpoints.
+        Project-scope entries are never connected and are reported as `project_config_not_connected` warnings.
 
         Requires a pin baseline (run `mcp-audit pin` first); without pins `findings` is
         empty and `warnings` carries a `pin_baseline_missing` entry explaining why.
         A withheld pin baseline (`pin_baseline_withheld`) appears as partial coverage in
         `warnings`, not as a tool failure.
         """
-        report = await _scan(ScanOptions(escalation_check=True))
+        report = await _scan(
+            ScanOptions(skip_connect=not connect, escalation_check=True),
+            static_note="Capability-escalation findings require a live tool listing and a pin baseline.",
+        )
         report = report.redacted()
         all_findings = []
         for audit in report.audits:
@@ -360,12 +399,12 @@ def _build_mcp_server() -> Any:
         return _findings_payload(report, all_findings)
 
     @app.tool()  # type: ignore[untyped-decorator]
-    async def get_provenance_findings() -> str:
+    async def get_provenance_findings(connect: bool = False) -> str:
         """Return launch-config provenance drift vs the pin baseline. Returns JSON `{findings, warnings}`.
 
-        Reach: connects to every discovered workstation-scope MCP server, which can start
-        configured local programs or contact configured endpoints. Project-scope entries
-        are not connected and are reported as `project_config_not_connected` warnings.
+        Reach: static by default. Pass connect=true to connect to discovered workstation-scope
+        servers, which can start configured stdio programs or contact configured endpoints.
+        Project-scope entries are never connected and are reported as `project_config_not_connected` warnings.
 
         Requires a pin baseline with a config snapshot (run `mcp-audit pin` first); without one
         `findings` is empty and `warnings` carries a `pin_baseline_missing` or
@@ -373,7 +412,10 @@ def _build_mcp_server() -> Any:
         A withheld pin baseline (`pin_baseline_withheld`) appears as partial coverage in
         `warnings`, not as a tool failure.
         """
-        report = await _scan(ScanOptions(provenance_check=True))
+        report = await _scan(
+            ScanOptions(skip_connect=not connect, provenance_check=True),
+            static_note="Provenance compares launch configuration with the saved pin snapshot.",
+        )
         report = report.redacted()
         all_findings = []
         for audit in report.audits:

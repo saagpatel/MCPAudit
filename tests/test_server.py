@@ -285,14 +285,19 @@ class TestBuildMcpServer:
             "get_provenance_findings",
         ],
     )
-    def test_connecting_tool_descriptions_state_connection_reach(self, tool_name: str) -> None:
+    def test_lookup_tools_default_to_static_and_state_connection_reach(self, tool_name: str) -> None:
         tools = asyncio.run(_build_mcp_server().list_tools())
-        description = next(tool for tool in tools if tool.name == tool_name).description
+        tool = next(tool for tool in tools if tool.name == tool_name)
+        connect = tool.input_schema["properties"]["connect"]
+        assert connect["type"] == "boolean"
+        assert connect["default"] is False
+        assert "connect" not in tool.input_schema.get("required", [])
+        description = tool.description
         assert description is not None
-        assert "Reach: connects to" in description
-        assert "start" in description and "endpoint" in description
+        assert "Reach: static by default" in description
+        assert "connect=true" in description and "workstation-scope" in description
+        assert "start" in description and "stdio" in description and "endpoint" in description
         assert "project_config_not_connected" in description
-        assert "static" not in description
 
     @pytest.mark.parametrize(
         ("tool_name", "registry"),
@@ -343,7 +348,6 @@ class TestBuildMcpServer:
 
 @pytest.mark.anyio
 async def test_get_injection_findings_uses_connected_scan(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, object] = {}
     finding = InjectionFinding(
         tool_name="evil_tool",
         severity=InjectionSeverity.HIGH,
@@ -369,16 +373,9 @@ async def test_get_injection_findings_uses_connected_scan(monkeypatch: pytest.Mo
         scan_duration_seconds=0.01,
     )
 
-    async def fake_run_scan(options: ScanOptions, **kwargs: object) -> AuditReport:
-        seen["options"] = options
-        return report
-
-    import mcp_audit.server as server_module
-
-    monkeypatch.setattr(server_module, "run_scan", fake_run_scan)
-
+    seen = _stub_run_scan(monkeypatch, report)
     app = _build_mcp_server()
-    payload = _tool_json(await app.call_tool("get_injection_findings", {}))
+    payload = _tool_json(await app.call_tool("get_injection_findings", {"connect": True}))
 
     options = seen["options"]
     assert isinstance(options, ScanOptions)
@@ -421,14 +418,9 @@ async def test_get_injection_findings_preserves_redacted_instruction_evidence(
         findings[0].hunt_targets.append("password=synthetic-value")
         findings[0].field_path = "/description/password=synthetic-value"
 
-    async def fake_run_scan(options: ScanOptions, **kwargs: object) -> AuditReport:
-        assert options.inject_check
-        return report
-
-    import mcp_audit.server as server_module
-
-    monkeypatch.setattr(server_module, "run_scan", fake_run_scan)
-    payload = _tool_json(await _build_mcp_server().call_tool("get_injection_findings", {}))
+    seen = _stub_run_scan(monkeypatch, report)
+    payload = _tool_json(await _build_mcp_server().call_tool("get_injection_findings", {"connect": True}))
+    assert seen["options"].inject_check
     finding = payload["findings"][0]
     assert finding["pattern"] == "INSTRUCTION_SHAPED_TEXT"
     assert finding["severity"] == "medium"
@@ -480,20 +472,21 @@ def _stub_run_scan(monkeypatch: pytest.MonkeyPatch, report: AuditReport) -> dict
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("tool_name", "flag", "expect_skip_connect"),
+    ("tool_name", "flag", "allows_connect"),
     [
-        ("get_ssrf_findings", "ssrf_check", False),
-        ("get_trifecta_findings", "trifecta_check", False),
-        ("get_shadowing_findings", "shadow_check", False),
-        ("get_escalation_findings", "escalation_check", False),
-        ("get_provenance_findings", "provenance_check", False),
-        ("get_integrity_findings", "integrity_check", True),
-        ("get_package_verify_findings", "verify_artifacts", True),
-        ("get_artifact_verify_findings", "download_artifacts", True),
+        ("get_injection_findings", "inject_check", True),
+        ("get_ssrf_findings", "ssrf_check", True),
+        ("get_trifecta_findings", "trifecta_check", True),
+        ("get_shadowing_findings", "shadow_check", True),
+        ("get_escalation_findings", "escalation_check", True),
+        ("get_provenance_findings", "provenance_check", True),
+        ("get_integrity_findings", "integrity_check", False),
+        ("get_package_verify_findings", "verify_artifacts", False),
+        ("get_artifact_verify_findings", "download_artifacts", False),
     ],
 )
 async def test_findings_tools_thread_flags_and_wrap_findings_with_warnings(
-    monkeypatch: pytest.MonkeyPatch, tool_name: str, flag: str, expect_skip_connect: bool
+    monkeypatch: pytest.MonkeyPatch, tool_name: str, flag: str, allows_connect: bool
 ) -> None:
     """Every findings tool must enable its check flag and return `{findings, warnings}`."""
     seen = _stub_run_scan(monkeypatch, _report_with([]))
@@ -501,10 +494,20 @@ async def test_findings_tools_thread_flags_and_wrap_findings_with_warnings(
     app = _build_mcp_server()
     payload = _tool_json(await app.call_tool(tool_name, {}))
 
-    assert payload == {"findings": [], "warnings": []}
+    assert set(payload) == {"findings", "warnings"}
+    assert payload["findings"] == []
+    assert [warning["code"] for warning in payload["warnings"]] == (
+        ["static_result"] if allows_connect else []
+    )
     options = seen["options"]
     assert getattr(options, flag) is True
-    assert options.skip_connect is expect_skip_connect
+    assert options.skip_connect is True
+
+    if allows_connect:
+        payload = _tool_json(await app.call_tool(tool_name, {"connect": True}))
+        assert payload == {"findings": [], "warnings": []}
+        assert getattr(seen["options"], flag) is True
+        assert seen["options"].skip_connect is False
 
 
 @pytest.mark.anyio
@@ -520,10 +523,11 @@ async def test_findings_tools_surface_coverage_warnings(monkeypatch: pytest.Monk
     app = _build_mcp_server()
     payload = _tool_json(await app.call_tool("get_provenance_findings", {}))
     assert payload["findings"] == []
-    [emitted] = payload["warnings"]
+    emitted, static = payload["warnings"]
     assert emitted["code"] == "pin_baseline_missing"
     assert emitted["check"] == "provenance_check"
     assert emitted["servers"] == []
+    assert static["code"] == "static_result"
 
 
 @pytest.mark.anyio
@@ -556,7 +560,9 @@ async def test_pin_check_tools_report_withheld_baseline_as_warning_not_failure(
     )
     monkeypatch.setattr(server_module, "discover_all_configs", lambda *args: [target])
 
-    arguments = {"name": "target"} if tool_name == "check_server" else {}
+    arguments: dict[str, object] = {"name": "target"} if tool_name == "check_server" else {}
+    if tool_name in {"check_server", "get_escalation_findings", "get_provenance_findings"}:
+        arguments["connect"] = True
     result = await _build_mcp_server().call_tool(tool_name, arguments)
     assert getattr(result, "is_error", False) is False
     payload = _tool_json(result)
@@ -666,15 +672,16 @@ async def test_get_high_risk_servers_filters_by_composite_and_retains_list_contr
         if with_warning
         else []
     )
-    _stub_run_scan(monkeypatch, _report_with(audits, warnings=warnings))
+    seen = _stub_run_scan(monkeypatch, _report_with(audits, warnings=warnings))
 
     app = _build_mcp_server()
-    result = await app.call_tool("get_high_risk_servers", {})
+    result = await app.call_tool("get_high_risk_servers", {"connect": True})
     payload = _tool_json(result)
 
     assert isinstance(payload, list)
     assert payload == [{"name": "risky", "score": 9.1}]
     assert payload[0]["name"] == "risky"
+    assert seen["options"].skip_connect is False
     assert result.structured_content["warnings"] == [warning.model_dump() for warning in warnings]
 
 
@@ -691,7 +698,8 @@ async def test_list_tools_return_empty_list_with_coverage_warning(
     _stub_run_scan(monkeypatch, _report_with([], warnings=[warning]))
     monkeypatch.setattr(server_module, "discover_all_configs", lambda *args: [])
     app = _build_mcp_server()
-    result = await app.call_tool(tool_name, {})
+    arguments = {"connect": True} if tool_name == "get_high_risk_servers" else {}
+    result = await app.call_tool(tool_name, arguments)
     assert _tool_json(result) == []
     assert result.structured_content["warnings"] == [warning.model_dump()]
     assert json.loads(result.content[0].text) == []
@@ -736,7 +744,15 @@ async def test_all_audit_tools_preserve_project_connection_warning(
     )
     _stub_run_scan(monkeypatch, _report_with([audit], warnings=[warning]))
     monkeypatch.setattr(server_module, "discover_all_configs", lambda *args: [config])
-    arguments = {"name": config.name} if tool_name == "check_server" else {}
+    arguments: dict[str, object] = {"name": config.name} if tool_name == "check_server" else {}
+    if tool_name not in {
+        "scan_mcp_servers",
+        "list_discovered_servers",
+        "get_integrity_findings",
+        "get_package_verify_findings",
+        "get_artifact_verify_findings",
+    }:
+        arguments["connect"] = True
     result = await _build_mcp_server().call_tool(tool_name, arguments)
     payload = _tool_json(result)
     if tool_name in {"get_high_risk_servers", "list_discovered_servers"}:
@@ -780,7 +796,8 @@ async def test_list_tools_report_real_project_skip_without_connecting(
     monkeypatch.setattr(overrides_module, "load_override_config", lambda: OverrideConfig())
     monkeypatch.setattr(ServerConnector, "connect", unexpected_connect)
 
-    result = await _build_mcp_server().call_tool(tool_name, {})
+    arguments = {"connect": True} if tool_name == "get_high_risk_servers" else {}
+    result = await _build_mcp_server().call_tool(tool_name, arguments)
     [warning] = result.structured_content["warnings"]
     assert warning["code"] == "project_config_not_connected"
     assert warning["check"] == "connection"
@@ -879,7 +896,9 @@ async def test_check_server_dispatches_only_unique_exact_target(
     monkeypatch.setattr(ServerConnector, "connect", record_connect)
     monkeypatch.setattr(overrides_module, "load_override_config", lambda: OverrideConfig())
 
-    payload = _tool_json(await _build_mcp_server().call_tool("check_server", {"name": "Target"}))
+    payload = _tool_json(
+        await _build_mcp_server().call_tool("check_server", {"name": "Target", "connect": True})
+    )
 
     assert len(attempts) == 1
     assert attempts[0].name == "Target"
@@ -902,7 +921,7 @@ async def test_check_server_unknown_name_is_a_tool_error(monkeypatch: pytest.Mon
     attempts = _record_named_scan(monkeypatch, [make_server_config(name="Target")])
 
     with pytest.raises(ToolError, match="not found"):
-        await _build_mcp_server().call_tool("check_server", {"name": name})
+        await _build_mcp_server().call_tool("check_server", {"name": name, "connect": True})
     assert attempts == []
 
 
@@ -923,7 +942,7 @@ async def test_check_server_rejects_ambiguous_name_before_connecting(
     attempts = _record_named_scan(monkeypatch, [first, second])
 
     with pytest.raises(ToolError, match="ambiguous") as excinfo:
-        await _build_mcp_server().call_tool("check_server", {"name": "shared"})
+        await _build_mcp_server().call_tool("check_server", {"name": "shared", "connect": True})
     assert attempts == []
     assert first.command is not None
     assert first.command not in str(excinfo.value)
@@ -942,7 +961,7 @@ async def test_check_server_rejects_incomplete_discovery_before_connecting(
     attempts = _record_named_scan(monkeypatch, servers, parse_errors=errors)
 
     with pytest.raises(ToolError, match="discovery is incomplete") as excinfo:
-        await _build_mcp_server().call_tool("check_server", {"name": "target"})
+        await _build_mcp_server().call_tool("check_server", {"name": "target", "connect": True})
     assert attempts == []
     assert "SENSITIVE_CANARY" not in str(excinfo.value)
 
@@ -961,7 +980,9 @@ async def test_check_server_preserves_selected_connection_failure(
         ),
     )
 
-    payload = _tool_json(await _build_mcp_server().call_tool("check_server", {"name": "target"}))
+    payload = _tool_json(
+        await _build_mcp_server().call_tool("check_server", {"name": "target", "connect": True})
+    )
     assert attempts == [target]
     assert payload["connection_status"] == status
     assert payload["connection_error"] == "synthetic"
@@ -984,7 +1005,9 @@ async def test_check_server_keeps_user_overrides(monkeypatch: pytest.MonkeyPatch
         overrides=overrides,
     )
 
-    payload = _tool_json(await _build_mcp_server().call_tool("check_server", {"name": "target"}))
+    payload = _tool_json(
+        await _build_mcp_server().call_tool("check_server", {"name": "target", "connect": True})
+    )
     assert attempts == [target]
     assert any(
         finding["category"] == "file_read" and finding["source_trust"] == "operator_override"
