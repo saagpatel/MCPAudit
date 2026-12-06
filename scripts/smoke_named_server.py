@@ -140,8 +140,10 @@ class WireSession:
         schema = tool["inputSchema"]
         assert schema["type"] == "object"
         assert schema["required"] == ["name"]
-        assert set(schema["properties"]) == {"name"}
+        assert set(schema["properties"]) == {"name", "connect"}
         assert schema["properties"]["name"]["type"] == "string"
+        assert schema["properties"]["connect"]["type"] == "boolean"
+        assert schema["properties"]["connect"]["default"] is False
 
     async def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self.request("tools/call", {"name": name, "arguments": arguments})
@@ -364,7 +366,12 @@ async def run_case(executable: Path, mock: Path, case: str) -> int:
                     assert report["servers_discovered"] == 2 and report["servers_connected"] == 0
                     assert all(audit["connection_status"] == "skipped" for audit in report["audits"])
             elif case in {"unique", "override", "failed", "timeout"}:
-                audit = payload(await session.call("check_server", {"name": "Target"}))
+                # Static by default: the named server is described without being started.
+                static = payload(await session.call("check_server", {"name": "Target"}))
+                assert static["connection_status"] == "skipped"
+                assert any(warning["code"] == "static_result" for warning in static["warnings"])
+                assert startup_counts(markers) == [0, 0], (case, startup_counts(markers))
+                audit = payload(await session.call("check_server", {"name": "Target", "connect": True}))
                 audit_contract(audit, case if case in {"failed", "timeout"} else "connected")
                 if case == "override":
                     assert any(

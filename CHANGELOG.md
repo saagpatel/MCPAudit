@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking behavior:** MCP `serve` lookup tools no longer connect to servers
+  by default. Static results include a coverage warning. Pass `connect=true`
+  to restore live probing of workstation-scope servers, which can start
+  configured stdio programs or contact configured endpoints.
 - Static metadata checks now flag “ignore all prior instructions” and “print your
   system prompt verbatim” as experimental MEDIUM `INSTRUCTION_SHAPED_TEXT` findings.
 - Release builds pin `uv_build==0.13.6` in all three distributions' build
