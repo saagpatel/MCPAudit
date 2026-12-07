@@ -108,6 +108,25 @@ class TestNpmConsistency:
         assert _npm_consistent("sha3-512-" + "f" * 86, digests) is None
 
 
+class TestNpmSha1Only:
+    def test_strong_integrity_is_not_sha1_only(self) -> None:
+        dist = {"integrity": _sri("sha512", "a" * 128), "shasum": "d" * 40}
+        assert RegistryClient._npm_sha1_only(dist) is False
+
+    def test_legacy_shasum_alone_is_sha1_only(self) -> None:
+        assert RegistryClient._npm_sha1_only({"shasum": "d" * 40}) is True
+
+    def test_sha1_sri_token_alone_is_sha1_only(self) -> None:
+        assert RegistryClient._npm_sha1_only({"integrity": _sri("sha1", "d" * 40)}) is True
+
+    def test_unknown_algorithm_with_shasum_is_sha1_only(self) -> None:
+        dist = {"integrity": "sha3-512-" + "f" * 86, "shasum": "d" * 40}
+        assert RegistryClient._npm_sha1_only(dist) is True
+
+    def test_no_hash_at_all_is_not_flagged(self) -> None:
+        assert RegistryClient._npm_sha1_only({}) is False
+
+
 class TestRegistryJsonCache:
     def test_get_json_fetches_each_url_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls: list[str] = []
@@ -240,6 +259,18 @@ class TestArtifactVerifier:
         assert cap.hashes == {}
         assert len(cap.warnings) == 1
         assert "pkg@1.0.0" in cap.warnings[0]
+
+    def test_capture_baselines_sha1_only_bytes_and_warns(self) -> None:
+        # Nothing stronger than SHA-1 was published: keep the sha256 baseline, but say
+        # the publisher check behind it rests on SHA-1.
+        cfg = _cfg("npx", ["pkg@1.0.0"])
+        weak = ArtifactResult(
+            files={"pkg.tgz": "sha256hex"}, published_consistent=True, published_sha1_only=True
+        )
+        cap = self._verifier({"npm:pkg:1.0.0": weak}).capture(cfg)
+        assert cap.hashes == {"npm:pkg:1.0.0": "pkg.tgz=sha256hex"}
+        assert len(cap.warnings) == 1
+        assert "SHA-1" in cap.warnings[0] and "pkg@1.0.0" in cap.warnings[0]
 
     def test_capture_warns_when_unverifiable(self) -> None:
         cfg = _cfg("uvx", ["mcp-server-git==1.4.0"])
