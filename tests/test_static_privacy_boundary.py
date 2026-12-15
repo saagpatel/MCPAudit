@@ -13,6 +13,7 @@ from click.testing import CliRunner
 
 from mcp_audit import check_cli, cli, engine, review_discovery
 from mcp_audit.connector import ServerConnector
+from mcp_audit.discovery import _DISCOVERERS
 from mcp_audit.models import AuditReport
 from mcp_audit.otel import export_report
 from tests.test_otel import RecordingTracer
@@ -23,7 +24,7 @@ def test_static_reports_discard_credential_values_without_connecting(
 ) -> None:
     forbidden_calls: list[str] = []
     reports: list[AuditReport] = []
-    original_scan = check_cli.run_scan
+    original_scan = engine.run_scan
 
     async def capture_scan(*args: Any, **kwargs: Any) -> AuditReport:
         report = await original_scan(*args, **kwargs)
@@ -35,9 +36,7 @@ def test_static_reports_discard_credential_values_without_connecting(
         raise AssertionError("static review must not discover, launch or connect")
 
     monkeypatch.setattr(check_cli, "run_scan", capture_scan)
-    monkeypatch.setattr(
-        review_discovery, "_DISCOVERERS", dict.fromkeys(review_discovery._DISCOVERERS, forbidden)
-    )
+    monkeypatch.setattr(review_discovery, "_DISCOVERERS", dict.fromkeys(_DISCOVERERS, forbidden))
     monkeypatch.setattr(engine, "discover_all_configs", forbidden)
     monkeypatch.setattr(ServerConnector, "connect", forbidden)
     monkeypatch.setattr(subprocess, "Popen", forbidden)
