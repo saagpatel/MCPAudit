@@ -27,7 +27,7 @@ def test_static_reports_discard_credential_values_without_connecting(
 
     async def capture_scan(*args: Any, **kwargs: Any) -> AuditReport:
         report = await original_scan(*args, **kwargs)
-        reports.append(report)
+        reports.append(report.model_copy(deep=True))
         return report
 
     def forbidden(*args: object, **kwargs: object) -> None:
