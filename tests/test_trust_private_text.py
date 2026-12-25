@@ -731,11 +731,25 @@ async def test_a_missing_image_is_named_and_no_step_is_claimed(tmp_path: Path) -
     assert observation.limits[0].startswith("Install ran in a separate container")
 
 
-def test_a_low_mismatch_is_never_called_none() -> None:
-    drift = [Mismatch(severity="info", rule="TBC-PIN-OTHER-SERVER", summary="x")]
-    for mode in ("container", "outside"):
-        card = build_card(_resolved(), _observed(mode=mode), drift, None)
+@pytest.mark.parametrize("mode", ["container", "outside"])
+@pytest.mark.parametrize("files", [[], [".cache"], [".cache", ".npm/x"], [".cache", ".ssh/config"]])
+@pytest.mark.parametrize("other_pin", [False, True])
+def test_only_a_note_leaves_the_good_verdict_and_is_counted(
+    mode: str, files: list[str], other_pin: bool
+) -> None:
+    phases = [
+        Phase(name=name, file_changes=[FileChange(path=f"/scratch/{file}", change="added", in_home=True)])
+        for name, file in zip(("startup", "shutdown"), files, strict=False)
+    ]
+    mine = _pin(_resolved(), "t")
+    drift = compare_pin(mine.model_copy(update={"target_sha256": "x"}), mine) if other_pin else []
+    card = build_card(_resolved(), _observed(mode=mode, phases=phases), drift, None)
+    if other_pin or ".ssh/config" in files:
         assert card.verdict == "review" and "No mismatches" not in card.headline
+        return
+    count = ["No mismatches, observed", "No mismatches, 1 note, ", "No mismatches, 2 notes, "][len(files)]
+    assert card.verdict == "no_mismatches_observed" and card.headline.startswith(count)
+    assert [found.severity for found in card.mismatches] == ["info"] * len(files)
 
 
 @pytest.mark.parametrize("whole", [True, False])

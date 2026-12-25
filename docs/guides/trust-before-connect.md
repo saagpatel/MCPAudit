@@ -198,8 +198,8 @@ pin before you share it.
 
 | Verdict | Exit | Meaning |
 | --- | --- | --- |
-| `no_mismatches_observed` | 0 | Nothing that was recorded contradicts what it claims, and there is no mismatch of any severity. This is evidence, not a guarantee. |
-| `review` | 1 | At least one medium mismatch, such as network use at startup or writes outside its home directory, or a low or info one in a whole observation. |
+| `no_mismatches_observed` | 0 | Nothing that was recorded contradicts what it claims, apart from notes (`info`), which the headline counts. This is evidence, not a guarantee. |
+| `review` | 1 | At least one medium mismatch, such as network use at startup or writes outside its home directory, or a low one in a whole observation. |
 | `do_not_install` | 1 | At least one high mismatch, such as a read-only tool writing files, an ownership check failing, or injection text. |
 | `incomplete` | 3 | The server could not be observed, or observation stopped early. |
 
@@ -222,8 +222,9 @@ ended with 0 ends with 3.
 | `TBC-DRIFT` | medium / low | The tool surface differs from the pin passed with `--pin`. |
 | `TBC-TRANSIENT-WRITE` | low | A read-only tool created and removed temporary entries (such as lock files) in a directory during its call. |
 | `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They run only with `--allow-install-scripts`, and their effects are not recorded. |
-| `TBC-STARTUP-WRITE` | info | Files created in its home directory at startup or shutdown. |
-| `TBC-PIN-OTHER-SERVER` | info | The `--pin` file belongs to another target; drift was not compared. |
+| `TBC-HOME-CONFIG-WRITE` | medium | At startup or shutdown it changed files in its home directory that other programs read later: shell startup files, `.ssh`, `.gitconfig`, or the settings of Claude, Codex or Cursor. |
+| `TBC-STARTUP-WRITE` | info | Other files created in its home directory at startup or shutdown. This is a note, not a mismatch. |
+| `TBC-PIN-OTHER-SERVER` | low | The `--pin` file belongs to another target; drift was not compared. |
 
 ## Output
 

@@ -119,6 +119,19 @@ def mismatches(resolution: Resolution, observation: Observation, drift: list[Mis
     return sorted(found, key=lambda m: (order[m.severity], m.rule, m.tool or ""))
 
 
+# A server's own data in its home is normal. These files are for other programs.
+_TAKES_EFFECT_LATER = {
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".profile",
+    ".zshrc",
+    ".zshenv",
+    ".zprofile",
+}
+_TAKES_EFFECT_LATER |= {".zlogin", ".ssh", ".gitconfig", ".claude", ".claude.json", ".codex", ".cursor"}
+
+
 def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
     found: list[Mismatch] = []
     churn = [c for c in phase.file_changes if c.entries_only]
@@ -186,6 +199,18 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
             )
         )
     inside = [c for c in writes if c.in_home]
+    lasting = [c for c in inside if c.path.removeprefix(HOME + "/").split("/", 1)[0] in _TAKES_EFFECT_LATER]
+    inside = [c for c in inside if c not in lasting]
+    if when and lasting:
+        found.append(
+            Mismatch(
+                severity="medium",
+                rule="TBC-HOME-CONFIG-WRITE",
+                summary=f"Changed files {when} that a shell, SSH, Git or an MCP client reads later: "
+                + some([_home(c.path) for c in lasting], 4)
+                + ".",
+            )
+        )
     if when and inside:
         found.append(
             Mismatch(
@@ -242,6 +267,7 @@ def settle(observation: Observation) -> None:
 
 def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, str]:
     severities = {m.severity for m in found}
+    notes = sum(1 for m in found if m.severity == "info")
     if "high" in severities:
         return (
             "do_not_install",
@@ -253,16 +279,17 @@ def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, st
         return "review", "Review before installing: what it did differs from what it claims."
     if observation.missing:
         return "incomplete", "Incomplete: something could not be observed; see what is missing below."
-    if found:
+    if severities - {"info"}:
         return "review", "Review before installing: there are smaller mismatches; see below."
+    noted = f"No mismatches, {notes} note{'s' if notes > 1 else ''}" if notes else "No mismatches"
     if observation.mode == "outside":
         return (
             "no_mismatches_observed",
-            "No mismatches observed from outside; its server-side behaviour is unseen.",
+            f"{noted}, observed from outside; its server-side behaviour is unseen.",
         )
     return (
         "no_mismatches_observed",
-        "No mismatches observed in the sandbox. That is evidence, not a guarantee.",
+        f"{noted}, observed in the sandbox. That is evidence, not a guarantee.",
     )
 
 
@@ -473,7 +500,7 @@ def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
     if previous.target_sha256 != current.target_sha256:
         return [
             Mismatch(
-                severity="info",
+                severity="low",
                 rule="TBC-PIN-OTHER-SERVER",
                 summary="The --pin file is for another target; drift was not compared.",
             )

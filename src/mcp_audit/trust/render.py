@@ -95,7 +95,7 @@ def terminal(card: VerdictCard) -> str:
         called = {phase.tool for phase in obs.phases}
         failed = [t for t in obs.tools if t.name in called and not t.exercised]
         lines.extend(f"      {_t(t.name)}: {_t(t.skip_reason)}" for t in failed)
-    lines += ["", "Mismatches"]
+    lines += ["", "Mismatches and notes"]
     if not card.mismatches:
         lines.append(f"  {_UNSURE if obs.missing else 'none'}")
     for mismatch in card.mismatches:
@@ -250,7 +250,7 @@ def html(card: VerdictCard) -> str:
     if not obs.phases:
         unseen = "not observable from outside" if obs.mode == "outside" else "not observed"
         parts.append(_row("—", unseen, unseen))
-    parts += ["</table></div>", "<h2>Mismatches</h2>"]
+    parts += ["</table></div>", "<h2>Mismatches and notes</h2>"]
     if card.mismatches:
         parts += ["<div class=wrap><table>", _row("Severity", "Rule", "Detail", head=True)]
         parts += [

@@ -941,7 +941,7 @@ def test_pin_from_another_server_is_not_compared() -> None:
     mine = build_pin(resolution(), observation([]), tools)
     other = mine.model_copy(update={"target_sha256": "x", "surface_sha256": "x"})
     drift = compare_pin(other, mine)
-    assert [(m.rule, m.severity) for m in drift] == [("TBC-PIN-OTHER-SERVER", "info")]
+    assert [(m.rule, m.severity) for m in drift] == [("TBC-PIN-OTHER-SERVER", "low")]
 
 
 def test_remote_egress_line_uses_the_endpoint_port() -> None:
