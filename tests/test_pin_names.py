@@ -15,7 +15,7 @@ from click.testing import CliRunner
 from mcp_audit import cli, pin_signing
 from mcp_audit.connector import ServerConnector
 from mcp_audit.discovery import discover_all_configs
-from mcp_audit.models import ServerAudit, ServerConfig, ToolInfo
+from mcp_audit.models import ClientType, ServerAudit, ServerConfig, ToolInfo
 from mcp_audit.pinning import PinStore
 
 
@@ -198,12 +198,14 @@ def test_every_name_is_shown_complete_on_its_own_line(
 
 
 def test_a_pin_made_anew_after_the_list_stays(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Without tools neither the count nor the times of tools tell the new pin from the old one.
+    server = ServerConfig(name="again", client=ClientType.CURSOR, config_path="x", command="old")
     for name in ("again", "gone"):
-        _store(home).pin_server(name, [ToolInfo(name="t")])
+        _store(home).pin_server(name, [], server)
     _config(home, "kept")
 
     def read(*args: object, **kwargs: object) -> list[ServerConfig]:
-        _store(home).pin_server("again", [ToolInfo(name="t")])
+        _store(home).pin_server("again", [], server.model_copy(update={"command": "new"}))
         return discover_all_configs(*args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr("mcp_audit.pin_cli.discover_all_configs", read)
@@ -213,6 +215,61 @@ def test_a_pin_made_anew_after_the_list_stays(home: Path, monkeypatch: pytest.Mo
     assert result.exit_code == 0 and json.loads(result.stdout)["removed_servers"] == ["gone"]
     assert "Left out 'again'" in result.stderr
     assert sorted(_store(home).pinned_servers()) == ["again", "kept"]
+
+
+def test_the_same_clear_finishes_a_half_done_removal(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _store(home).pin_server("a\0b", [ToolInfo(name="t")])
+    write = pin_signing._write_json
+
+    def fail(*args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pin_signing, "_write_json", fail)
+    code, out = _pin(home, "--clear", "'a\\x00b'")
+    assert code == 1 and "for: 'a\\x00b'" in out and _store(home).pinned_servers() == ["kept"]
+    monkeypatch.setattr(pin_signing, "_write_json", write)
+    assert _store(home).removable_names() == {"kept", "a\0b"}
+    assert _pin(home, "--clear", "'a\\x00b'")[0] == 0 and _store(home).removable_names() == {"kept"}
+    assert _pin(home, "--clear", "'a\\x00b'")[0] == 1
+
+
+@pytest.mark.parametrize(
+    ("args", "called"),
+    [
+        ([], ["kept", "valid"]),
+        (["--server", "valid"], ["valid"]),
+        (["--server", "twice"], []),
+        (["--refresh", "kept", "--apply"], ["kept"]),
+        (["--refresh", "twice", "--apply"], []),
+        (["--refresh", "line\nbreak", "--apply"], []),
+        (["--refresh", "rejected"], []),
+        (["--config", ".claude.json", "--config-only"], ["valid", "twice", "rejected"]),
+    ],
+)
+def test_no_server_is_started_that_is_then_skipped(
+    home: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], called: list[str]
+) -> None:
+    _config(home, "kept", "valid", "twice", "rejected", "line\nbreak")
+    (home / ".cursor").mkdir()
+    others = {"twice": {"command": "y"}, "rejected": {"command": "x", "type": "websocket"}}
+    (home / ".cursor" / "mcp.json").write_text(json.dumps({"mcpServers": others}))
+    calls: list[str] = []
+    connect = ServerConnector.connect
+
+    async def record(self: ServerConnector, srv: ServerConfig, **options: object) -> ServerAudit:
+        calls.append(srv.name)
+        return await connect(self, srv, **options)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ServerConnector, "connect", record)
+    assert _pin(home, *args)[0] == 0 and sorted(calls) == sorted(called)
+    # A pin that may not be written is refused before anything is started or written, too.
+    data = yaml.safe_load((home / "pins.yaml").read_text())
+    data["servers"]["kept"]["tools"] = {}
+    (home / "pins.yaml").write_text(yaml.safe_dump(data))
+    calls.clear()
+    if not args or "kept" in args:
+        code, out = _pin(home, *args)
+        assert not calls and "Pinned" not in out and code == (0 if args else 1)
 
 
 def test_the_pin_file_is_utf_8_in_every_locale(home: Path) -> None:

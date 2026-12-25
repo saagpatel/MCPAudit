@@ -23,7 +23,6 @@ from mcp_audit.discovery import ConfigParseError, discover_all_configs
 from mcp_audit.discovery._config import may_hide_servers
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import (
-    AuditReport,
     DriftFinding,
     DriftStatus,
     EscalationFinding,
@@ -239,9 +238,9 @@ def pin_command(
     try:
         if clear_server:
             # The form in which --stale shows a name also reaches one that nobody can type.
-            pinned = store.pinned_servers()
-            shown = [name for name in pinned if ascii(name) == clear_server]
-            if shown and clear_server in pinned:
+            names = store.removable_names()
+            shown = [name for name in names if ascii(name) == clear_server]
+            if shown and clear_server in names:
                 raise click.ClickException(
                     f"Two pins match: {clear_server!a} and {shown[0]!a}, as --stale shows them. No pins were "
                     "changed. Give the first in that whole form, or the second exactly as in --status --json."
@@ -365,23 +364,17 @@ async def _run_pin(
 
     assert isinstance(store, PS)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
-    report, duplicate_names = await _scan_for_pins(extra_config, config_only, override_applier)
+    selected, skipped = _select_for_pins(server_name, extra_config, config_only)
+    for server in selected:
+        if not store.pin_server(server.name, [], replace=not config_only, check_only=True):
+            skipped[server.name] = _kept_pin_message(server.name)
+    for message in skipped.values():
+        console.print(terminal_safe(message), style="yellow")
+    selected = [server for server in selected if server.name not in skipped]
+    audits = await _connect_for_pins(selected, extra_config, config_only, override_applier)
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
 
-    matched = False
-    skipped_ambiguous: set[str] = set()
-    for audit in report.audits:
-        if server_name and audit.server.name != server_name:
-            continue
-        matched = True
-        if audit.server.name in duplicate_names:
-            if audit.server.name not in skipped_ambiguous:
-                console.print(terminal_safe(_ambiguous_pin_message(audit.server.name)), style="yellow")
-                skipped_ambiguous.add(audit.server.name)
-            continue
-        if refused := _refused_name(audit.server.name):
-            console.print(terminal_safe(refused), style="yellow")
-            continue
+    for audit in audits:
         if audit.connection_status != "connected":
             console.print(
                 terminal_safe(
@@ -409,13 +402,7 @@ async def _run_pin(
             **pin_options,
         )
         if not pinned:
-            console.print(
-                terminal_safe(
-                    f"Kept the existing pin of '{audit.server.name}'. To review it, use --refresh NAME "
-                    "with the same options; for another server of that name, give it a name of its own."
-                ),
-                style="yellow",
-            )
+            console.print(terminal_safe(_kept_pin_message(audit.server.name)), style="yellow")
             continue
         suffix = ""
         if pkg_hashes:
@@ -427,7 +414,7 @@ async def _run_pin(
             style="green",
         )
 
-    if server_name and not matched:
+    if server_name and not audits and not skipped:
         error_console.print(
             terminal_safe(f"Server '{server_name}' not found — nothing was pinned."), style="red"
         )
@@ -489,25 +476,31 @@ async def _run_pin_refresh(
     assert isinstance(store, PS)
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
-    report, duplicate_names = await _scan_for_pins(extra_config, config_only, override_applier)
-
-    matching_audits = [audit for audit in report.audits if audit.server.name == server_name]
-    if not matching_audits:
+    selected, skipped = _select_for_pins(server_name, extra_config, config_only)
+    error = skipped.get(server_name)
+    migrate_unsigned_v2 = store.unsigned_v2_migration_allowed(server_name)
+    untrusted = not error and not migrate_unsigned_v2 and not store.baseline_trusted(server_name)
+    if untrusted:
+        error = store.verification_message(server_name)
+        error = error or f"Pin for {server_name} failed signature verification."
+    audits: list[ServerAudit] = []
+    if not error or not (selected or skipped):
+        if selected and apply_refresh:
+            store.pin_server(server_name, [], migrate_unsigned_v2=migrate_unsigned_v2, check_only=True)
+        audits = await _connect_for_pins(selected, extra_config, config_only, override_applier)
+        if not audits:
+            error, untrusted = f"Server '{server_name}' not found.", False
+    if error:
         if json_status:
-            click.echo(_pin_refresh_json(server_name, 0, [], applied=False, error="server not found"))
-            return
-        console.print(terminal_safe(f"Server '{server_name}' not found."), style="yellow")
-        return
-    refused = _refused_name(server_name)
-    if refused or server_name in duplicate_names:
-        error = refused or _ambiguous_pin_message(server_name)
-        if json_status:
-            click.echo(_pin_refresh_json(server_name, 0, [], applied=False, error=error))
-            return
-        console.print(terminal_safe(error), style="yellow")
+            reason = error if audits or selected or skipped else "server not found"
+            click.echo(_pin_refresh_json(server_name, 0, [], applied=False, error=reason))
+        else:
+            (error_console if untrusted else console).print(
+                terminal_safe(error), style="red" if untrusted else "yellow"
+            )
         return
 
-    audit = matching_audits[0]
+    audit = audits[0]
     if audit.connection_status != "connected":
         if json_status:
             click.echo(
@@ -527,25 +520,6 @@ async def _run_pin_refresh(
             ),
             style="yellow",
         )
-        return
-
-    migrate_unsigned_v2 = store.unsigned_v2_migration_allowed(audit.server.name)
-    if not migrate_unsigned_v2 and not store.baseline_trusted(audit.server.name):
-        verification_error = store.verification_message(audit.server.name)
-        if not verification_error:
-            verification_error = f"Pin for {audit.server.name} failed signature verification."
-        if json_status:
-            click.echo(
-                _pin_refresh_json(
-                    audit.server.name,
-                    len(audit.tools),
-                    [],
-                    applied=False,
-                    error=verification_error,
-                )
-            )
-        else:
-            error_console.print(terminal_safe(verification_error), style="red")
         return
 
     # A v1 baseline is never compared (3.0 does not hash v1), so the review
@@ -707,10 +681,6 @@ def _refresh_security_deltas(
     return escalation_findings, provenance_findings
 
 
-def _duplicate_server_names(audits: list[ServerAudit]) -> set[str]:
-    return set(duplicate_server_config_counts([audit.server for audit in audits]))
-
-
 def _refuse_unread(problems: list[str]) -> None:
     """Stop if a config was not read in full: another server of the same name may be missing here."""
     if problems:
@@ -749,20 +719,42 @@ def _read_configs(
     return servers, errors, {name for name in names if name is not None}
 
 
-async def _scan_for_pins(
-    extra_config: str | None, config_only: bool, override_applier: OverrideApplier
-) -> tuple[AuditReport, set[str]]:
-    """Read every config, then connect to exactly the servers found there; name the ambiguous ones."""
-    servers, errors, rejected = _read_configs(extra_config, config_only)
+def _select_for_pins(
+    server_name: str | None, extra_config: str | None, config_only: bool
+) -> tuple[list[ServerConfig], dict[str, str]]:
+    """The servers to connect to, and why each other one is skipped, by name. Connects to nothing."""
+    servers, _, rejected = _read_configs(extra_config, config_only)
+    ambiguous = rejected | duplicate_server_config_counts(servers).keys()
+    wanted = [server for server in servers if not server_name or server.name == server_name]
+    skipped: dict[str, str] = {}
+    for name in dict.fromkeys(server.name for server in wanted):
+        if message := _ambiguous_pin_message(name) if name in ambiguous else _refused_name(name):
+            skipped[name] = message
+    return [server for server in wanted if server.name not in skipped], skipped
+
+
+async def _connect_for_pins(
+    servers: list[ServerConfig],
+    extra_config: str | None,
+    config_only: bool,
+    override_applier: OverrideApplier,
+) -> list[ServerAudit]:
+    """Connect to these servers and to no other."""
     report = await run_scan(
         ScanOptions(extra_config=extra_config, config_only=config_only),
         servers=servers,
-        parse_errors=errors,
         override_applier=override_applier,
         console=console,
         _allow_sharding=False,
     )
-    return report, _duplicate_server_names(report.audits) | rejected
+    return report.audits
+
+
+def _kept_pin_message(server_name: str) -> str:
+    return (
+        f"Kept the existing pin of '{server_name}'. To review it, use --refresh NAME "
+        "with the same options; for another server of that name, give it a name of its own."
+    )
 
 
 def _refused_name(name: str) -> str | None:
@@ -1201,11 +1193,9 @@ def _render_pin_clear_stale(
     assert isinstance(store, PS)
     discovered_names = _configured_pin_server_names(extra_config, config_only)
     stale = store.stale_baselines(discovered_names)
-    removed_names: list[str] = []
+    removed_names = store.remove_stale(stale) if apply_clear else []
     for status in stale if apply_clear else []:
-        if store.remove_server(status.server_name, listed_as=status):
-            removed_names.append(status.server_name)
-        else:
+        if status.server_name not in removed_names:
             click.echo(f"Left out {status.server_name!a}: its pin changed after it was listed.", err=True)
 
     if json_status:

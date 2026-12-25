@@ -481,21 +481,11 @@ def test_run_pin_skips_duplicate_server_names_without_writing(monkeypatch: objec
     store = PinStore(path=tmp_path / "pins.yaml")
     first_server = make_server_config(name="srv")
     second_server = first_server.model_copy(update={"config_path": "/tmp/other_config.json"})
-    audits = [
-        ServerAudit(
-            server=first_server,
-            connection_status="connected",
-            tools=[make_tool("read_file")],
-        ),
-        ServerAudit(
-            server=second_server,
-            connection_status="connected",
-            tools=[make_tool("write_file")],
-        ),
-    ]
+    monkeypatch.setattr(pin_cli, "discover_all_configs", lambda *args: [first_server, second_server])  # type: ignore[attr-defined]
 
-    async def fake_run_scan(*args: object, **kwargs: object) -> AuditReport:
-        return _report(audits)
+    async def fake_run_scan(*args: object, servers: list[object], **kwargs: object) -> AuditReport:
+        assert not servers, "neither may be started"
+        return _report([])
 
     monkeypatch.setattr(pin_cli, "run_scan", fake_run_scan)  # type: ignore[attr-defined]
 
@@ -645,21 +635,11 @@ def test_pin_refresh_json_reports_duplicate_server_name_without_writing(
     store.pin_server("srv", [make_tool("read_file", description="v1")])
     first_server = make_server_config(name="srv")
     second_server = first_server.model_copy(update={"config_path": "/tmp/other_config.json"})
-    audits = [
-        ServerAudit(
-            server=first_server,
-            connection_status="connected",
-            tools=[make_tool("read_file", description="v2")],
-        ),
-        ServerAudit(
-            server=second_server,
-            connection_status="connected",
-            tools=[make_tool("write_file")],
-        ),
-    ]
+    monkeypatch.setattr(pin_cli, "discover_all_configs", lambda *args: [first_server, second_server])  # type: ignore[attr-defined]
 
-    async def fake_run_scan(*args: object, **kwargs: object) -> AuditReport:
-        return _report(audits)
+    async def fake_run_scan(*args: object, servers: list[object], **kwargs: object) -> AuditReport:
+        assert not servers, "neither may be started"
+        return _report([])
 
     monkeypatch.setattr(pin_cli, "run_scan", fake_run_scan)  # type: ignore[attr-defined]
 

@@ -277,3 +277,11 @@ def test_symbolic_home_path_is_accepted_on_drive_qualified_hosts(
     assert _patches(_run(config, "--path", "$HOME/project"))[0]["value"] == "$HOME/project"
     for bad in ("$HOME/", "$HOME//project", "$HOME/../project", "$HOME/project/."):
         assert _run(config, "--path", bad).exit_code == 2
+
+
+def test_a_server_with_two_places_is_refused_and_both_are_named(tmp_path: Path) -> None:
+    entry = {"fixture": {"command": "npx", "args": ["-y", "fixture-package"]}}
+    config = tmp_path / "selected.json"
+    config.write_text(json.dumps({"mcpServers": entry, "servers": entry}))
+    result = _run(config, "--package-version", "1.2.3")
+    assert result.exit_code == 1 and "/mcpServers/fixture, /servers/fixture" in result.output

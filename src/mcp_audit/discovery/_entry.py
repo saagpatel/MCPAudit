@@ -148,7 +148,8 @@ def parse_server_maps(
 ) -> list[ServerConfig]:
     """Parse the server maps of one file, each with its pointer.
 
-    An entry that says the same as one of that name in an earlier map is the same server.
+    An entry that says the same as one of that name in an earlier map is the same server,
+    but not in a file the user ``named``: there each place counts, as for a fix.
     """
     seen: dict[str, list[object]] = {}
     results: list[ServerConfig] = []
@@ -159,7 +160,7 @@ def parse_server_maps(
             # Empty fields and a type that is the default say nothing. Values of env and the like do.
             stated = {field: value for field, value in servers[server.name].items() if value}
             definition = stated | {"type": server.transport}
-            if definition not in seen.setdefault(server.name, []):
-                seen[server.name].append(definition)
+            if named or definition not in seen.setdefault(server.name, []):
+                seen.setdefault(server.name, []).append(definition)
                 results.append(server)
     return results

@@ -8,6 +8,7 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -204,6 +205,7 @@ class StalePinStatus(ServerPinStatus):
 
     reason: str = "server not found in discovered MCP client configs"
     remediation: str = "If intentionally removed, run `mcp-audit pin --clear <server>`."
+    entry: object = dataclass_field(default=None, repr=False)  # as listed, to be compared before a removal
 
 
 class PinStore:
@@ -528,7 +530,7 @@ class PinStore:
             return self._entry_trusted(server_name)
         return self.baseline_trusted(server_name)
 
-    def _check_manifest_writable(self, *, removing: str | None = None) -> None:
+    def _check_manifest_writable(self, *, removing: set[str] | None = None) -> None:
         from mcp_audit.pin_signing import PinSigningError
 
         if not self._keys_trusted() and "manifest" not in self._data:
@@ -539,7 +541,7 @@ class PinStore:
                 "Cannot write through a pin file whose signed manifest fails verification; "
                 "restore it from backup."
             )
-        missing = sorted(set(listed) - set(self.pinned_servers()) - {removing})
+        missing = sorted(set(listed) - set(self.pinned_servers()) - (removing or set()))
         if missing:
             raise PinSigningError(
                 "Signed pin entries listed in the manifest are missing: "
@@ -918,11 +920,13 @@ class PinStore:
         protocol: ProtocolObservation | None = None,
         migrate_unsigned_v2: bool = False,
         replace: bool = True,
+        check_only: bool = False,
     ) -> bool:
         """Upsert pin entries for all tools on a server. Writes atomically.
 
         With ``replace=False`` a server that already has a pin, trusted or not, is
         left alone and the result is False. The file as it is under the lock decides.
+        ``check_only`` stops before the write, to learn of a refusal before connecting.
 
         When ``server_config`` is provided, its launch fields (command, args, url,
         transport, and env/header KEY NAMES — never values) are snapshotted so the
@@ -1028,6 +1032,9 @@ class PinStore:
             if signed:
                 self._sign_manifest()
             self._reset_verification()
+            if check_only:
+                self._data = self._load(strict=True)
+                return True
             self._data["pinned_at"] = now
             self._data["pin_schema"] = 2
             self._write()
@@ -1119,39 +1126,60 @@ class PinStore:
 
         return findings
 
-    def remove_server(self, server_name: str, *, listed_as: StalePinStatus | None = None) -> bool:
+    def remove_server(self, server_name: str) -> bool:
         """Remove all pins for a server and forget its signing expectation. False if there was neither.
 
-        With ``listed_as`` a pin that changed since it was listed is left alone; the result is False.
-
         An explicit clear is the authorized recovery path for a signed baseline
-        that was deleted or damaged. The separate expectation is dropped only
-        after the pin file write succeeds (or when no entry remains to write),
-        so a failed write never leaves an entry without its expectation.
+        that was deleted or damaged.
         """
-        from mcp_audit.pin_signing import PinSigningError, forget_server
+        return bool(self._remove({server_name: None}))
+
+    def remove_stale(self, stale: list[StalePinStatus]) -> list[str]:
+        """Remove listed pins together and return their names. One that changed since is left alone."""
+        return self._remove({status.server_name: status.entry for status in stale}) if stale else []
+
+    def _remove(self, wanted: dict[str, object]) -> list[str]:
+        """Remove names, each only while its entry is the given one, if any.
+
+        Everything that can refuse comes before the one write. The separate expectations
+        are dropped only after it, so a failed write never leaves an entry without its own.
+        """
+        from mcp_audit.pin_signing import PinSigningError, expected_servers, forget_server
 
         with _file_lock(self._path):
             self._data = self._load(strict=True)
-            if listed_as is not None and listed_as not in self.stale_baselines(set()):
-                return False
-            self._check_manifest_writable(removing=server_name)
             servers: dict[str, Any] = self._data.get("servers", {})
-            removed = servers.pop(server_name, None)
-            listed = server_name in self._manifest()[1]
-            was_signed = isinstance(removed, dict) and "signature" in removed
-            if "manifest" in self._data and (was_signed or listed):
+            names = [name for name, entry in wanted.items() if entry is None or servers.get(name) == entry]
+            self._check_manifest_writable(removing=set(names))
+            expected = expected_servers(self._trusted_keys_path)
+            listed = set(self._manifest()[1])
+            removed = {name: servers.pop(name) for name in names if name in servers}
+            was_signed = any(isinstance(entry, dict) and "signature" in entry for entry in removed.values())
+            if "manifest" in self._data and (was_signed or listed.intersection(names)):
                 try:
                     self._sign_manifest()
                 except PinSigningError as exc:
                     raise PinSigningError(
                         "Clearing a signed pin re-signs the pin manifest; a signing key is required."
                     ) from exc
-            if removed is not None or listed:
+            if removed or listed.intersection(names):
                 self._write()
             self._reset_verification()
-            expected = forget_server(server_name, self._trusted_keys_path)
-            return removed is not None or listed or expected
+            try:
+                for name in names:
+                    forget_server(name, self._trusted_keys_path)
+            except (OSError, PinSigningError) as exc:
+                raise PinSigningError(
+                    "The pins are removed, but not yet what the trust store remembers of them. Finish with "
+                    f"`mcp-audit pin --clear NAME` for: {', '.join(map(ascii, names))}"
+                ) from exc
+            return [name for name in names if name in removed or name in listed or name in expected]
+
+    def removable_names(self) -> set[str]:
+        """Every name of which --clear still finds something: a pin, a manifest line or an expectation."""
+        from mcp_audit.pin_signing import expected_servers
+
+        return {*self.pinned_servers(), *self._manifest()[1], *expected_servers(self._trusted_keys_path)}
 
     def pinned_servers(self) -> list[str]:
         """Return list of server names that have pins."""
@@ -1345,6 +1373,7 @@ class PinStore:
                     tool_count=status.tool_count,
                     oldest_pinned_at=status.oldest_pinned_at,
                     newest_pinned_at=status.newest_pinned_at,
+                    entry=self._data["servers"][status.server_name],
                 )
             )
         return stale
