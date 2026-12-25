@@ -12,7 +12,7 @@ import pytest
 from click.testing import CliRunner
 
 from mcp_audit.models import ToolAnnotations, ToolInfo
-from mcp_audit.trust import run, session
+from mcp_audit.trust import run, session, sinkhole_agent
 from mcp_audit.trust.cli import trust
 from mcp_audit.trust.models import (
     EnvVar,
@@ -32,6 +32,7 @@ from mcp_audit.trust.sandbox import RuntimeUnavailable, Sandbox, SandboxConfig, 
 from mcp_audit.trust.session import ExercisePlan, summarize_tool
 from mcp_audit.trust.shown import HIDDEN_ARGUMENTS, shown, shown_name, without_logs
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
+from tests.test_trust import client_hello, dns_query
 from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch, registry_routes, server_json
 
 SECRET = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz123456"
@@ -77,13 +78,40 @@ def _reader(name: str, description: str = "") -> ToolInfo:
     return ToolInfo(name=name, description=description, annotations=ToolAnnotations(read_only_hint=True))
 
 
-def test_the_home_path_is_hidden_in_every_spelling(home: str) -> None:
+def test_the_home_path_is_hidden_in_every_spelling(home: str, monkeypatch: pytest.MonkeyPatch) -> None:
     encoded = home.replace(" ", "%20")
     for spelling in (home, home.upper(), encoded, encoded.replace("/", "%2F")):
         assert shown(f"in {spelling}/x") == "in ~/x"
     # A color inside the path must not keep it from being found.
     assert shown(f"{home[:-3]}\x1b[31m{home[-3:]}\x1b[0m/config") == "~/config"
     assert shown(home + "2/x") == home + "2/x"
+    # An invisible or look-alike character, a sentence that follows, and the name behind a link.
+    assert shown(f"{home[:-3]}\u200b{home[-3:]}/x") == shown(home.replace("ex", "\u0435x") + "/x") == "~/x"
+    assert shown(home + ".Then") == "~.Then"
+    link = Path(home).with_name("link")
+    link.symlink_to(home)
+    monkeypatch.setenv("HOME", str(link))
+    assert shown(f"{Path(home).resolve()}/x") == "~/x"
+
+
+def test_a_text_is_checked_before_it_is_cut() -> None:
+    text = "x" * 590 + " " + SECRET
+    server = server_json(description=text)
+    resolution = Resolver(FakeFetch(registry_routes(server)), REGISTRY).resolve(NAME)
+    for shortened in (
+        resolution.description,
+        summarize_tool(ToolInfo(name="t", description=text)).description,
+    ):
+        assert shortened is not None and len(shortened) == 600 and "sk-" not in shortened
+
+
+def test_a_container_path_and_a_target_keep_their_form(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", "/root")
+    change = FileChange(path="/root/.bashrc", change="added", in_home=False)
+    card = build_card(_resolved(), _observed(phases=[Phase(name="startup", file_changes=[change])]), [], None)
+    assert "/root/.bashrc" in card.mismatches[0].summary
+    resolution = Resolver(FakeFetch({}), REGISTRY).resolve("pypi:password-store==1.0.0")
+    assert build_card(resolution, _observed(), [], None).target.input == "pypi:password-store@1.0.0"
 
 
 def test_no_field_of_a_card_or_a_pin_shows_private_text(home: str) -> None:
@@ -91,7 +119,7 @@ def test_no_field_of_a_card_or_a_pin_shows_private_text(home: str) -> None:
     resolution = _resolved(env=[EnvVar(name=f"A_{SECRET}", required=True)], runtime_hint=private)
     for field in ("input", "server_name", "server_version", "title", "description", "repository_url"):
         setattr(resolution, field, private)
-    change = FileChange(path=f"/srv{home}/{SECRET}", change="added", in_home=False)
+    change = FileChange(path=f"/srv/{SECRET}", change="added", in_home=False)
     observation = _observed(
         ToolInfo(name="t", description=private),
         phases=[Phase(name="startup", error=private, file_changes=[change])],
@@ -217,12 +245,14 @@ def test_every_target_has_one_folder_of_its_own(monkeypatch: pytest.MonkeyPatch,
         # The same target again: spelled differently, listed now, and in an outage.
         ("https://MCP.example.com:443/a", {"servers": [entry]}),
         (url, 500),
+        ("pypi:Foo_Bar", None),
+        ("pypi:foo-bar==1.0", None),
         ("registry:a.b/server@1.0.0", None),
     ):
         _run(monkeypatch, target, answer)
         folders.append({path.name for path in (tmp_path / "mcp-audit-trust").iterdir()})
-    assert [len(found) for found in folders] == [1, 2, 3, 4, 4, 4, 4]
-    assert all(name.startswith(("server-", "mcp-example-com-")) for name in folders[-1])
+    assert [len(found) for found in folders] == [1, 2, 3, 4, 4, 4, 5, 5, 5]
+    assert all(name.startswith(("server-", "foo-bar-", "mcp-example-com-")) for name in folders[-1])
 
 
 def test_an_output_without_unicode_still_shows_the_verdict(
@@ -279,6 +309,20 @@ def test_a_label_in_a_host_name_is_seen_before_the_name_is_reduced() -> None:
     record = {"kind": "dns", "seq": 1, "name": "password=correcthorse.example.test"}
     events, _, _ = parse_sink_log(json.dumps(record), 0)
     assert events[0].host == "password??redacted?"
+
+
+def test_an_overlong_or_unfinished_name_is_never_shown_in_part() -> None:
+    host = ("x" * 240 + "." + SECRET).encode()
+    request = b"GET / HTTP/1.1\r\nHost: " + host + b"\r\n\r\n"
+    assert sinkhole_agent.http_request(request) == ("GET", "overlong-name")
+    assert sinkhole_agent.http_request(request[:-20]) == ("GET", None)
+    assert sinkhole_agent.http_request(request.replace(b"GET", b"G" * 17)) == ("OVERLONG", "overlong-name")
+    hello = client_hello(host.decode())
+    assert sinkhole_agent.tls_sni(hello) == "overlong-name"
+    assert sinkhole_agent.tls_sni(client_hello(SECRET)[:-20]) is None
+    assert sinkhole_agent.parse_question(dns_query(".".join(["x" * 60] * 5)))[0] == "overlong-name"
+    record = {"kind": "dns", "seq": 1, "name": host.decode()}
+    assert parse_sink_log(json.dumps(record), 0)[0][0].host == "overlong-name"
 
 
 # The container client ----------------------------------------------------------------

@@ -38,6 +38,11 @@ _seq = 0
 _connections = 0
 
 
+def whole(name: str) -> str:
+    """The name, or a marker. Never a part: the rest of a cut credential would not be recognized."""
+    return name if len(name) <= 253 else "overlong-name"
+
+
 def emit(record: dict[str, object]) -> None:
     global _seq
     with _lock:
@@ -105,7 +110,7 @@ def parse_question(packet: bytes) -> tuple[str, int, int] | None:
     if offset + 4 > len(packet):
         return None
     qtype = struct.unpack("!H", packet[offset : offset + 2])[0]
-    return ".".join(labels).lower()[:253], qtype, offset + 4
+    return whole(".".join(labels).lower()), qtype, offset + 4
 
 
 def dns_answer(packet: bytes) -> bytes | None:
@@ -141,7 +146,8 @@ def tls_sni(data: bytes) -> str | None:
             offset += 4
             if kind == 0 and offset + 5 <= len(data):
                 name_length = struct.unpack("!H", data[offset + 3 : offset + 5])[0]
-                return data[offset + 5 : offset + 5 + name_length].decode("ascii", "replace").lower()[:253]
+                name = data[offset + 5 : offset + 5 + name_length]
+                return whole(name.decode("ascii", "replace").lower()) if len(name) == name_length else None
             offset += length
     except (IndexError, struct.error):
         return None
@@ -150,8 +156,10 @@ def tls_sni(data: bytes) -> str | None:
 
 def http_request(data: bytes) -> tuple[str, str | None] | None:
     """Return (method, Host header) for a plaintext HTTP request; never the path."""
-    head = data.split(b"\r\n\r\n", 1)[0].decode("latin-1", "replace")
-    lines = head.split("\r\n")
+    head, complete, _ = data.partition(b"\r\n\r\n")
+    lines = head.decode("latin-1", "replace").split("\r\n")
+    if not complete and len(lines) > 1:
+        lines.pop()  # The recorder stopped reading inside this line.
     parts = lines[0].split(" ")
     if len(parts) != 3 or not parts[2].startswith("HTTP/") or not parts[0].isalpha():
         return None
@@ -159,8 +167,8 @@ def http_request(data: bytes) -> tuple[str, str | None] | None:
     for line in lines[1:]:
         key, _, value = line.partition(":")
         if key.strip().lower() == "host":
-            host = value.strip().lower()[:253]
-    return parts[0].upper()[:16], host
+            host = whole(value.strip().lower())
+    return parts[0].upper() if len(parts[0]) <= 16 else "OVERLONG", host
 
 
 def original_destination(sock: socket.socket) -> tuple[str, int]:

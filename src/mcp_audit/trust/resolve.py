@@ -125,14 +125,11 @@ def parse_target(raw: str) -> Target:
     return Target(kind, name, version or None)
 
 
-def target_digest(target: Target) -> str:
-    """Which server was asked for. The version is left out: another one is what drift is about."""
-    name = target.name
+def canonical_name(target: Target) -> str:
+    """One spelling per target. The version is left out: another one is what drift is about."""
     if target.kind == "url":
-        name = _normal_url(name) or name
-    elif target.kind == "pypi":
-        name = re.sub(r"[-_.]+", "-", name).lower()
-    return sha256(f"{target.kind} {name}".encode()).hexdigest()
+        return _normal_url(target.name) or target.name
+    return re.sub(r"[-_.]+", "-", target.name).lower() if target.kind == "pypi" else target.name
 
 
 def _check_package_name(kind: str, name: str, version: str | None) -> None:
@@ -412,7 +409,10 @@ class Resolver:
 
     def resolve(self, raw: str) -> Resolution:
         target = parse_target(raw)
-        resolution = Resolution(input=raw, kind=target.kind, target_sha256=target_digest(target))
+        digest = sha256(f"{target.kind} {canonical_name(target)}".encode()).hexdigest()
+        # A name such as password-store before "==" would read as the label of a credential.
+        typed = raw.replace("==", "@") if target.kind == "pypi" else raw
+        resolution = Resolution(input=typed, kind=target.kind, target_sha256=digest)
         try:
             self._resolve(resolution, target)
         except Unusable as exc:

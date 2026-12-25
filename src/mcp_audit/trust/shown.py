@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 from pydantic import BaseModel
 
+from mcp_audit.normalize import normalize_text
 from mcp_audit.redaction import redact_argv, redact_text
 from mcp_audit.terminal_text import strip_controls
 
@@ -25,20 +26,29 @@ MAX_NAME = 128
 HIDDEN_ARGUMENTS = "<hidden arguments>"
 
 
+def without_credentials(text: str) -> str:
+    """Text without credentials and control characters. Enough for a path inside a container."""
+    text = text.encode("utf-8", "replace").decode()  # Half a character fits into no output.
+    return strip_controls(redact_text(text))
+
+
 def shown(text: str) -> str:
     """Text without credentials, control characters or the path of your home folder.
 
     Call it on a whole text and cut afterwards: a part can lack the label of a credential.
     """
-    text = text.encode("utf-8", "replace").decode()  # Half a character fits into no output.
     # Colors go before the path is looked for: one could stand inside it.
-    text = strip_controls(redact_text(text))
+    text = without_credentials(text)
     home = os.path.expanduser("~").rstrip("/\\")
     if home not in {"", "~"}:
         # Inside an address the path is encoded, with or without its slashes.
-        forms = {form for path in (home, os.path.realpath(home)) for form in _spellings(path)}
+        paths = (home, os.path.realpath(home), normalize_text(home))
+        forms = {form for path in paths for form in _spellings(path)}
         pattern = "|".join(map(re.escape, sorted(forms, key=len, reverse=True)))
-        text = re.sub(rf"(?:{pattern})(?![\w-]|\.\w)", "~", text, flags=re.IGNORECASE)
+        found = re.compile(rf"(?:{pattern})(?![\w-])", re.IGNORECASE)
+        # An invisible or look-alike character can stand inside the path, too.
+        plain = normalize_text(text)
+        text = found.sub("~", plain if found.search(plain) else text)
     return text
 
 
@@ -73,7 +83,11 @@ def _clean(value: Any) -> Any:
     if isinstance(value, str):
         return shown(value)
     if isinstance(value, dict):
-        return {_clean(key): _clean(item) for key, item in value.items()}
+        # The only field called path is one inside the container; "~" would be your home there.
+        return {
+            _clean(key): without_credentials(item) if key == "path" else _clean(item)
+            for key, item in value.items()
+        }
     return [_clean(item) for item in value] if isinstance(value, list) else value
 
 

@@ -17,6 +17,7 @@ from mcp_audit.trust.resolve import (
     DEFAULT_REGISTRY_URL,
     Resolver,
     TargetError,
+    canonical_name,
     checked_url,
     default_fetcher,
     parse_target,
@@ -152,7 +153,9 @@ def trust(
         raise SystemExit(3) from None
     card = result.card
     # The folder depends on the target alone, so the next run finds it again.
-    readable = (urlsplit(checked.name).hostname or "") if checked.kind == "url" else checked.name
+    readable = canonical_name(checked)
+    if checked.kind == "url":
+        readable = urlsplit(readable).hostname or ""
     folder = f"{key_of(shown(readable))}-{card.target.target_sha256[:16]}"
     directory = out_dir or Path("mcp-audit-trust") / folder
     payload = card.model_dump_json(by_alias=True, indent=2)

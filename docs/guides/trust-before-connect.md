@@ -157,7 +157,10 @@ recognize:
   name, or the value after a flag such as `-p`
 - a secret in pieces: spread over two fields, over a label in one and a value in the
   other, or over a line break in a file name
-- a key whose upper and lower case were changed, as in a DNS lookup
+- a key whose upper and lower case were changed, as in a DNS lookup, or a credential or
+  home path with percent-encoded letters or signs (`password%3D…`, `sk%2Dproj…`)
+
+Paths inside the container are shown as they are, even if yours looks the same.
 
 Hashes in a pin and in hidden names can confirm a guess of a short secret. Read a card or
 pin before you share it.
