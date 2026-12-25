@@ -137,8 +137,8 @@ no escalation findings are produced, so the gate has nothing to trip on. See
 mcp-audit pin
 
 # 2. On every later audit / in CI, compare against the approved baseline.
-#    This connects to the servers in the reviewed file, and to nothing else.
-mcp-audit check --config ./mcp.json --connect-all --escalation-check --output-json mcp-audit.json --sarif mcp-audit.sarif \
+# Starts or contacts every server in this machine's own client configs.
+mcp-audit check --include-discovered --connect-all --escalation-check --output-json mcp-audit.json --sarif mcp-audit.sarif \
   --policy examples/policies/escalation-aware-ci.yaml
 
 # 3. When an escalation is intentional and trusted, re-review and refresh the pin.

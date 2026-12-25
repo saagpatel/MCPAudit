@@ -148,9 +148,9 @@ policy files keep their previous behavior unchanged.
 ## Example
 
 ```bash
-# Detect lethal-trifecta attack surface, write JSON + SARIF, gate in CI.
-# This connects to the servers in the reviewed file, and to nothing else.
-mcp-audit check --config ./mcp.json --connect-all --trifecta-check --output-json audit.json --sarif audit.sarif --policy policy.yaml
+# Detect lethal-trifecta attack surface, write JSON + SARIF, gate in CI
+# Starts or contacts every server in this machine's own client configs.
+mcp-audit check --include-discovered --connect-all --trifecta-check --output-json audit.json --sarif audit.sarif --policy policy.yaml
 ```
 
 ## Rule of Two Posture

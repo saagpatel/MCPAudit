@@ -148,19 +148,25 @@ def test_mcp_trust_packet_is_discoverable_and_safe() -> None:
     assert "examples/ci/forge-then-audit.yml" in packet
     assert "It has been smoke-checked" in packet
     assert "mcp-audit scan" not in packet
-    audits = [
-        shlex.split(command, comments=True)
+    commands = [
+        shlex.split(line, comments=True)
         for block in re.findall(r"```bash\n(.*?)```", packet, re.DOTALL)
-        for command in re.split(r"(?<!\\)\n", block)
-        if " mcp-audit " in command
+        for line in block.replace("\\\n", " ").splitlines()
     ]
-    pinned = [audit for audit in audits if audit[0] == "uvx"]
-    assert len(pinned) == 3
+    # The executable may come first or after the uvx launcher.
+    audits = [command[command.index("mcp-audit") :] for command in commands if "mcp-audit" in command]
+    assert ["mcp-audit", "check", "--include-discovered"] in [audit[:3] for audit in audits]
     for audit in audits:
         assert not [part for part in audit if part.startswith("--connect")], audit
+    pinned = [
+        command[command.index("mcp-audit") :]
+        for command in commands
+        if command[:2] == ["uvx", "--from"] and "mcp-audit" in command
+    ]
+    assert len(pinned) == 3
     for audit in pinned:
         # The demos read one named file, so they cannot reach the reader's own servers.
-        assert audit[audit.index("mcp-audit") + 1] == "check", audit
+        assert audit[1] == "check", audit
         assert "--config" in audit, audit
         assert not [part for part in audit if part.startswith(("--include", "--project"))], audit
     assert "--redact" in packet

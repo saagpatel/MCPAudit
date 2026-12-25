@@ -1,6 +1,6 @@
 # CI gate for teams that want to control *where* MCP servers may send data.
-# Run with: mcp-audit check --config ./mcp.json --connect-all --egress-check --output-json mcp-audit.json --policy this.yaml
-# That starts or contacts the servers in ./mcp.json, the repo's reviewed config file, and nothing else.
+# Run with: mcp-audit check --include-discovered --connect-all --egress-check --output-json mcp-audit.json --policy this.yaml
+# (starts or contacts every server in this machine's own client configs.)
 #
 # Egress gating is opt-in: the broad fail_on.severity shortcut does NOT cover it,
 # so it must be requested explicitly via fail_on.egress. Pair with --egress-check on

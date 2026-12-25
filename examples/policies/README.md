@@ -22,15 +22,6 @@ not a universal security baseline.
 
 ## Selection Guide
 
-To try a policy without connecting to anything, point `check` at one config file,
-for example `mcp-audit check --config ./mcp.json --policy examples/policies/local-review.yaml`.
-The commands below connect to servers; each says so beside the command. Servers
-from project configs are read but not connected, unless you add
-`--connect-project-configs`. In CI, replace `--include-discovered` with
-`--config ./mcp.json`, so that only the servers in the repo's reviewed file run.
-A reviewed `.mcp.json` or `.cursor/mcp.json` is a project config too and needs
-`--connect-project-configs`.
-
 Use `local-review.yaml` for an initial workstation pass:
 
 ```bash

@@ -31,14 +31,12 @@ inventory consumers.
 After the configured servers look expected, inspect live MCP metadata:
 
 ```bash
+# Starts or contacts every server in this machine's own client configs.
 mcp-audit check --include-discovered --connect-all --inject-check \
   --output-json mcp-audit-connected.json
 ```
 
-Connected reviews may start stdio servers or contact HTTP/SSE servers, and
-`--include-discovered --connect-all` does so for every server in this machine's
-own client configs. Servers from project configs need `--connect-project-configs`
-as well. Review
+Connected reviews may start stdio servers or contact HTTP/SSE servers. Review
 tool findings, prompt/resource findings, and `non_tool_risk` separately from
 `risk_score.composite`.
 
@@ -48,12 +46,10 @@ Once a server set is reviewed, snapshot tool schemas:
 
 ```bash
 mcp-audit pin
+# Starts or contacts every server in this machine's own client configs.
 mcp-audit check --include-discovered --connect-all --pin-check \
   --output-json mcp-audit-pinned.json
 ```
-
-The `check` line starts or contacts every server in this machine's own client
-configs.
 
 Use server-scoped maintenance commands for later changes:
 
@@ -77,12 +73,11 @@ refer to the intended scope.
 
 ## 4. Add A Policy Gate
 
-Start with the policy that matches the trust level of the environment. The
-command below connects to the servers in the repo's reviewed config file, and to
-nothing else:
+Start with the policy that matches the trust level of the environment:
 
 ```bash
-mcp-audit check --config ./mcp.json --connect-all \
+# Starts or contacts every server in this machine's own client configs.
+mcp-audit check --include-discovered --connect-all \
   --inject-check \
   --pin-check \
   --output-json mcp-audit-policy.json \

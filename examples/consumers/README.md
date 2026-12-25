@@ -23,8 +23,10 @@ node examples/consumers/parse-report.mjs mcp-audit.json
 ```
 
 For a report on live servers, use the same command with your own reviewed config
-file and `--connect-all --inject-check`. That starts or contacts every server in
-the file.
+file and `--connect-all --inject-check`. That starts or contacts the servers in
+the file. A project config such as `.mcp.json` or `.cursor/mcp.json` also needs
+`--connect-project-configs`; without it the report shows
+`project_config_not_connected` and holds no live observations.
 
 You can also try the dashboard example against the checked-in status-page style
 fixture:
