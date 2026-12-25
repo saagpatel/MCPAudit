@@ -51,6 +51,14 @@ def make_project(root: Path) -> Path:
     return project
 
 
+def read_project_text(dep: str) -> None:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as raw:
+        (Path(raw) / "pyproject.toml").write_text(PYPROJECT.replace('"httpx"', f'"{dep}"'))
+        read_project(Path(raw))
+
+
 def names(tar_bytes: bytes) -> list[str]:
     with tarfile.open(fileobj=io.BytesIO(tar_bytes)) as archive:
         return archive.getnames()
@@ -60,14 +68,64 @@ def test_archive_leaves_out_secrets_and_never_contains_them(tmp_path: Path) -> N
     folder = resolve_folder(str(make_project(tmp_path)))
     archive = build_archive(folder, read_project(folder))
     listed = names(archive.tar)
-    assert "srv/app/src/demo_server/app.py" in listed and "srv/requirements.txt" in listed
+    assert "srv/app/src/demo_server/app.py" in listed
+    assert names(archive.requirements_tar) == ["srv", "srv/requirements.txt"]
     assert not any(
         part in name
         for name in listed
         for part in (".env", ".git", ".venv", "deploy.key", "id_ed25519", "credentials")
     )
-    assert SENTINEL.encode() not in archive.tar
+    assert SENTINEL.encode() not in archive.tar and SENTINEL.encode() not in archive.requirements_tar
     assert {".env", "deploy.key", ".git/", ".venv/"} <= set(archive.skipped)
+
+
+def test_more_secret_shapes_are_left_out_and_plain_modules_stay(tmp_path: Path) -> None:
+    project = make_project(tmp_path)
+    for name in (".pgpass", "client_secret.json", "secrets_prod.yaml", "credentials-prod.json", "token.p8"):
+        (project / name).write_text(SENTINEL)
+    for sub in ("secrets", "credentials", ".venv-3.12", ".envs"):
+        (project / sub).mkdir(exist_ok=True)
+        (project / sub / "inner.txt").write_text(SENTINEL)
+    (project / "oddenv").mkdir()
+    (project / "oddenv/pyvenv.cfg").write_text("home = /x")
+    (project / "oddenv/lib.py").write_text(SENTINEL)
+    (project / "secrets.py").write_text("def get(): ...\n")
+    folder = resolve_folder(str(project))
+    archive = build_archive(folder, read_project(folder))
+    assert SENTINEL.encode() not in archive.tar
+    assert "srv/app/secrets.py" in names(archive.tar)
+    assert any("oddenv" in item and "virtual environment" in item for item in archive.skipped)
+
+
+def test_git_file_with_a_private_path_is_not_copied(tmp_path: Path) -> None:
+    project = make_project(tmp_path)
+    shutil.rmtree(project / ".git")
+    (project / ".git").write_text("gitdir: /Users/someone/private/repo/.git/worktrees/x")
+    folder = resolve_folder(str(project))
+    assert b"someone" not in build_archive(folder, read_project(folder)).tar
+
+
+def test_unreadable_file_becomes_a_clear_error_without_a_path(tmp_path: Path) -> None:
+    project = make_project(tmp_path)
+    locked = project / "locked.txt"
+    locked.write_text("x")
+    locked.chmod(0)
+    try:
+        folder = resolve_folder(str(project))
+        with pytest.raises(LocalError, match="could not be read") as raised:
+            build_archive(folder, read_project(folder))
+        assert str(tmp_path) not in str(raised.value)
+    finally:
+        locked.chmod(0o644)
+
+
+def test_requirement_check_is_fast_on_hostile_input() -> None:
+    import time
+
+    start = time.monotonic()
+    with pytest.raises(LocalError):
+        read_project_text("a" + "!a" * 40 + "$")
+    assert time.monotonic() - start < 0.5
 
 
 def test_symlink_leaving_the_folder_refuses_the_whole_run(tmp_path: Path) -> None:
@@ -125,11 +183,13 @@ class Recorder:
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
         self.cp_input = b""
+        self.cp_inputs: list[bytes] = []
 
     async def __call__(self, *args: str, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
         self.calls.append(args)
         if args[0] == "cp":
             self.cp_input = kwargs["input"]  # type: ignore[assignment]
+            self.cp_inputs.append(self.cp_input)
         return subprocess.CompletedProcess(list(args), 0, b"", b"")
 
 
@@ -147,10 +207,12 @@ async def test_prepare_local_copies_a_tar_and_never_mounts(
     assert resolution.package is not None
     prepared = await sandbox.prepare(resolution.package)
     verbs = [c[0] for c in recorder.calls]
-    assert verbs[:3] == ["create", "cp", "start"] and "commit" in verbs
+    assert verbs[:4] == ["create", "cp", "start", "cp"] and "commit" in verbs
     flat = [arg for call in recorder.calls for arg in call]
     assert not {"-v", "--volume", "--mount", "--privileged"} & set(flat)
     assert "--only-binary=:all:" in flat and SENTINEL.encode() not in recorder.cp_input
+    # the first copy (before the install runs) holds only the dependency list
+    assert names(recorder.cp_inputs[0]) == ["srv", "srv/requirements.txt"]
     assert prepared.version == "0.2.0" and prepared.command[0] == "/srv/venv/bin/python"
     assert tree_digest(project) == before
 
@@ -177,3 +239,10 @@ def test_parse_target_and_cli_errors(tmp_path: Path) -> None:
         parse_target("local:  ")
     result = CliRunner().invoke(main, ["trust", f"local:{tmp_path / 'missing'}"])
     assert result.exit_code == 3 and "not a folder that exists" in result.output
+
+
+def test_output_folder_inside_the_project_is_refused(tmp_path: Path) -> None:
+    project = make_project(tmp_path)
+    result = CliRunner().invoke(main, ["trust", f"local:{project}", "--out", str(project / "cards")])
+    assert result.exit_code == 3 and "inside the project folder" in result.output
+    assert not (project / "cards").exists()

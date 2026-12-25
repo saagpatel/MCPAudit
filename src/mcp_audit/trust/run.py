@@ -76,6 +76,12 @@ async def observe_container(
         "with install scripts and source builds "
         + ("enabled." if options.sandbox.allow_install_scripts else "disabled.")
     )
+    if package.registry_type == "local":
+        install = (
+            "Local folder: dependencies were installed in a separate container with network access "
+            "(binary wheels only unless --allow-install-scripts was set) before a filtered copy of the "
+            "project went in, never mounted. The project itself was not built."
+        )
     async with Sandbox(options.sandbox) as sandbox:
         observation.runtime = sandbox.runtime
         try:
@@ -107,13 +113,7 @@ async def observe_container(
 
         params = sandbox.server_parameters(prepared, package.arguments, env)
         tools = await observe_stdio(params, sandbox.snapshot, options.plan, observation, attest)
-        if package.registry_type == "local":
-            install = (
-                "Local folder: a filtered copy was placed in the container (secret-looking files, .git and "
-                ".venv left out, never mounted). Its dependencies were installed with network access and "
-                "binary wheels only unless --allow-install-scripts was set; the project itself was not built."
-            )
-        observation.limits = [install, *CONTAINER_LIMITS, *observation.limits]
+        observation.limits = [install, *prepared.notes, *CONTAINER_LIMITS, *observation.limits]
         try:
             await sandbox.stop_server()
             record = await sandbox.snapshot()

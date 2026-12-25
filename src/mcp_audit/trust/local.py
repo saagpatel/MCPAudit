@@ -1,9 +1,10 @@
 """`local:PATH`: copy a Python project folder for a sealed run, never mount it.
 
-The folder is only read. Secret-looking files and folders are never opened, so
-they cannot reach the image. A symlink that leaves the folder refuses the whole
-run. Nothing here executes the project: dependencies and the start command come
-from its `pyproject.toml` as data.
+The folder is only read. Secret-looking files and folders are never opened, so they cannot
+reach the image. A symlink that leaves the folder refuses the whole run. Files are opened
+relative to directory handles with no-follow flags, so a link swapped in while the copy runs
+cannot lead outside the folder. Nothing here executes the project: dependencies and the
+start command come from its `pyproject.toml` as data.
 """
 
 from __future__ import annotations
@@ -20,27 +21,32 @@ from pathlib import Path
 
 MAX_FILES = 5000
 MAX_BYTES = 20 * 1024 * 1024
+MAX_DIGEST_ENTRIES = 100_000
 ARCHIVE_ROOT = "srv/app"
 
-_SKIP_DIRS = frozenset(
+_SECRET_DIRS = frozenset({".aws", ".ssh", ".gnupg", ".docker", ".kube", ".git"})
+_NOISE_DIRS = frozenset(
     {
-        ".git", ".hg", ".svn", ".venv", "venv", "env", "node_modules", "__pycache__", ".mypy_cache",
-        ".pytest_cache", ".ruff_cache", ".tox", ".nox", ".aws", ".ssh", ".gnupg", ".docker", ".kube",
+        "venv", "env", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+        ".tox", ".nox", ".hg", ".svn", "mcp-audit-trust", "mcp-audit-trust-diff",
     }
 )  # fmt: skip
-_SKIP_FILES = re.compile(
+_SECRET_NAME = re.compile(
     r"""^(
-      \.env.*|\.envrc|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.DS_Store|
-      .*\.(pem|key|p12|pfx|jks|keystore|ppk|gpg|asc|kdbx)|
+      \.env.*|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|\.git|
+      .*\.(pem|key|p12|pfx|jks|keystore|ppk|gpg|asc|kdbx|p8)|
       id_(rsa|dsa|ecdsa|ed25519).*|
-      (credentials|secrets?)(\..*)?|.*service[-_]?account.*\.json|.*\.env
+      (credentials?|secrets?|client[-_]?secrets?|service[-_]?accounts?)([-_.].*)?
     )$""",
     re.IGNORECASE | re.VERBOSE,
 )
+_DIR_PREFIXES = (".venv", ".env", "credential", "secret")
+_PYTHON_MODULE = re.compile(r".*\.pyi?$", re.IGNORECASE)
 _REQUIREMENT = re.compile(
-    r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,\s-]+\])?\s*"
-    r"(?:(?:[<>=!~]=?|===)\s*[A-Za-z0-9.*+!_-]+\s*,?\s*)*"
-    r"(?:;[^@#\n]*)?$"
+    r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9._,\s-]{1,80}\])?\s*"
+    r"(?:(?:~=|==|!=|<=|>=|<|>|===)\s*[A-Za-z0-9.*+!_-]{1,40}"
+    r"(?:\s*,\s*(?:~=|==|!=|<=|>=|<|>|===)\s*[A-Za-z0-9.*+!_-]{1,40})*)?"
+    r"(?:\s*;[^@#\n]{0,200})?$"
 )
 _ENTRY = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_.]*$")
 
@@ -56,18 +62,33 @@ class LocalProject:
     dependencies: list[str]
     scripts: dict[str, str]
     description: str | None = None
+    # A top-level server.py (the layout mcpforge writes) can start without a console script.
+    server_py: bool = False
 
 
 @dataclass
 class LocalArchive:
-    tar: bytes
+    tar: bytes  # the filtered copy, under srv/app
+    requirements_tar: bytes  # srv/requirements.txt only; sent before the copy so installs cannot read it
     files: int
     size: int
     skipped: list[str] = field(default_factory=list)
 
 
 def is_secret_name(name: str, is_dir: bool = False) -> bool:
-    return name in _SKIP_DIRS if is_dir else bool(_SKIP_FILES.match(name))
+    """True for names that are never copied and never opened."""
+    lower = name.lower()
+    if is_dir:
+        return (
+            lower in _SECRET_DIRS
+            or lower in _NOISE_DIRS
+            or lower.startswith(_DIR_PREFIXES)
+            or bool(_SECRET_NAME.match(name))
+        )
+    if _PYTHON_MODULE.match(name) and not name.lower().startswith((".env", "id_")):
+        # secrets.py and credentials.py are ordinary modules; their text is not a secret file.
+        return False
+    return bool(_SECRET_NAME.match(name))
 
 
 def resolve_folder(raw: str) -> Path:
@@ -101,9 +122,10 @@ def read_project(folder: Path) -> LocalProject:
         raise LocalError("[project] dependencies must be a list of strings.")
     dependencies: list[str] = []
     for dep in raw_deps:
-        if "@" in dep or dep.lstrip().startswith("-") or not _REQUIREMENT.fullmatch(dep.strip()):
+        text = dep.strip()
+        if "@" in text.split(";", 1)[0] or text.startswith("-") or not _REQUIREMENT.fullmatch(text):
             raise LocalError(f"Dependency {dep!r} is not a plain name with version limits; not installing.")
-        dependencies.append(dep.strip())
+        dependencies.append(text)
     raw_scripts = project.get("scripts", {})
     scripts = {
         str(k): str(v)
@@ -112,19 +134,29 @@ def read_project(folder: Path) -> LocalProject:
     }
     version = project.get("version")
     description = project.get("description")
+    server = folder / "server.py"
     return LocalProject(
         name=project["name"],
         version=version if isinstance(version, str) else None,
         dependencies=dependencies,
         scripts=scripts,
         description=description if isinstance(description, str) else None,
+        server_py=server.is_file() and not server.is_symlink(),
     )
 
 
 def start_command(project: LocalProject) -> list[str]:
-    """The command that starts the project inside the run image, from its console script."""
+    """The command that starts the project inside the run image."""
     if not project.scripts:
-        raise LocalError("pyproject.toml declares no [project.scripts] entry to start the server.")
+        if project.server_py:
+            # The mcpforge layout: server.py defines a FastMCP object named `mcp`.
+            program = (
+                f"import sys;sys.path[:0]=['/{ARCHIVE_ROOT}'];import server;server.mcp.run(transport='stdio')"
+            )
+            return ["/srv/venv/bin/python", "-c", program]
+        raise LocalError(
+            "No way to start the server: add a [project.scripts] entry, or a server.py that defines `mcp`."
+        )
     short = project.name.lower().replace("_", "-")
     pick = next((n for n in sorted(project.scripts) if n.lower().replace("_", "-") == short), None)
     entry = project.scripts[pick or sorted(project.scripts)[0]]
@@ -137,80 +169,113 @@ def start_command(project: LocalProject) -> list[str]:
     return ["/srv/venv/bin/python", "-c", program]
 
 
-def _walk(root: Path, skipped: list[str]) -> list[tuple[str, Path, bool]]:
-    entries: list[tuple[str, Path, bool]] = []
-    real_root = os.path.realpath(root)
-    stack = [root]
-    while stack:
-        directory = stack.pop()
-        with os.scandir(directory) as it:
-            children = sorted(it, key=lambda e: e.name)
-        for child in children:
-            rel = Path(child.path).relative_to(root).as_posix()
-            mode = child.stat(follow_symlinks=False).st_mode
-            if stat.S_ISLNK(mode):
-                target = os.path.realpath(child.path)
-                if os.path.commonpath([real_root, target]) != real_root:
-                    raise LocalError(f"{rel} is a symlink that leaves the folder; refusing the whole run.")
-                skipped.append(f"{rel} (symlink, not copied)")
-            elif stat.S_ISDIR(mode):
-                if is_secret_name(child.name, is_dir=True):
-                    skipped.append(f"{rel}/")
-                else:
-                    entries.append((rel, Path(child.path), True))
-                    stack.append(Path(child.path))
-            elif stat.S_ISREG(mode):
-                if is_secret_name(child.name):
-                    skipped.append(rel)
-                else:
-                    entries.append((rel, Path(child.path), False))
+@dataclass
+class _Walk:
+    root_real: str
+    dirs: list[str] = field(default_factory=list)
+    files: list[tuple[str, bytes, int]] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    size: int = 0
+
+
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+_FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+
+
+def _inside(root_real: str, target: str) -> bool:
+    return target == root_real or target.startswith(root_real + os.sep)
+
+
+def _scan(dir_fd: int, rel: str, real_dir: str, walk: _Walk) -> None:
+    with os.scandir(dir_fd) as it:
+        children = sorted(it, key=lambda e: e.name)
+    for entry in children:
+        name = entry.name
+        shown = f"{rel}{name}"
+        mode = entry.stat(follow_symlinks=False).st_mode
+        if stat.S_ISLNK(mode):
+            link = os.readlink(name, dir_fd=dir_fd)
+            if not _inside(walk.root_real, os.path.realpath(os.path.join(real_dir, link))):
+                raise LocalError(f"{shown} is a symlink that leaves the folder; refusing the whole run.")
+            walk.skipped.append(f"{shown} (symlink, not copied)")
+        elif stat.S_ISDIR(mode):
+            if is_secret_name(name, is_dir=True):
+                walk.skipped.append(f"{shown}/")
+                continue
+            child = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
+            try:
+                try:
+                    os.stat("pyvenv.cfg", dir_fd=child, follow_symlinks=False)
+                    walk.skipped.append(f"{shown}/ (virtual environment)")
+                    continue
+                except FileNotFoundError:
+                    pass
+                walk.dirs.append(shown)
+                _scan(child, f"{shown}/", os.path.join(real_dir, name), walk)
+            finally:
+                os.close(child)
+        elif stat.S_ISREG(mode):
+            if is_secret_name(name):
+                walk.skipped.append(shown)
+                continue
+            if len(walk.files) >= MAX_FILES:
+                raise LocalError(f"The folder has more than {MAX_FILES} files to copy; use a smaller folder.")
+            fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
+            with os.fdopen(fd, "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    walk.skipped.append(f"{shown} (changed while reading)")
+                    continue
+                walk.size += info.st_size
+                if walk.size > MAX_BYTES:
+                    raise LocalError(f"The folder is larger than {MAX_BYTES // (1024 * 1024)} MiB to copy.")
+                data = handle.read(info.st_size)
+            walk.files.append((shown, data, 0o755 if info.st_mode & 0o111 else 0o644))
+        else:
+            walk.skipped.append(f"{shown} (not a regular file)")
+
+
+def _tar(members: list[tuple[str, bytes | None, int]]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        for name, data, mode in members:
+            info = tarfile.TarInfo(name)
+            info.mode = mode
+            if data is None:
+                info.type = tarfile.DIRTYPE
+                archive.addfile(info)
             else:
-                skipped.append(f"{rel} (not a regular file)")
-    return sorted(entries)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
 
 
 def build_archive(folder: Path, project: LocalProject) -> LocalArchive:
     """A filtered tar of the folder under srv/app, plus the requirements list. Reads only."""
-    skipped: list[str] = []
-    entries = _walk(folder, skipped)
-    files = [e for e in entries if not e[2]]
-    if len(files) > MAX_FILES:
-        raise LocalError(
-            f"The folder has more than {MAX_FILES} files to copy; pass a smaller project folder."
-        )
-    buffer = io.BytesIO()
-    total = 0
-    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
-
-        def add_dir(name: str) -> None:
-            info = tarfile.TarInfo(name)
-            info.type, info.mode = tarfile.DIRTYPE, 0o755
-            archive.addfile(info)
-
-        def add_file(name: str, data: bytes, mode: int) -> None:
-            info = tarfile.TarInfo(name)
-            info.size, info.mode = len(data), mode
-            archive.addfile(info, io.BytesIO(data))
-
-        add_dir("srv")
-        add_dir(ARCHIVE_ROOT)
-        for rel, path, is_dir in entries:
-            if is_dir:
-                add_dir(f"{ARCHIVE_ROOT}/{rel}")
-                continue
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
-            with os.fdopen(fd, "rb") as handle:
-                info = os.fstat(handle.fileno())
-                if not stat.S_ISREG(info.st_mode):
-                    skipped.append(f"{rel} (changed while reading)")
-                    continue
-                total += info.st_size
-                if total > MAX_BYTES:
-                    raise LocalError(f"The folder is larger than {MAX_BYTES // (1024 * 1024)} MiB to copy.")
-                data = handle.read(info.st_size)
-            add_file(f"{ARCHIVE_ROOT}/{rel}", data, 0o755 if info.st_mode & 0o111 else 0o644)
-        add_file("srv/requirements.txt", ("\n".join(project.dependencies) + "\n").encode(), 0o644)
-    return LocalArchive(tar=buffer.getvalue(), files=len(files), size=total, skipped=skipped)
+    walk = _Walk(root_real=os.path.realpath(folder))
+    try:
+        root_fd = os.open(folder, _DIR_FLAGS)
+    except OSError:
+        raise LocalError("The folder could not be opened.") from None
+    try:
+        _scan(root_fd, "", walk.root_real, walk)
+    except LocalError:
+        raise
+    except OSError as exc:
+        raise LocalError(f"A file could not be read while copying ({type(exc).__name__}).") from None
+    finally:
+        os.close(root_fd)
+    members: list[tuple[str, bytes | None, int]] = [("srv", None, 0o755), (ARCHIVE_ROOT, None, 0o755)]
+    members += [(f"{ARCHIVE_ROOT}/{d}", None, 0o755) for d in walk.dirs]
+    members += [(f"{ARCHIVE_ROOT}/{n}", data, mode) for n, data, mode in walk.files]
+    requirements = ("\n".join(project.dependencies) + "\n").encode()
+    return LocalArchive(
+        tar=_tar(members),
+        requirements_tar=_tar([("srv", None, 0o755), ("srv/requirements.txt", requirements, 0o644)]),
+        files=len(walk.files),
+        size=walk.size,
+        skipped=walk.skipped,
+    )
 
 
 def tree_digest(folder: Path) -> str:
@@ -220,9 +285,13 @@ def tree_digest(folder: Path) -> str:
     opened; their size and times stand in for their contents, so a change still shows.
     """
     digest = hashlib.sha256()
+    seen = 0
     for directory, dirs, names in os.walk(folder, followlinks=False):
         dirs.sort()
         for name in sorted(names + dirs):
+            seen += 1
+            if seen > MAX_DIGEST_ENTRIES:
+                raise LocalError("The folder has too many entries to check; use a smaller project folder.")
             path = os.path.join(directory, name)
             info = os.lstat(path)
             rel = os.path.relpath(path, folder)
@@ -230,7 +299,9 @@ def tree_digest(folder: Path) -> str:
             if stat.S_ISLNK(info.st_mode):
                 digest.update(os.readlink(path).encode())
             elif stat.S_ISREG(info.st_mode):
-                if is_secret_name(name) or any(part in _SKIP_DIRS for part in rel.split(os.sep)):
+                parts = rel.split(os.sep)
+                hidden = is_secret_name(name) or any(is_secret_name(p, is_dir=True) for p in parts[:-1])
+                if hidden:
                     digest.update(f"{info.st_ctime_ns}".encode())
                     continue
                 with open(path, "rb") as handle:
