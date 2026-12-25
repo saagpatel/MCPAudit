@@ -39,7 +39,32 @@ async def test_serve_tools_and_pin_name_rejected_entries(home: Path, monkeypatch
 
 
 def test_pin_warns_about_a_rejected_entry(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (home / ".claude.json").write_text(json.dumps({"mcpServers": {"bad": BAD_ENTRY}}))
+    bad = json.dumps(BAD_ENTRY)
+    (home / ".claude.json").write_text(f'{{"mcpServers": {{"bad": {{}}, "bad": {bad}}}}}')
     record_connections(monkeypatch)
     result = CliRunner().invoke(cli.main, ["pin"])
-    assert "Warning:" in result.stderr and "unsupported transport type" in result.stderr
+    assert "Warning: Entry 'bad':" in result.stderr and "unsupported transport type" in result.stderr
+    assert "duplicate object key" in result.stderr
+
+
+def test_a_rejected_entry_blocks_only_itself(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    servers = {"good": {"command": "good"}, "bad": BAD_ENTRY}
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    seen = record_connections(monkeypatch)
+    connect = ["check", "--connect", "--server", "claude_code:workstation:"]
+    for name in ("good", "bad"):
+        CliRunner().invoke(cli.main, [*connect[:-1], connect[-1] + name])
+    assert seen == ["claude_code:good"]
+
+
+def test_discover_refuses_a_client_it_does_not_read(home: Path) -> None:
+    result = CliRunner().invoke(cli.main, ["discover", "--client", "codex"])
+    assert result.exit_code == 1 and "inspect --client codex" in " ".join(result.output.split())
+
+
+def test_sarif_names_the_profile(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    (home / "deep.config.toml").write_text('[mcp_servers.w]\ncommand = "sh"\nargs = ["-c", "x"]\n')
+    sarif = home / "r.sarif"
+    CliRunner().invoke(cli.main, ["check", "--sarif", str(sarif), "--sarif-profile", "extended"])
+    assert "codex:workstation:w@deep" in sarif.read_text()

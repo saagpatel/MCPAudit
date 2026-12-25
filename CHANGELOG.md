@@ -15,9 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A server that is switched off is never started; a switch or main file that cannot be read counts
   as off. A server that sets `cwd` is never started either. `--connect-all` connects to Codex
   servers only with the new `--connect-sources`. Files, folders and entries that are left out are
-  reported, and so are a project's `.codex/config.toml`, `/etc/codex/config.toml` and
-  `managed_config.toml`, which are not read. `scan`, `watch`, `discover` and the MCP server do not
-  read Codex; `discover` and `watch` refuse it as a client. `inspect --json` servers gain
+  reported. A project's `.codex/config.toml` and the files in `/etc/codex` are not read; if one is
+  there, it is named and no Codex server is started. `--redact` hides profile names. `scan`,
+  `watch`, `discover` and the MCP server do not read Codex. `inspect --json` servers gain
   `always_on`, `profile` and `enabled`. See `docs/SOURCES.md`.
 - `inspect`, `check` and `checkup` also read Claude Desktop extensions from
   `Claude Extensions/*/manifest.json`, with `platform_overrides` for this platform and the on/off
@@ -25,7 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count for policy like Codex servers. MCPAudit never starts one, because only Claude Desktop can
   apply an extension's folder, placeholders and saved settings.
 - `pin` and the serve tools `check_server`, `list_discovered_servers`, `get_high_risk_servers` and
-  `get_*_findings` warn about config files and entries that were rejected (`config_not_audited`).
+  `get_*_findings` warn about config files and entries that were rejected or repeated, and name the
+  entry (`config_not_audited`).
+- `discover` and `watch` refuse `codex` and `claude_extension` as a client instead of finding nothing.
+- Findings and SARIF name a Codex profile entry with its `@PROFILE`, as `inspect` does.
 - `inspect`, `check` and `checkup` take `--running`, which runs `ps` and lists named MCP servers as
   "seen". A name is only ever the package, module, script or program name at a known position; a
   folder name counts only when it mentions MCP itself. Other processes that mention MCP are one
