@@ -20,7 +20,7 @@ import pytest
 from click.testing import CliRunner
 from mcp import MCPError
 from mcp.client.stdio import StdioServerParameters
-from mcp.types import CONNECTION_CLOSED
+from mcp.types import CONNECTION_CLOSED, METHOD_NOT_FOUND
 from mcp.types import Tool as SdkTool
 
 from mcp_audit.models import ProtocolObservation, ToolAnnotations, ToolInfo
@@ -482,7 +482,7 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, ending: str, names: list[str]) ->
 
         async def list_tools(self, cursor: str | None = None, **last: Any) -> Any:
             if ending == "no tools" or (ending == "tools denied" and last):
-                raise session.MCPError(session.METHOD_NOT_FOUND, "Not Found" if last else "Method not found")
+                raise MCPError(METHOD_NOT_FOUND, "Not Found" if last else "Method not found")
             if ending == "exit before the list" or (last and ending == "closed after the list"):
                 raise ConnectionError
             hints: Any = {"readOnlyHint": ending != "exit, nothing to call"}
