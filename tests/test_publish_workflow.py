@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 import email.message
 import hashlib
+import http.client
+import io
 import json
 import posixpath
 import shlex
@@ -12,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, cast
 
@@ -673,15 +676,32 @@ def _lagging_fetch(files: dict[str, str], stale: list[object]) -> tuple[list[str
     return requested, fetch
 
 
+class Clock:
+    """Time that passes only while something sleeps or a request is under way."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
 def test_readback_waits_through_pypi_propagation_lag(candidate: tuple[Path, dict[str, str], str]) -> None:
     _, files, _ = candidate
     requested, fetch = _lagging_fetch(files, [None, response(TRAIN[0].name, files, count=1)])
-    sleeps: list[float] = []
+    clock = Clock()
 
-    publish.readback(VERSION, TRAIN[0].name, files, fetch=fetch, attempts=4, delay=5.0, sleep=sleeps.append)
+    publish.readback(
+        VERSION, TRAIN[0].name, files, fetch=fetch, budget=15.0, delay=5.0, sleep=clock.sleep, clock=clock
+    )
 
     assert requested == [TRAIN[0].name] * 3
-    assert sleeps == [5.0, 5.0]
+    assert clock.sleeps == [5.0, 5.0]
 
 
 def test_readback_fails_fast_on_wrong_content_and_after_bounded_wait(
@@ -694,18 +714,157 @@ def test_readback_fails_fast_on_wrong_content_and_after_bounded_wait(
         "urls": [publish.file_entry(first, "0" * 64)],
     }
     requested, fetch = _lagging_fetch(files, [tampered])
-    sleeps: list[float] = []
-    with pytest.raises(release.VerificationError):
-        publish.readback(VERSION, TRAIN[0].name, files, fetch=fetch, attempts=5, sleep=sleeps.append)
-    assert (requested, sleeps) == ([TRAIN[0].name], [])
-
-    requested, fetch = _lagging_fetch(files, [None] * 10)
-    sleeps = []
+    clock = Clock()
     with pytest.raises(release.VerificationError):
         publish.readback(
-            VERSION, TRAIN[0].name, files, fetch=fetch, attempts=3, delay=1.0, sleep=sleeps.append
+            VERSION, TRAIN[0].name, files, fetch=fetch, budget=9.0, sleep=clock.sleep, clock=clock
         )
-    assert (len(requested), sleeps) == (3, [1.0, 1.0])
+    assert (requested, clock.sleeps) == ([TRAIN[0].name], [])
+
+    requested, fetch = _lagging_fetch(files, [None] * 10)
+    with pytest.raises(release.VerificationError):
+        publish.readback(
+            VERSION, TRAIN[0].name, files, fetch=fetch, budget=2.0, sleep=clock.sleep, clock=clock
+        )
+    assert (len(requested), clock.sleeps) == (3, [1.0, 1.0])
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://pypi.org", code, "made up", email.message.Message(), None)
+
+
+def _cut_off() -> Exception:
+    """What a connection that breaks inside the answer really raises."""
+
+    class Socket:
+        def makefile(self, *_: object) -> io.BytesIO:
+            return io.BytesIO(b'HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{"info": ')
+
+    answer = http.client.HTTPResponse(cast(Any, Socket()))
+    answer.begin()
+    with pytest.raises(http.client.IncompleteRead) as caught:
+        json.load(answer)
+    return caught.value
+
+
+@pytest.mark.parametrize(
+    ("failure", "budget", "tries"),
+    [
+        (_http_error(503), 9.0, 3),
+        (_http_error(429), 9.0, 3),
+        (urllib.error.URLError("connection lost"), 9.0, 3),
+        (TimeoutError("timed out"), 9.0, 3),
+        (_cut_off(), 9.0, 3),
+        (json.JSONDecodeError("a page instead of JSON", "<html>", 0), 9.0, 3),
+        (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "a broken byte"), 9.0, 3),
+        (_http_error(503), 1.0, 2),
+        (_cut_off(), 0.0, 1),
+        (_http_error(403), 9.0, 1),
+    ],
+    ids=[
+        "503",
+        "429",
+        "no-network",
+        "timeout",
+        "cut-off",
+        "no-json",
+        "no-text",
+        "stays",
+        "no-budget",
+        "refused",
+    ],
+)
+def test_readback_outlasts_a_passing_failure_but_not_a_refusal(
+    candidate: tuple[Path, dict[str, str], str], failure: Exception, budget: float, tries: int
+) -> None:
+    """The files are uploaded by then: stopping on a hiccup would leave a partial release."""
+    _, files, _ = candidate
+    requested: list[str] = []
+    clock = Clock()
+
+    def fetch(url: str) -> object:
+        requested.append(url)
+        if len(requested) < 3:
+            raise failure
+        return response(TRAIN[0].name, files)
+
+    def read() -> dict[str, object]:
+        return publish.readback(
+            VERSION, TRAIN[0].name, files, fetch=fetch, budget=budget, sleep=clock.sleep, clock=clock
+        )
+
+    if tries == 3:
+        assert read() == {TRAIN[0].name: response(TRAIN[0].name, files)}
+    else:
+        with pytest.raises(type(failure)):
+            read()
+    assert len(requested) == tries
+
+
+@pytest.mark.parametrize("answer", [TimeoutError("timed out"), None], ids=["failure", "not-visible"])
+def test_a_late_wake_up_starts_no_request_after_the_deadline(
+    candidate: tuple[Path, dict[str, str], str], answer: Exception | None
+) -> None:
+    _, files, _ = candidate
+    clock = Clock()
+    started: list[float] = []
+
+    def fetch(url: str) -> object:
+        started.append(clock.now)
+        raise answer or _http_error(404)
+
+    def oversleep(seconds: float) -> None:
+        clock.sleep(seconds + 1.0)
+
+    with pytest.raises(TimeoutError if answer else release.VerificationError):
+        publish.readback(
+            VERSION, TRAIN[0].name, files, fetch=fetch, budget=10.5, delay=10.0, sleep=oversleep, clock=clock
+        )
+    assert started == [0.0]
+
+
+def test_only_the_readback_gives_up_a_silent_request_sooner(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: list[float] = []
+
+    def urlopen(_: object, *, timeout: float) -> object:
+        waits.append(timeout)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    with pytest.raises(TimeoutError):
+        publish.pypi_response(TRAIN[0].name, VERSION)
+    with pytest.raises(TimeoutError):
+        publish.readback(
+            VERSION, TRAIN[0].name, dict.fromkeys(release.distribution_names(VERSION, TRAIN[0].name), "")
+        )
+    assert waits == [60.0, publish.READBACK_TIMEOUT_SECONDS]
+
+
+def test_slow_requests_count_against_the_readback_budget(
+    candidate: tuple[Path, dict[str, str], str],
+) -> None:
+    _, files, _ = candidate
+    clock = Clock()
+    started: list[float] = []
+
+    def fetch(url: str) -> object:
+        started.append(clock.now)
+        clock.now += publish.READBACK_TIMEOUT_SECONDS
+        raise TimeoutError("timed out")
+
+    with pytest.raises(TimeoutError):
+        publish.readback(
+            VERSION,
+            TRAIN[0].name,
+            files,
+            fetch=fetch,
+            budget=publish.READBACK_BUDGET_SECONDS,
+            delay=publish.READBACK_DELAY_SECONDS,
+            sleep=clock.sleep,
+            clock=clock,
+        )
+    assert max(started) <= publish.READBACK_BUDGET_SECONDS
+    assert clock.now <= publish.READBACK_BUDGET_SECONDS + publish.READBACK_TIMEOUT_SECONDS
 
 
 def test_only_an_otherwise_valid_partial_release_counts_as_lag(
@@ -735,9 +894,9 @@ def test_only_an_otherwise_valid_partial_release_counts_as_lag(
 
 
 def test_workflow_readback_wait_is_bounded() -> None:
-    assert 60 <= (publish.READBACK_ATTEMPTS - 1) * publish.READBACK_DELAY_SECONDS <= 180
+    assert 60 <= publish.READBACK_BUDGET_SECONDS <= 300
     source = Path("scripts/release_publish.py").read_text(encoding="utf-8")
-    assert "attempts=READBACK_ATTEMPTS" in source
+    assert "budget=READBACK_BUDGET_SECONDS" in source
     assert "delay=READBACK_DELAY_SECONDS" in source
 
 
