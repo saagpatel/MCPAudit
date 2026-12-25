@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -141,12 +142,27 @@ def test_mcp_trust_packet_is_discoverable_and_safe() -> None:
     packet = MCP_TRUST_PACKET.read_text()
 
     assert "docs/MCP-TRUST-PACKET.md" in readme
-    assert "uvx --from fastmcp-builder==0.3.3 mcpforge init" in packet
-    assert "uvx --from mcp-audits==2.2.0 mcp-audit scan" in packet
+    assert "uvx --from fastmcp-builder==0.3.4 mcpforge init" in packet
+    assert "uvx --from mcp-audits==3.0.0 mcp-audit check" in packet
     assert "examples/ci/forge-then-audit.yml" in packet
     assert "It has been smoke-checked" in packet
-    assert "--config-only" in packet
-    assert "--skip-connect" in packet
+    assert "mcp-audit scan" not in packet
+    # Every command that mentions MCPAudit, whole. None of them starts or contacts a server;
+    # a new or changed one has to be added here on purpose.
+    blocks = "\n".join(re.findall(r"^```.*?\n(.*?)^```", packet, re.DOTALL | re.MULTILINE))
+    lines = [" ".join(line.split()) for line in blocks.replace("\\\n", " ").splitlines()]
+    check = "uvx --from mcp-audits==3.0.0 mcp-audit check --config"
+    assert [line for line in lines if re.search(r"mcp-audits?\b", line)] == [
+        f'{check} "$tmpdir/trust-packet-demo/config.json" --output-json "$tmpdir/mcp-audit-config.json" '
+        '--sarif "$tmpdir/mcp-audit-config.sarif" --html "$tmpdir/mcp-audit-config.html" --redact',
+        f'{check} "$tmpdir/trust-packet-http/config.json" --output-json "$tmpdir/mcp-audit-http.json" '
+        "--redact",
+        f'{check} "$tmpdir/csv-summary-server/config.json" --output-json "$tmpdir/csv-summary-audit.json" '
+        "--redact",
+        "python3 -m pip install --upgrade mcp-audits",
+        "mcp-audit --version",
+        "mcp-audit check --include-discovered --output-json mcp-audit-field-report.json --redact",
+    ]
     assert "--redact" in packet
     assert "maintainers/FIELD-REPORTS.md#minimal-public-example" in packet
     assert "`remote_endpoint` config-health finding" in packet

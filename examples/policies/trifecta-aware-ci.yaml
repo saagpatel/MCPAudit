@@ -2,6 +2,7 @@
 #
 # Run with:
 #   mcp-audit check --include-discovered --connect-all --trifecta-check --output-json mcp-audit.json --policy trifecta-aware-ci.yaml
+#   (tries to start or contact every workstation server, but no project server.)
 #
 # Trifecta gating is opt-in: the broad fail_on.severity shortcut does NOT cover
 # it, so it must be requested explicitly via fail_on.trifecta. Pair with
