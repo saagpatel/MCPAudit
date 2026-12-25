@@ -533,6 +533,8 @@ async def _run_pin_refresh(
         if legacy
         else None
     )
+    if baseline_note and store.same_options:
+        baseline_note += f" Run every command{store.same_options}."
     if v1_baseline:
         findings = store.new_pin_review(audit.server.name, audit.tools)
     else:
@@ -856,13 +858,13 @@ def _render_pin_refresh_review(
     if baseline_note is not None:
         console.print(terminal_safe(baseline_note), style="bold yellow")
     if not (drift_findings or escalation_findings or provenance_findings):
-        if baseline_note == _LEGACY_V1_NOTE:
+        if (baseline_note or "").startswith(_LEGACY_V1_NOTE):
             console.print(
                 "[yellow]The legacy v1 baseline is not compared and the server exposes no tools; "
                 "--apply writes an empty v2 baseline.[/yellow]"
             )
             return
-        if baseline_note == _MIXED_V1_NOTE:
+        if (baseline_note or "").startswith(_MIXED_V1_NOTE):
             console.print(
                 "[yellow]No drift in the compared v2 rows. The retained v1 rows are not compared "
                 "and no served tool matches them; --apply drops them.[/yellow]"

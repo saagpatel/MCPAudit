@@ -21,8 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`pin --clear NAME` exits 1 if no pin matches**; it printed "Removed" and exited 0.
 - `pin --stale` and `--clear-stale` print each name complete, in quotes and on a line of its
   own instead of in a table, with the command that clears it, unless the name cannot be shown
-  on one line. `--json` keeps its fields.
-  A login in the path of the pin file is not shown.
+  on one line. `--json` keeps its fields. A login in the path of the pin file is not shown.
 - `pin` with an empty `--config`, `--server`, `--clear` or `--refresh`, such as from an unset
   shell variable, exits 2; it counted as not given.
 

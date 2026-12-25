@@ -226,6 +226,9 @@ class PinStore:
         self._signing_key = signing_key or (
             Path(environment_key) if environment_key else DEFAULT_SIGNING_KEY_PATH
         )
+        # For every advice to run a command that writes: without them it would change other pins.
+        given = self._path != DEFAULT_PIN_PATH or signing_key is not None
+        self.same_options = " with the same --pin-file and --signing-key" if given else ""
         self._unsigned = unsigned
         self._trusted_keys_path = trusted_keys_path or DEFAULT_TRUSTED_KEYS_PATH
         self._record_verification = record_verification
@@ -313,7 +316,8 @@ class PinStore:
                 f"Pin for {server_name} fails signature verification; the signed baseline required by "
                 "your trusted signing expectations is missing from the pin file, or that expectation "
                 "is unavailable. Restore the pin file from backup, or run "
-                f"`mcp-audit pin --clear {server_name}` and re-review the server before pinning again."
+                f"`mcp-audit pin --clear {server_name}`{self.same_options} and re-review the server "
+                "before pinning again."
             )
             return result
         entry = servers[server_name]
@@ -488,7 +492,7 @@ class PinStore:
                     f"Pin for {server_name} fails signature verification; trusted pin keys exist but the "
                     "pin file has no signed manifest, so deleted or renamed signed entries cannot be "
                     "detected. Restore the pin file from backup, or sign a manifest with "
-                    "`mcp-audit pin rotate-key --resign` after review."
+                    f"`mcp-audit pin rotate-key --resign`{self.same_options} after review."
                 )
             return (
                 f"Pin for {server_name} fails signature verification; the pin file's signed manifest "
@@ -500,7 +504,8 @@ class PinStore:
                 return (
                     f"Pin for {server_name} fails signature verification; the signed manifest lists it "
                     "but its entry is missing (deleted or renamed). Restore the pin file from backup, or "
-                    f"run `mcp-audit pin --clear {server_name}` and re-review before pinning again."
+                    f"run `mcp-audit pin --clear {server_name}`{self.same_options} and re-review "
+                    "before pinning again."
                 )
             if entry.get("surface_sha256") != digest:
                 return (
@@ -510,8 +515,8 @@ class PinStore:
         elif isinstance(entry, dict) and "signature" in entry:
             return (
                 f"Pin for {server_name} fails signature verification; the entry is signed but not listed "
-                f"in the signed manifest (spliced in). Run `mcp-audit pin --clear {server_name}` and "
-                "re-review before pinning again."
+                f"in the signed manifest (spliced in). Run `mcp-audit pin --clear {server_name}`"
+                f"{self.same_options} and re-review before pinning again."
             )
         return None
 
@@ -537,8 +542,8 @@ class PinStore:
         if missing:
             raise PinSigningError(
                 "Signed pin entries listed in the manifest are missing: "
-                f"{', '.join(missing)}. Restore them from backup, or run `mcp-audit pin --clear NAME` "
-                "for each after review, before writing."
+                f"{', '.join(missing)}. Restore them from backup, or run `mcp-audit pin --clear NAME`"
+                f"{self.same_options} for each after review, before writing."
             )
 
     def _sign_manifest(self) -> None:
@@ -879,7 +884,7 @@ class PinStore:
                 message=(
                     f"{server_name} {scope}: {rows}. Run "
                     f"`mcp-audit pin --refresh {server_name}` to review the current tool surface, "
-                    f"then `mcp-audit pin --refresh {server_name} --apply`."
+                    f"then `mcp-audit pin --refresh {server_name} --apply`{self.same_options}."
                 ),
                 check="pin_check",
                 servers=[server_name],
@@ -1124,11 +1129,14 @@ class PinStore:
     def clear_command(self, name: str) -> str:
         """The shell command that clears exactly this pin, or a sentence if it cannot be shown exactly."""
         if not (isinstance(name, str) and name):
-            return "`pin --clear` cannot take this name; `pin --clear-stale --apply` removes ALL listed pins."
+            return (
+                "`pin --clear` cannot take this name; "
+                f"`pin --clear-stale --apply`{self.same_options} removes ALL listed pins."
+            )
         if not name.isprintable():
             return (
-                "Its name cannot be shown on one line here. `pin --clear` takes it if it is given exactly; "
-                "`pin --clear-stale --apply` removes ALL listed pins."
+                f"Its name cannot be shown on one line here. `pin --clear`{self.same_options} takes it if it "
+                "is given exactly; `pin --clear-stale --apply` removes ALL listed pins."
             )
         command = f"mcp-audit pin --clear {_quoted(name)}"
         for option, path, given in (
@@ -1190,7 +1198,8 @@ class PinStore:
             raise PinSigningError(
                 f"The pin of {server_name!a} is removed, but the trust store still remembers the name. "
                 + (
-                    "Run `pin --clear` with this name once more before you pin the server again."
+                    f"Run `pin --clear` with this name once more{self.same_options} "
+                    "before you pin the server again."
                     if server_name
                     else "No command removes an empty name there. Give the server a name to pin it again."
                 )
@@ -1390,6 +1399,7 @@ class PinStore:
                     tool_count=status.tool_count,
                     oldest_pinned_at=status.oldest_pinned_at,
                     newest_pinned_at=status.newest_pinned_at,
+                    remediation=f"{StalePinStatus.remediation[:-1]}{self.same_options}.",
                 )
             )
         return stale

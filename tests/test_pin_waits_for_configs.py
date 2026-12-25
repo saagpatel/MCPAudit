@@ -277,7 +277,7 @@ def test_every_name_is_shown_complete_and_its_command_clears_it_alone(
     environment = {"PATH": f"{home}:/usr/bin:/bin", "REGION": "west"}
     hard = ["", "a\x80b", "a\u200bb", "line\nbreak"]
     typed = [name for name in sorted(names) if name not in hard]
-    assert sum("`pin --clear-stale --apply` removes ALL" in line for line in lines) == len(hard)
+    assert sum("removes ALL listed pins" in line for line in lines) == len(hard)
     for name, line in zip(typed, [line for line in lines if "mcp-audit pin" in line], strict=True):
         for shell in (["/bin/zsh", "-f"], ["/bin/sh"])[not Path("/bin/zsh").exists() :]:
             run = subprocess.run([*shell, "-c", line], env=environment, capture_output=True, check=True)
@@ -372,7 +372,7 @@ def test_a_removal_that_stops_halfway_leaves_one_name_to_clear(
 
     with monkeypatch.context() as broken:
         broken.setattr(pin_signing, "_write_json", fail)
-        for name, advice in (("", "No command"), ("gone", "Run `pin --clear`")):
+        for name, advice in (("", "No command"), ("gone", "once more with the same --pin-file and")):
             code, _, err = _pin(home, "--clear-stale", "--apply")
             assert code == 1 and f"{name!a} is removed" in err and advice in " ".join(err.split())
     assert _names(home) == ["kept", "more"]
