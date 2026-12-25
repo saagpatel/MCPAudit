@@ -687,17 +687,23 @@ async def _analyze_server(context: _ScanContext, idx: int, srv: ServerConfig) ->
         srv.scope == "project" or srv.project_path is not None
     ) and not opts.connect_project_configs
     # Servers from sources added after the first five are reviewed statically
-    # unless the caller chose to connect to them. A server its source declares
-    # off is never started.
-    source_skipped = srv.client in OPT_IN_CONNECT_CLIENTS and not opts.connect_sources
-    off_skipped = srv.enabled is False
-    skip_connect = opts.skip_connect or project_skipped or source_skipped or off_skipped
-    if (source_skipped or off_skipped) and not opts.skip_connect and not project_skipped:
-        why = "declared off in its source" if off_skipped else "its source is not connected by default"
+    # unless the caller chose to connect to them. Some are never started: one
+    # its source declares off (only these sources record that), and an extension
+    # whose launch holds a ${...} placeholder, which only Claude Desktop fills in.
+    not_connected = None
+    if srv.enabled is False:
+        not_connected = "it is switched off in its source. Switch it on there first."
+    elif srv.client == ClientType.CLAUDE_EXTENSION and any(
+        "${" in value for value in (srv.command or "", *srv.args, srv.url or "")
+    ):
+        not_connected = "its launch holds a ${...} placeholder that only Claude Desktop can fill in."
+    elif srv.client in OPT_IN_CONNECT_CLIENTS and not opts.connect_sources:
+        not_connected = "its source is not connected by default. Use --connect-sources to opt in."
+    skip_connect = opts.skip_connect or project_skipped or not_connected is not None
+    if not_connected and not opts.skip_connect and not project_skipped:
         warn(
             "source_not_connected",
-            f"Server '{redact_text(srv.name)}' ({srv.client.value}) not connected: {why}. "
-            "Use --connect-sources to opt in (unless --skip-connect).",
+            f"Server '{redact_text(srv.name)}' ({srv.client.value}) not connected: {not_connected}",
             check="connection",
             servers=[srv.name],
         )

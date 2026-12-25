@@ -178,7 +178,8 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
         click.option(
             "--connect-sources",
             is_flag=True,
-            help="Also connect to Codex and Claude extension servers with --connect-all.",
+            help="With --connect-all, also connect to Codex servers and to those extension servers whose "
+            "manifest holds no ${...} placeholder (most hold one).",
         ),
         click.option("--skip-connect", is_flag=True, hidden=True),
         click.option("--config-only", is_flag=True, hidden=True),
@@ -323,6 +324,8 @@ def check(
     connecting = connect or connect_all
     if connect_project_configs and not connecting:
         raise click.UsageError("--connect-project-configs requires --connect or --connect-all.")
+    if connect_sources and not connecting:
+        raise click.UsageError("--connect-sources requires --connect or --connect-all.")
     if skip_connect and connecting:
         raise click.UsageError("--skip-connect cannot be combined with --connect or --connect-all.")
     if scan_compatible_sources and (
@@ -477,9 +480,11 @@ def check(
         servers = sources.servers
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
-            if len(selected) != 1 or sources.errors:
+            # Another client's broken file says nothing about the selected server.
+            if len(selected) != 1 or any(error.client == selected[0].client for error in sources.errors):
                 raise ValueError(
-                    "Selection must match exactly one server with no config diagnostics. Use inspect."
+                    "Selection must match exactly one server with no config diagnostics for its client. "
+                    "Use inspect."
                 )
             servers = selected
             out.print(terminal_safe(f"Connecting to {server_id} from {servers[0].config_path}."))

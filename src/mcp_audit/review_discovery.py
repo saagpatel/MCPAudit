@@ -12,8 +12,6 @@ from mcp_audit.discovery._config import decode_config
 from mcp_audit.discovery._entry import parse_server_map
 from mcp_audit.discovery.base import ConfigParseError
 from mcp_audit.discovery.claude_code import parse_mapping
-from mcp_audit.discovery.codex import parse_codex_text
-from mcp_audit.discovery.extension import parse_manifest_text, read_enabled
 from mcp_audit.models import ClientType, ScanWarning, ServerConfig
 
 MAX_CONFIG_BYTES = 1_048_576
@@ -88,13 +86,6 @@ def _read_bounded(path: Path, *, explicit: bool, structure: bool = True) -> str:
     return text
 
 
-def _parse_added_source(path: Path, client: ClientType, sources: ReviewSources) -> list[ServerConfig]:
-    if client == ClientType.CODEX:
-        return parse_codex_text(_read_bounded(path, explicit=False, structure=False), path, sources.errors)
-    text = _read_bounded(path, explicit=False)
-    return parse_manifest_text(text, path, sources.errors, enabled=read_enabled(path))
-
-
 def _parse_source(
     path: Path,
     client: ClientType,
@@ -105,7 +96,7 @@ def _parse_source(
     scan_compatible: bool = False,
 ) -> list[ServerConfig]:
     if client in _SOURCE_DISCOVERERS:
-        found = _parse_added_source(path, client, sources)
+        found = _SOURCE_DISCOVERERS[client]().parse(path, sources.errors)
         if len(found) + len(sources.servers) > MAX_SERVERS:
             raise _SourceLimitError(f"config exceeds {MAX_SERVERS}-server review limit")
         return found
@@ -209,7 +200,12 @@ def review_sources(
         for client, discoverer in known.items():
             if client not in selected_clients:
                 continue
-            for path in discoverer().config_paths():
+            adapter = discoverer()
+            paths = adapter.config_paths()
+            for skip in adapter.skipped:
+                sources.errors.append(skip)
+                sources.paths.append((skip.path, f"skipped: {skip.reason}"))
+            for path in paths:
                 if path == Path.cwd() / ".mcp.json":
                     path = project / ".mcp.json"
                 elif path == Path.cwd() / ".vscode" / "mcp.json":

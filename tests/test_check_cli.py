@@ -553,7 +553,9 @@ def test_malformed_general_settings_still_block_selection(
     tmp_path: Path, general_settings: Path, contents: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     general_settings.write_text(contents)
-    config = _config(tmp_path / "selected.json", "selected")
+    # Only the selected server's own client can block, so select one from the same client.
+    client = "claude_code" if general_settings.name == ".claude.json" else "vscode"
+    _config(tmp_path / (".mcp.json" if client == "claude_code" else ".vscode/mcp.json"), "selected")
     assert review_sources().errors
 
     def forbidden(*args: object, **kwargs: object) -> None:
@@ -564,12 +566,9 @@ def test_malformed_general_settings_still_block_selection(
         cli.main,
         [
             "check",
-            "--config",
-            str(config),
-            "--include-discovered",
             "--connect",
             "--server",
-            "claude_code:workstation:selected",
+            f"{client}:project:selected",
         ],
     )
     assert result.exit_code == 1, result.output
