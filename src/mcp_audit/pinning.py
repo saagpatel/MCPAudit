@@ -28,7 +28,7 @@ from mcp_audit.models import (
     SurfaceFieldChange,
     ToolInfo,
 )
-from mcp_audit.redaction import hide_paths, paths_to_hide, redact_data, redact_url, report_path
+from mcp_audit.redaction import one_line_error, redact_data, redact_url, report_path
 from mcp_audit.terminal_text import TerminalSafeLogFilter
 
 try:
@@ -1412,9 +1412,8 @@ class PinStore:
             return dict(raw) if isinstance(raw, dict) else {}
         except Exception as exc:
             if strict:
-                path = str(self._path)
-                reason = hide_paths(str(exc), paths_to_hide([path]))
-                raise PinFileError(path, f"{type(exc).__name__}: {reason}") from exc
+                reason = one_line_error(exc, self._path)
+                raise PinFileError(str(self._path), f"{type(exc).__name__}: {reason}") from exc
             self._read_error = _describe_parse_error(exc)
             logger.warning(
                 "Failed to parse pin file %s (%s) — treating as empty for reading; "
