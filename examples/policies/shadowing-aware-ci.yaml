@@ -2,7 +2,7 @@
 #
 # Run with:
 #   mcp-audit check --include-discovered --connect-all --shadow-check --output-json mcp-audit.json --policy shadowing-aware-ci.yaml
-#   (starts or contacts every server in this machine's own client configs.)
+#   (tries to start or contact every workstation server, but no project server.)
 #
 # Shadowing gating is opt-in: the broad fail_on.severity shortcut does NOT cover
 # it, so it must be requested explicitly via fail_on.shadowing. Pair with

@@ -171,7 +171,7 @@ programs or contact configured endpoints.
 
 ```bash
 # Detect tool-name shadowing across all configured MCP servers
-# Starts or contacts every server in this machine's own client configs.
+# Tries to start or contact every workstation server, but no project server.
 mcp-audit check --include-discovered --connect-all --shadow-check
 
 # Export JSON + SARIF and gate CI

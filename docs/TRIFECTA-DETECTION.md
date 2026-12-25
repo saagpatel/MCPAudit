@@ -149,7 +149,7 @@ policy files keep their previous behavior unchanged.
 
 ```bash
 # Detect lethal-trifecta attack surface, write JSON + SARIF, gate in CI
-# Starts or contacts every server in this machine's own client configs.
+# Tries to start or contact every workstation server, but no project server.
 mcp-audit check --include-discovered --connect-all --trifecta-check --output-json audit.json --sarif audit.sarif --policy policy.yaml
 ```
 

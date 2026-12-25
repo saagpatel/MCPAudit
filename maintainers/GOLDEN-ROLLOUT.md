@@ -31,7 +31,7 @@ inventory consumers.
 After the configured servers look expected, inspect live MCP metadata:
 
 ```bash
-# Starts or contacts every server in this machine's own client configs.
+# Tries to start or contact every workstation server, but no project server.
 mcp-audit check --include-discovered --connect-all --inject-check \
   --output-json mcp-audit-connected.json
 ```
@@ -46,7 +46,7 @@ Once a server set is reviewed, snapshot tool schemas:
 
 ```bash
 mcp-audit pin
-# Starts or contacts every server in this machine's own client configs.
+# Tries to start or contact every workstation server, but no project server.
 mcp-audit check --include-discovered --connect-all --pin-check \
   --output-json mcp-audit-pinned.json
 ```
@@ -76,7 +76,7 @@ refer to the intended scope.
 Start with the policy that matches the trust level of the environment:
 
 ```bash
-# Starts or contacts every server in this machine's own client configs.
+# Tries to start or contact every workstation server, but no project server.
 mcp-audit check --include-discovered --connect-all \
   --inject-check \
   --pin-check \

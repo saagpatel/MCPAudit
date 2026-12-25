@@ -88,7 +88,7 @@ destination host (or `caller-controlled` when unbounded), the kind, and the evid
 
 ```bash
 # Flag everything outside the allowlist; api.anthropic.com is trusted but raises a residual.
-# Starts or contacts every server in this machine's own client configs.
+# Tries to start or contact every workstation server, but no project server.
 mcp-audit check --include-discovered --connect-all --egress-check --egress-allowlist api.anthropic.com,internal.corp.example
 
 # Extend the curated multi-tenant host set.

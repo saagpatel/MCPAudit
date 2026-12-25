@@ -154,21 +154,16 @@ def test_mcp_trust_packet_is_discoverable_and_safe() -> None:
         for line in block.replace("\\\n", " ").splitlines()
     ]
     # The executable may come first or after the uvx launcher.
-    audits = [command[command.index("mcp-audit") :] for command in commands if "mcp-audit" in command]
-    assert ["mcp-audit", "check", "--include-discovered"] in [audit[:3] for audit in audits]
+    audits = [command[command.index("mcp-audit") + 1 :] for command in commands if "mcp-audit" in command]
+    # Only forms that start and contact nothing. A new command has to be added here on purpose.
+    offline = {"--config", "--output-json", "--sarif", "--html", "--redact"}
     for audit in audits:
-        assert not [part for part in audit if part.startswith("--connect")], audit
-    pinned = [
-        command[command.index("mcp-audit") :]
-        for command in commands
-        if command[:2] == ["uvx", "--from"] and "mcp-audit" in command
-    ]
-    assert len(pinned) == 3
-    for audit in pinned:
-        # The demos read one named file, so they cannot reach the reader's own servers.
-        assert audit[1] == "check", audit
-        assert "--config" in audit, audit
-        assert not [part for part in audit if part.startswith(("--include", "--project"))], audit
+        flags = {part.split("=")[0] for part in audit if part.startswith("--")}
+        discovery = audit[:2] == ["check", "--include-discovered"] and flags <= offline | {
+            "--include-discovered"
+        }
+        one_file = audit[:1] == ["check"] and "--config" in flags and flags <= offline
+        assert audit == ["--version"] or discovery or one_file, audit
     assert "--redact" in packet
     assert "maintainers/FIELD-REPORTS.md#minimal-public-example" in packet
     assert "`remote_endpoint` config-health finding" in packet

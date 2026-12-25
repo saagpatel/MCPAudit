@@ -1,6 +1,6 @@
 # CI gate for teams that want to block SSRF-prone MCP servers.
 # Run with: mcp-audit check --include-discovered --connect-all --ssrf-check --output-json mcp-audit.json --policy this.yaml
-# (starts or contacts every server in this machine's own client configs.)
+# (tries to start or contact every workstation server, but no project server.)
 #
 # SSRF gating is opt-in: the broad fail_on.severity shortcut does NOT cover it,
 # so it must be requested explicitly via fail_on.ssrf. Pair with --ssrf-check on

@@ -54,8 +54,8 @@ selection. Connected scans and unsupported spellings report why no exact
 translation exists, print a replacement command labelled **not exact**, and
 exit 2 before reading sources or writing reports. Review the replacement's
 source and connection selection before running it. For example, bare `scan`
-suggests `mcp-audit check --include-discovered --connect-all` (which starts or
-contacts every server in this machine's own client configs), and
+suggests `mcp-audit check --include-discovered --connect-all` (which tries to
+start or contact every workstation server, but no project server), and
 `scan --json PATH` suggests `check --output-json PATH`.
 
 Accepted `scan` forms now invoke `check` through its argument parser after one
