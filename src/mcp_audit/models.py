@@ -1598,6 +1598,8 @@ class AuditReport(BaseModel):
         """
         from mcp_audit.redaction import redact_identifiers
 
+        if not data.get("source_inventory"):
+            data.pop("source_inventory", None)  # unset stays unset, as in serialized reports
         if identifiers:
             names = {audit.server.name for audit in self.audits if audit.server.name}
             names.update(f.server_name for f in self.config_health_findings if f.server_name)

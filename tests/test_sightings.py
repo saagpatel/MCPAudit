@@ -24,6 +24,7 @@ CLI_TEXT = (
     "context7: https://mcp.example.test/mcp (HTTP) - ✓ Connected\n"
     "plugin:fixture:docs: https://docs.example.test/sse?token=SENTINELURL9 (SSE) - ✓ Connected\n"
     "serena: /home/u/.local/bin/serena start-mcp-server --api-key SENTINELARG9 - ✓ Connected\n"
+    "plugin:data:unset:  (HTTP) - - Not configured\n"
 )
 PS_TEXT = (
     "  123  500 /usr/bin/node /x/personal-ops/app/dist/src/mcp-server.js --api-key SENTINELARG9\n"
@@ -46,7 +47,8 @@ def _blob(items: list[Sighting]) -> str:
 
 def test_claude_cli_list_parses_plugin_names_and_transports() -> None:
     by_name = {s.name: s for s in parse_claude_mcp_list(CLI_TEXT)}
-    assert set(by_name) == {"personal-ops", "context7", "plugin:fixture:docs", "serena"}
+    assert set(by_name) == {"personal-ops", "context7", "plugin:fixture:docs", "serena", "plugin:data:unset"}
+    assert by_name["plugin:data:unset"].launch == "(no launch shown)"
     assert by_name["context7"].transport == "http"
     assert by_name["plugin:fixture:docs"].transport == "sse"
     assert by_name["personal-ops"].transport == "stdio"

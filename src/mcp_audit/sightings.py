@@ -101,6 +101,17 @@ def parse_claude_mcp_list(text: str) -> list[Sighting]:
         hint = _TRANSPORT_HINT.search(rest)
         rest = _TRANSPORT_HINT.sub("", _STATUS_TAIL.sub("", rest)).strip()
         if not rest:
+            # Listed but with nothing to launch (for example a plugin server that is not configured).
+            clean = _clean(name)
+            out.append(
+                Sighting(
+                    name=clean,
+                    origin="claude_cli",
+                    transport="http" if hint and hint.group(1).lower() == "http" else "unknown",
+                    launch="(no launch shown)",
+                    match_key=f"name:{clean}",
+                )
+            )
             continue
         url = _URL.search(rest)
         if url:

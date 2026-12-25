@@ -512,7 +512,10 @@ def check(
             ) from None
         servers = sources.servers
         merged = _merged_view(
-            sources.servers, sightings, config is None or include_discovered or from_claude_cli or running
+            sources.servers,
+            sightings,
+            not scan_compatible_sources
+            and (config is None or include_discovered or from_claude_cli or running),
         )
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
