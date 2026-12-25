@@ -108,6 +108,17 @@ Behind a proxy the package install can fail. The Docker client normally copies t
 sets those variables to empty in each container it starts and in the sinkhole image
 build, so no proxy settings are passed on and there is no option to allow them.
 
+## What is asked and what is shown
+
+For a URL, `trust` also searches the public MCP Registry for the last two parts of its
+host name, to see who claims it. A private host's domain is looked up there too, but
+never the path of the URL.
+
+Cards, terminal output and pins go through the same credential check as every other
+report. What looks like a credential is shown as `<redacted>`, also in a suggested line.
+Your home folder's path is removed from error text. Other private details, such as the
+address of a proxy, can remain: read a card before you share it.
+
 ## Verdicts and exit codes
 
 | Verdict | Exit | Meaning |

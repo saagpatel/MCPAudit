@@ -5,17 +5,21 @@ from __future__ import annotations
 import ipaddress
 import socket
 from dataclasses import dataclass, field
+from typing import TypeVar
 from urllib.parse import urlsplit
 
 import anyio
+from pydantic import BaseModel
 
 from mcp_audit.models import ToolInfo
+from mcp_audit.redaction import redact_argv, redact_data
 from mcp_audit.trust.models import Check, Observation, PackageRef, Phase, Resolution, TrustPin, VerdictCard
 from mcp_audit.trust.resolve import SYNTHETIC_VALUE, Resolver
-from mcp_audit.trust.sandbox import Sandbox, SandboxConfig, SandboxError
+from mcp_audit.trust.sandbox import PROXY_NAMES, Sandbox, SandboxConfig, SandboxError
 from mcp_audit.trust.session import ExercisePlan, observe_remote, observe_stdio
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 
+_Model = TypeVar("_Model", bound=BaseModel)
 SINKHOLE_POLICY = (
     "sinkhole: DNS is answered with placeholder addresses and every TCP connection and UDP datagram "
     "is captured inside the sandbox; nothing leaves it"
@@ -55,11 +59,14 @@ class TrustResult:
 
 
 def synthetic_env(package: PackageRef) -> dict[str, str]:
-    """Required variables get inert placeholders; optional ones stay unset so defaults apply."""
+    """Required variables get inert placeholders; optional ones stay unset so defaults apply.
+
+    Proxy variables stay empty in every container, also when a package declares them.
+    """
     return {
         var.name: f"{SYNTHETIC_VALUE}-not-a-secret" if var.secret else SYNTHETIC_VALUE
         for var in package.env
-        if var.required
+        if var.required and var.name not in PROXY_NAMES
     }
 
 
@@ -69,6 +76,8 @@ async def observe_container(
     observation = Observation(mode="container", status="failed", network_policy=SINKHOLE_POLICY)
     env = synthetic_env(package)
     observation.synthetic_env = sorted(env)
+    if proxies := sorted(var.name for var in package.env if var.required and var.name in PROXY_NAMES):
+        observation.limits.append(f"Required proxy variables were left empty: {', '.join(proxies)}.")
     tools: list[ToolInfo] = []
     command: list[str] | None = None
     install = (
@@ -182,7 +191,22 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
             else "Nothing runnable was resolved."
         )
         observation = Observation(mode="none", status="skipped", error=reason)
+    # The card, its suggested lines and the pin are made from data without credentials,
+    # wherever they came from. Cleaning them afterwards would also hit our own placeholders.
+    raw = (resolution, observation, command)
+    resolution, observation = _hidden(resolution), _hidden(observation)
+    command = [str(arg) for arg in redact_argv([*command])] if command else command
+    if raw != (resolution, observation, command):
+        observation.limits.append(
+            "Text that looks like a credential is shown as <redacted>. Put the real value into a "
+            "suggested line that contains it."
+        )
     # An empty listing still pins: a server that drops every tool is drift too.
-    pin = build_pin(resolution, observation, tools) if observation.tools_listed else None
+    pin = _hidden(build_pin(resolution, observation, tools)) if observation.tools_listed else None
     drift = compare_pin(options.previous_pin, pin) if options.previous_pin and pin else []
     return TrustResult(card=build_card(resolution, observation, drift, command), pin=pin)
+
+
+def _hidden(model: _Model) -> _Model:
+    """The model without credentials, by the same check as every other report."""
+    return type(model).model_validate(redact_data(model.model_dump(mode="json", by_alias=True)))

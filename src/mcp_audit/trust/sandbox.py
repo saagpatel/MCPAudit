@@ -23,6 +23,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
+from urllib.parse import quote
 
 import anyio
 from mcp.client.stdio import StdioServerParameters
@@ -86,13 +87,13 @@ python -I -S -c "$4" "$2"
 
 # The runtime client copies the proxies of its own config.json, user name and password
 # included, into every container and build that does not set these variables itself.
-_NO_PROXIES = tuple(
-    f"{name}="
+PROXY_NAMES = tuple(
+    name
     for upper in ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY")
     for name in (upper, upper.lower())
 )
-_NO_PROXY_ENV = tuple(arg for value in _NO_PROXIES for arg in ("--env", value))
-_NO_PROXY_BUILD_ARGS = tuple(arg for value in _NO_PROXIES for arg in ("--build-arg", value))
+_NO_PROXY_ENV = tuple(arg for name in PROXY_NAMES for arg in ("--env", f"{name}="))
+_NO_PROXY_BUILD_ARGS = tuple(arg for name in PROXY_NAMES for arg in ("--build-arg", f"{name}="))
 
 
 class RuntimeUnavailable(RuntimeError):
@@ -153,25 +154,34 @@ def parse_stat(output: str) -> dict[str, str]:
 
 
 MAX_ERROR_BYTES = 65_536
+_RUNTIME_LINE = re.compile(r"^v?\d[\w.+~-]{0,60} (?P<os>[a-z]{1,16})/[a-z0-9_]{1,16}$", re.MULTILINE)
 WITHHELD = "[error output too long to check for credentials, left out]"
 
 
 def without_private_text(text: str) -> str:
     """Text from the container runtime or a server, without credentials or the home folder's path."""
     text = redact_text(text)
-    home = os.environ.get("HOME", "").rstrip("/")
-    return re.sub(re.escape(home) + r"(?![\w.-])", "~", text) if home else text
+    if home := os.environ.get("HOME", "").rstrip("/"):
+        text = re.sub(re.escape(home) + r"(?![\w.-])", "~", text)
+        # Clients also write the path of their socket like this, inside an address.
+        text = re.sub(re.escape(quote(home, safe="")), "~", text, flags=re.IGNORECASE)
+    return text
 
 
-def error_tail(output: bytes, lines: int) -> str:
-    """The last lines of an error output, cleaned as a whole before anything is cut off.
+def checked_text(output: bytes) -> str:
+    """Text from outside, cleaned as a whole. Cut it for display only after this.
 
-    A part of it could lack the label or quote that marks a credential, so output that is too
+    A part of it could lack the label or quote that marks a credential, so text that is too
     long to check completely is not shown at all.
     """
     if len(output) > MAX_ERROR_BYTES:
         return WITHHELD
-    text = without_private_text(output.decode("utf-8", "replace"))
+    return without_private_text(output.decode("utf-8", "replace"))
+
+
+def error_tail(output: bytes, lines: int) -> str:
+    """The last lines of an error output."""
+    text = checked_text(output)
     return " | ".join([line.strip() for line in text.splitlines() if line.strip()][-lines:])
 
 
@@ -312,11 +322,11 @@ class Sandbox:
 
     def __init__(self, config: SandboxConfig) -> None:
         self.config = config
+        self.name = Path(config.binary).name  # Messages and cards never show where it is installed.
         resolved = shutil.which(config.binary)
         if resolved is None:
-            raise RuntimeUnavailable(f"{config.binary} is not installed or not on PATH.")
+            raise RuntimeUnavailable(f"{self.name} is not installed or not on PATH.")
         self.binary = resolved
-        self.name = Path(config.binary).name  # Messages and cards never show where it is installed.
         self.env = runtime_env()
         run_id = secrets.token_hex(4)
         self.sink = f"mcp-audit-trust-sink-{run_id}"
@@ -350,8 +360,12 @@ class Sandbox:
                 f"The {self.name} daemon is not reachable. Start a container runtime "
                 "(Docker Desktop, colima, OrbStack) or set DOCKER_CONTEXT."
             ) from exc
-        self.runtime = f"{self.name} {result.stdout.decode().strip()}"
-        if "linux/" not in self.runtime:
+        # Only the line asked for is used: a wrapper could print anything else around it.
+        found = _RUNTIME_LINE.search(result.stdout.decode("utf-8", "replace"))
+        if found is None:
+            raise RuntimeUnavailable(f"{self.name} did not report its version and platform.")
+        self.runtime = f"{self.name} {found[0]}"
+        if found["os"] != "linux":
             raise RuntimeUnavailable(f"Linux containers are required; the runtime reports {self.runtime}.")
         return self
 
@@ -561,7 +575,7 @@ class Sandbox:
             f"User: {user}.",
             f"Security options: {secopt}.",
         ]
-        return facts
+        return [without_private_text(fact) for fact in facts]
 
     async def snapshot(self) -> PhaseRecord:
         """Changes and egress attempts since the previous snapshot.

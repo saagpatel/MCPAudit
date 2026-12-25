@@ -81,7 +81,8 @@ def parse_target(raw: str) -> Target:
         kind = "registry"
     else:
         raise TargetError(
-            f"Cannot tell what {raw!r} is. Use registry:NAME, npm:PACKAGE, pypi:PACKAGE, or an https:// URL."
+            f"Cannot tell what {redact_text(raw)!r} is. "
+            "Use registry:NAME, npm:PACKAGE, pypi:PACKAGE, or an https:// URL."
         )
     if kind == "registry":
         name, _, version = value.partition("@")

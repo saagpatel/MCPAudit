@@ -29,7 +29,7 @@ from mcp_audit.redaction import redact_text
 from mcp_audit.stdio_transport import bounded_stdio_client
 from mcp_audit.trust.models import Observation, Phase, ToolSummary
 from mcp_audit.trust.public_http import PublicOnlyTransport
-from mcp_audit.trust.sandbox import MAX_ERROR_BYTES, PhaseRecord, error_tail, without_private_text
+from mcp_audit.trust.sandbox import MAX_ERROR_BYTES, PhaseRecord, checked_text, error_tail
 
 CLIENT_INFO = Implementation(name="mcp-audit-trust", version=__version__)
 SYNTHETIC_TEXT = "mcpaudit-synthetic"
@@ -360,7 +360,7 @@ async def observe_remote(
             else f"Could not list the remote surface ({names}"
             + (f", HTTP {', '.join(codes)}" if codes else "")
             + ")"
-            + (f": {without_private_text(str(leaves[0]))[:160]}" if str(leaves[0]) else "")
+            + (f": {checked_text(str(leaves[0]).encode())[:160]}" if str(leaves[0]) else "")
             + "."
         )
     return tools
