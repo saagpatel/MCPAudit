@@ -14,6 +14,7 @@ from mcp_audit.trust.models import (
     Phase,
     Resolution,
     ToolSummary,
+    VerdictCard,
 )
 from mcp_audit.trust.verdict import build_card
 
@@ -25,7 +26,7 @@ def card(
     host: str | None = None,
     tools: tuple[str, ...] = ("read_a", "read_b"),
     desc: str = "reads",
-):
+) -> VerdictCard:
     resolution = Resolution(
         input="npm:demo",
         kind="npm",

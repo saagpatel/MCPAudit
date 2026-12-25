@@ -265,6 +265,12 @@ COMMANDS: dict[str, CommandSpec | NamespaceSpec] = {
         "Experimental: check a server in a sandbox before installing it.",
         "Everyday",
     ),
+    "trust-diff": CommandSpec(
+        "mcp_audit.trust.diff_cli",
+        "trust_diff",
+        "Experimental: compare two versions of a server in a sandbox before updating.",
+        "Everyday",
+    ),
     "fix": CommandSpec(
         "mcp_audit.fix_cli", "fix", "Preview two supported config fixes; no writes.", "Everyday"
     ),
