@@ -9,6 +9,7 @@ import anyio
 import click
 from pydantic import ValidationError
 
+from mcp_audit.trust.local import LocalError, resolve_folder, tree_digest
 from mcp_audit.trust.models import TrustPin
 from mcp_audit.trust.render import html, terminal
 from mcp_audit.trust.resolve import DEFAULT_REGISTRY_URL, Resolver, TargetError, default_fetcher, parse_target
@@ -78,7 +79,8 @@ def trust(
     evidence, not a guarantee. See docs/guides/trust-before-connect.md.
 
     TARGET is an MCP Registry name (io.github.owner/name), npm:PACKAGE[@VERSION],
-    pypi:PACKAGE[==VERSION], or an https:// remote URL. Packages are installed
+    pypi:PACKAGE[==VERSION], local:PATH (a Python project folder, copied and
+    never mounted), or an https:// remote URL. Packages are installed
     and run in a throwaway container with no host mounts, no credentials and
     no real network; remote servers are only listed from outside. Writes a
     verdict card (terminal, JSON, HTML) and a pin of tool names and
@@ -109,13 +111,29 @@ def trust(
         previous_pin=previous,
     )
     resolver = Resolver(default_fetcher(registry_url), registry_url)
+    local_folder: Path | None = None
+    before = ""
+    if target.startswith("local:"):
+        try:
+            local_folder = resolve_folder(target.partition(":")[2].strip())
+            before = tree_digest(local_folder)
+        except (LocalError, OSError) as exc:
+            click.echo(f"Error: {exc}", err=True)
+            raise SystemExit(3) from None
     try:
         result = anyio.run(run_trust, target, resolver, options)
+    except LocalError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        click.echo("Nothing was copied or started.", err=True)
+        raise SystemExit(3) from None
     except RuntimeUnavailable as exc:
         click.echo(f"Error: {exc}", err=True)
         click.echo("Nothing was installed or started. Start a container runtime and rerun.", err=True)
         raise SystemExit(3) from None
     card = result.card
+    if local_folder is not None and tree_digest(local_folder) != before:
+        click.echo("Error: the folder changed while it was checked; do not trust this card.", err=True)
+        raise SystemExit(3)
     directory = out_dir or Path("mcp-audit-trust") / server_key(card.target)
     directory.mkdir(parents=True, exist_ok=True)
     payload = card.model_dump_json(by_alias=True, indent=2)

@@ -73,6 +73,10 @@ def parse_target(raw: str) -> Target:
     prefix, sep, rest = value.partition(":")
     if value.startswith(("https://", "http://")):
         return _url_target(value)
+    if sep and prefix == "local":
+        if not rest.strip():
+            raise TargetError("local: needs a folder path, for example local:./my-server.")
+        return Target("local", rest.strip())
     if sep and prefix in {"registry", "npm", "pypi"}:
         kind, value = cast(TargetKind, prefix), rest
     elif value.startswith("@"):
@@ -228,10 +232,39 @@ class Resolver:
                 self._check_package(resolution)
         elif target.kind in {"npm", "pypi"}:
             self._from_package(resolution, target)
+        elif target.kind == "local":
+            self._from_local(resolution, target.name)
         else:
             resolution.remote = RemoteRef(type="streamable-http", url=target.name)
             self._from_url(resolution, target.name)
         return resolution
+
+    # Local folder --------------------------------------------------------------
+
+    def _from_local(self, resolution: Resolution, raw: str) -> None:
+        from mcp_audit.trust.local import read_project, resolve_folder
+
+        folder = resolve_folder(raw)
+        project = read_project(folder)
+        resolution.input = f"local:{folder.name}"
+        resolution.server_name = project.name
+        resolution.server_version = project.version
+        resolution.description = project.description
+        resolution.package = PackageRef(
+            registry_type="local",
+            identifier=project.name,
+            version=project.version,
+            transport="stdio",
+            local_path=str(folder),
+        )
+        resolution.checks.append(
+            Check(
+                id="local.copy",
+                status="info",
+                summary="Local folder: copied, never mounted. Secret-looking files, .git and .venv are "
+                "left out, and no registry or publisher claim is checked.",
+            )
+        )
 
     # Registry ------------------------------------------------------------------
 

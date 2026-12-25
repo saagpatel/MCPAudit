@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 CARD_SCHEMA = "mcp-audit.trust-card/1"
 PIN_SCHEMA = "mcp-audit.trust-pin/1"
 
-TargetKind = Literal["registry", "npm", "pypi", "url"]
+TargetKind = Literal["registry", "npm", "pypi", "url", "local"]
 CheckStatus = Literal["pass", "warn", "fail", "unknown", "info"]
 Severity = Literal["high", "medium", "low", "info"]
 Verdict = Literal["no_mismatches_observed", "review", "do_not_install", "incomplete"]
@@ -36,7 +36,7 @@ class EnvVar(BaseModel):
 
 
 class PackageRef(BaseModel):
-    registry_type: Literal["npm", "pypi", "oci", "other"]
+    registry_type: Literal["npm", "pypi", "oci", "other", "local"]
     identifier: str
     version: str | None = None
     transport: str | None = None
@@ -45,6 +45,8 @@ class PackageRef(BaseModel):
     arguments: list[str] = Field(default_factory=list)
     launch_arguments: list[str] = Field(default_factory=list)
     install_scripts: list[str] = Field(default_factory=list)
+    # Where a `local:` project was copied from. Never written to cards or pins.
+    local_path: str | None = Field(default=None, exclude=True, repr=False)
 
 
 class RemoteRef(BaseModel):

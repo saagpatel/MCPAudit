@@ -107,6 +107,12 @@ async def observe_container(
 
         params = sandbox.server_parameters(prepared, package.arguments, env)
         tools = await observe_stdio(params, sandbox.snapshot, options.plan, observation, attest)
+        if package.registry_type == "local":
+            install = (
+                "Local folder: a filtered copy was placed in the container (secret-looking files, .git and "
+                ".venv left out, never mounted). Its dependencies were installed with network access and "
+                "binary wheels only unless --allow-install-scripts was set; the project itself was not built."
+            )
         observation.limits = [install, *CONTAINER_LIMITS, *observation.limits]
         try:
             await sandbox.stop_server()
@@ -159,7 +165,7 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
     command: list[str] | None = None
     if (
         package is not None
-        and package.registry_type in {"npm", "pypi"}
+        and package.registry_type in {"npm", "pypi", "local"}
         and package.transport in {None, "stdio"}
     ):
         observation, tools, command = await observe_container(package, options, resolution.checks)

@@ -249,6 +249,8 @@ def _launch(resolution: Resolution, key: str, command: list[str] | None) -> Sugg
             entry["env"] = {var.name: "<set-me>" for var in package.env if var.required or var.secret}
             if not entry["env"]:
                 del entry["env"]
+    elif package is not None and package.registry_type == "local":
+        entry = {"note": "local folder: start it from your own folder; no launch entry is generated"}
     elif resolution.remote is not None:
         entry = {"type": "http", "url": resolution.remote.url}
     else:
