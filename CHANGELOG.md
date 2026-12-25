@@ -66,8 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written, is reported before anything is started. `--server NAME` and `--refresh NAME`
   start no other server.
 - `pin --clear-stale --apply` removes the listed pins together or none, and leaves one that
-  changed after it was listed. `pin --clear NAME` can be repeated if the trust store could
-  not be written.
+  changed after it was listed. If the trust store could not be written, the message names
+  the `pin --clear NAME` commands that finish the removal.
+- A pin file is replaced only if its new text reads back the same; otherwise it stays as it is.
 - The pin file is UTF-8 in every locale, and U+0085 in it no longer turns into a space,
   which broke the signature.
 - `watch` notices configs that are replaced, removed, added or restored while it runs.

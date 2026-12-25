@@ -280,8 +280,9 @@ def test_symbolic_home_path_is_accepted_on_drive_qualified_hosts(
 
 
 def test_a_server_with_two_places_is_refused_and_both_are_named(tmp_path: Path) -> None:
-    entry = {"fixture": {"command": "npx", "args": ["-y", "fixture-package"]}}
+    entry = {"two\nlines": {"command": "npx", "args": ["-y", "fixture-package"]}}
     config = tmp_path / "selected.json"
     config.write_text(json.dumps({"mcpServers": entry, "servers": entry}))
-    result = _run(config, "--package-version", "1.2.3")
-    assert result.exit_code == 1 and "/mcpServers/fixture, /servers/fixture" in result.output
+    result = _run(config, "--package-version", "1.2.3", server="two\nlines")
+    assert result.exit_code == 1 and result.output.count("\n") == 1
+    assert "'/mcpServers/two\\nlines', '/servers/two\\nlines'" in result.output

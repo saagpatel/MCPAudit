@@ -196,7 +196,7 @@ def pin_command(
         return
 
     from mcp_audit.pin_signing import PinSigningError
-    from mcp_audit.pinning import DEFAULT_PIN_PATH, PinFileError, PinStore
+    from mcp_audit.pinning import DEFAULT_PIN_PATH, PinFileError, PinRefusedError, PinStore
 
     store_path = Path(pin_file) if pin_file else DEFAULT_PIN_PATH
     if signing_key is None and not unsigned:
@@ -234,18 +234,10 @@ def pin_command(
 
     try:
         if clear_server:
-            # The form in which --stale shows a name also reaches one that nobody can type.
-            names = store.removable_names()
-            shown = [name for name in names if ascii(name) == clear_server]
-            if shown and clear_server in names:
-                raise click.ClickException(
-                    f"Two pins match: {clear_server!a} and {shown[0]!a}, as --stale shows them. No pins were "
-                    "changed. Give the first in that whole form, or the second exactly as in --status --json."
-                )
-            clear_server = shown[0] if shown else clear_server
-            if not store.remove_server(clear_server):
+            removed = store.clear(clear_server)
+            if not removed:
                 raise click.ClickException(f"No pin matches {clear_server!a}. No pins were changed.")
-            console.print(terminal_safe(f"Removed pins for server {clear_server!a}."), style="green")
+            console.print(terminal_safe(f"Removed pins for server {removed[0]!a}."), style="green")
             return
 
         if status:
@@ -291,10 +283,14 @@ def pin_command(
     except PinFileError as exc:
         # Mutations refuse to write through an unparseable pin file — wiping a
         # repairable baseline is worse than failing loudly.
-        error_console.print(terminal_safe(f"{exc}. Fix or remove the file, then re-run."), style="red")
+        error_console.print(
+            terminal_safe(f"{exc}. Repair it or restore it from a backup, then re-run."), style="red"
+        )
         raise SystemExit(1) from exc
+    except PinRefusedError as exc:
+        raise click.ClickException(str(exc)) from exc
     except PinSigningError as exc:
-        error_console.print(terminal_safe(str(exc)), style="red")
+        error_console.print(terminal_safe(str(exc)), style="red", soft_wrap=True)
         raise SystemExit(1) from exc
 
 

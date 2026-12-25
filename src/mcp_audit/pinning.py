@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import shlex
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -27,7 +28,7 @@ from mcp_audit.models import (
     SurfaceFieldChange,
     ToolInfo,
 )
-from mcp_audit.redaction import redact_data, redact_url
+from mcp_audit.redaction import one_line_path, redact_data, redact_url
 from mcp_audit.terminal_text import TerminalSafeLogFilter
 
 try:
@@ -109,6 +110,10 @@ class PinFileError(Exception):
         super().__init__(f"cannot parse pin file {path}: {reason}")
 
 
+class PinRefusedError(ValueError):
+    """A change of the pins that is refused before anything is written."""
+
+
 class _NoAliasSafeLoader(yaml.SafeLoader):
     """SafeLoader that rejects aliases — blocks billion-laughs expansion.
 
@@ -142,11 +147,34 @@ def _dump(data: dict[str, Any]) -> str:
     return yaml.dump(data, Dumper=_NoAliasSafeDumper, default_flow_style=False, allow_unicode=True)
 
 
+def _parse(data: bytes) -> dict[str, Any]:
+    if len(data) > _MAX_PIN_FILE_BYTES:
+        raise yaml.YAMLError(f"pin file exceeds {_MAX_PIN_FILE_BYTES} bytes")
+    raw: Any = yaml.load(data.decode("utf-8"), Loader=_NoAliasSafeLoader)  # noqa: S506 - loader subclasses SafeLoader
+    if isinstance(raw, dict) and "servers" in raw and not isinstance(raw["servers"], dict):
+        raise yaml.YAMLError("pin servers must be a mapping")
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def _checked_text(data: dict[str, Any]) -> bytes:
+    """The exact text for a pin file, after the normal loader has read the same content back from it."""
+    try:
+        text = _dump(data)
+        if _dump(_parse(text.encode())) == text:
+            return text.encode()
+    except (yaml.YAMLError, UnicodeError, RecursionError):
+        pass
+    raise PinRefusedError(
+        "The pin file was left as it is: its new content could not be read back the same. It would be over "
+        f"{_MAX_PIN_FILE_BYTES} bytes, or a name in it cannot be kept, such as a long one with U+10FFFF."
+    )
+
+
 def comes_back_unchanged(name: str) -> bool:
     """Whether a pin file can hold this server name exactly."""
     try:
-        return bool(yaml.load(_dump({name: None}), Loader=_NoAliasSafeLoader) == {name: None})  # noqa: S506
-    except yaml.YAMLError:
+        return bool(_checked_text({"servers": {name: None}}))
+    except PinRefusedError:
         return False
 
 
@@ -1033,6 +1061,7 @@ class PinStore:
                 self._sign_manifest()
             self._reset_verification()
             if check_only:
+                _checked_text(self._data)
                 self._data = self._load(strict=True)
                 return True
             self._data["pinned_at"] = now
@@ -1138,16 +1167,32 @@ class PinStore:
         """Remove listed pins together and return their names. One that changed since is left alone."""
         return self._remove({status.server_name: status.entry for status in stale}) if stale else []
 
-    def _remove(self, wanted: dict[str, object]) -> list[str]:
+    def clear(self, argument: str) -> list[str]:
+        """Remove the one server of that name, or shown in that form by --stale. Empty if there is none."""
+        return self._remove({argument: None}, or_shown=True)
+
+    def _remove(self, wanted: dict[str, object], *, or_shown: bool = False) -> list[str]:
         """Remove names, each only while its entry is the given one, if any.
 
         Everything that can refuse comes before the one write. The separate expectations
         are dropped only after it, so a failed write never leaves an entry without its own.
         """
-        from mcp_audit.pin_signing import PinSigningError, expected_servers, forget_server
+        from mcp_audit.pin_signing import PinSigningError, expected_servers, forget_servers
 
         with _file_lock(self._path):
             self._data = self._load(strict=True)
+            if or_shown:
+                (argument,) = wanted
+                matches = [name for name in self.removable_names() if argument in (name, ascii(name))]
+                if len(matches) > 1:
+                    raise PinRefusedError(
+                        f"Two pins match: {' and '.join(sorted(map(ascii, matches)))}, as --stale shows "
+                        f"them. No pins were changed. For {argument!a} itself give that whole form, for "
+                        "the other its exact name from --status --json."
+                    )
+                wanted = dict.fromkeys(matches)
+            if not wanted:
+                return []
             servers: dict[str, Any] = self._data.get("servers", {})
             names = [name for name, entry in wanted.items() if entry is None or servers.get(name) == entry]
             self._check_manifest_writable(removing=set(names))
@@ -1166,12 +1211,17 @@ class PinStore:
                 self._write()
             self._reset_verification()
             try:
-                for name in names:
-                    forget_server(name, self._trusted_keys_path)
+                forget_servers(expected.intersection(names), self._trusted_keys_path)
             except (OSError, PinSigningError) as exc:
+                file = (
+                    ""
+                    if self._path == DEFAULT_PIN_PATH
+                    else f" --pin-file {shlex.quote(one_line_path(self._path))}"
+                )
+                left = ", ".join(map(ascii, sorted(expected.intersection(names))))
                 raise PinSigningError(
-                    "The pins are removed, but not yet what the trust store remembers of them. Finish with "
-                    f"`mcp-audit pin --clear NAME` for: {', '.join(map(ascii, names))}"
+                    "The pins are removed, but the trust store still remembers some. "
+                    f"Finish with `mcp-audit pin{file} --clear NAME` for: {left}"
                 ) from exc
             return [name for name in names if name in removed or name in listed or name in expected]
 
@@ -1400,13 +1450,9 @@ class PinStore:
             # cap between a size check and the read.
             with open(self._path, "rb") as handle:
                 data = handle.read(_MAX_PIN_FILE_BYTES + 1)
-            if len(data) > _MAX_PIN_FILE_BYTES:
-                raise yaml.YAMLError(f"pin file exceeds {_MAX_PIN_FILE_BYTES} bytes")
-            raw: Any = yaml.load(data.decode("utf-8"), Loader=_NoAliasSafeLoader)  # noqa: S506 - loader subclasses SafeLoader
-            if isinstance(raw, dict) and "servers" in raw and not isinstance(raw["servers"], dict):
-                raise yaml.YAMLError("pin servers must be a mapping")
+            parsed = _parse(data)
             self._read_error = None
-            return dict(raw) if isinstance(raw, dict) else {}
+            return parsed
         except Exception as exc:
             if strict:
                 raise PinFileError(str(self._path), f"{type(exc).__name__}: {exc}") from exc
@@ -1421,9 +1467,10 @@ class PinStore:
 
     def _write(self) -> None:
         """Write pin data atomically (tmp file → rename)."""
+        text = _checked_text(self._data)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_suffix(".yaml.tmp")
-        tmp.write_text(_dump(self._data), encoding="utf-8")
+        tmp.write_bytes(text)
         tmp.rename(self._path)
 
     def _parse_datetime(self, value: object) -> datetime | None:

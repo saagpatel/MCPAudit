@@ -6,13 +6,14 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 import pytest
 import yaml
 from click.testing import CliRunner
 
-from mcp_audit import cli, pin_signing
+from mcp_audit import cli, pin_signing, pinning
 from mcp_audit.connector import ServerConnector
 from mcp_audit.discovery import discover_all_configs
 from mcp_audit.models import ClientType, ServerAudit, ServerConfig, ToolInfo
@@ -218,19 +219,53 @@ def test_a_pin_made_anew_after_the_list_stays(home: Path, monkeypatch: pytest.Mo
 
 
 def test_the_same_clear_finishes_a_half_done_removal(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _store(home).pin_server("a\0b", [ToolInfo(name="t")])
-    write = pin_signing._write_json
+    for name in ("a\0b", "gone", "forgotten"):
+        _store(home).pin_server(name, [ToolInfo(name="t")])
+    pin_signing.forget_servers({"forgotten"}, home / "trusted.json")
+    _config(home, "kept")
+    write, writes = pin_signing._write_json, []
 
     def fail(*args: object) -> None:
+        writes.append(args)
         raise OSError("disk full")
 
     monkeypatch.setattr(pin_signing, "_write_json", fail)
-    code, out = _pin(home, "--clear", "'a\\x00b'")
-    assert code == 1 and "for: 'a\\x00b'" in out and _store(home).pinned_servers() == ["kept"]
+    code, out = _pin(home, "--clear-stale", "--apply")
+    # Only what is left is named, with its own pin file: the default one can have a pin of that name.
+    assert code == 1 and len(writes) == 1 and out.endswith("--clear NAME` for: 'a\\x00b', 'gone'")
+    assert f"pin --pin-file {home / 'pins.yaml'} --clear" in out
+    assert _store(home).pinned_servers() == ["kept"]
     monkeypatch.setattr(pin_signing, "_write_json", write)
-    assert _store(home).removable_names() == {"kept", "a\0b"}
-    assert _pin(home, "--clear", "'a\\x00b'")[0] == 0 and _store(home).removable_names() == {"kept"}
-    assert _pin(home, "--clear", "'a\\x00b'")[0] == 1
+    assert _pin(home, "--clear", "'a\\x00b'")[0] == _pin(home, "--clear", "gone")[0] == 0
+    assert _store(home).removable_names() == {"kept"} and _pin(home, "--clear", "gone")[0] == 1
+
+
+def test_a_clear_finds_its_one_match_under_the_lock(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lock = pinning._file_lock
+
+    def late(path: Path) -> AbstractContextManager[None]:
+        monkeypatch.setattr(pinning, "_file_lock", lock)
+        for name in ("a", "'a'"):
+            _store(home).pin_server(name, [ToolInfo(name="t")])
+        return lock(path)
+
+    monkeypatch.setattr(pinning, "_file_lock", late)
+    code, out = _pin(home, "--clear", "'a'")
+    assert code == 1 and "Two pins match" in out
+    assert sorted(_store(home).pinned_servers()) == ["'a'", "a", "kept"]
+
+
+def test_a_file_that_would_not_read_back_is_left_as_it_is(home: Path) -> None:
+    pins = home / "pins.yaml"
+    key = "\\U0010FFFF" * 110
+    pins.write_text(f'servers:\n  ? "{key}"\n  : tools: {{}}\n  plain:\n    tools: {{}}\n')
+    before = pins.read_bytes()
+    assert len(_store(home).pinned_servers()) == 2
+    _config(home, "new")
+    for action in (["--clear", "plain"], []):
+        code, out = _pin(home, *action)
+        assert code == 1 and "left as it is" in out and pins.read_bytes() == before
+    assert not list(home.glob("*.tmp"))
 
 
 @pytest.mark.parametrize(

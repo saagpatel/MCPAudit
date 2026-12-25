@@ -73,7 +73,7 @@ def fix(server: str, config: Path, package_version: str | None, narrower_path: s
         entry for entry in sources.servers if entry.name == server or server_identity(entry) == server
     ]
     if len(selected) != 1:
-        places = ", ".join(_redact_config_pointer(entry.config_pointer or "?") for entry in selected)
+        places = ", ".join(ascii(_redact_config_pointer(entry.config_pointer or "?")) for entry in selected)
         raise click.ClickException(
             "Select exactly one server by unique name or CLIENT:SCOPE:NAME. "
             f"Use inspect --config FILE. Nothing written.{f' Found at: {places}' if places else ''}"
