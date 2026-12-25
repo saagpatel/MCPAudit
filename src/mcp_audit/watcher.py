@@ -245,7 +245,7 @@ def _render_diff(prev: AuditReport, curr: AuditReport) -> None:
 
     def label(key: tuple[str, ...]) -> str:
         """Client, scope and name, with the place in the config where these are not enough."""
-        text = ":".join(key[:3])
+        text = ":".join((*key[:2], one_line(key[2])))
         if labels[key[:3]] > 1:
             config_path, project_path, pointer = key[3:]
             # A pointer into a project holds the project's address: keep only the map name.

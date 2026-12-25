@@ -262,7 +262,9 @@ def test_a_server_name_with_half_a_character_does_not_end_watch(
     extra = home / "extra.json"
     extra.write_text(EMPTY)
     odd = json.dumps({"mcpServers": {"a\ud800b": {"command": "sh", "args": ["-c", "x"]}}})
-    result = _watch(monkeypatch, [lambda: extra.write_text(odd)], "--config", str(extra))
+    result = _watch(
+        monkeypatch, [lambda: extra.write_text(odd)], "--config", str(extra), "--sarif", "out.sarif"
+    )
     assert result.exit_code == 0 and "a\\ud800b (new server)" in _text(result)
 
 
@@ -286,6 +288,29 @@ def test_check_protects_the_place_of_a_client_config_that_is_not_there_yet(
     out = home / ".cursor" / "mcp.json"
     result = CliRunner().invoke(main, ["check", "--include-discovered", "--output-json", str(out)])
     assert result.exit_code == 2 and "aliases an input file" in _text(result)
+
+
+@pytest.mark.parametrize("command", ["check", "inspect"])
+def test_check_and_inspect_name_a_written_file_without_its_login(home: Path, command: str) -> None:
+    (home / "mcp.json").write_text(EMPTY)
+    (home / "user:made-up-password@host").mkdir()
+    out = "user:made-up-password@host/x"
+    text = _text(CliRunner().invoke(main, [command, "--config", "mcp.json", "--output-json", out]))
+    assert "Wrote <redacted>@host/x" in text and "made-up-password" not in text
+
+
+def test_watch_shows_no_login_in_a_server_name_or_a_project_key(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, shell = home / ".claude.json", {"command": "sh", "args": ["-c", "x"]}
+    config.write_text(EMPTY)
+    key = "user:made-up-password@host/r"
+    both = {"mcpServers": {SECRET_URL: shell}, "projects": {key: {"mcpServers": {"a": shell}}}}
+    events = [lambda: config.write_text(json.dumps(both))]
+    text = _text(_watch(monkeypatch, events, "--verbose", "--json", "out.json"))
+    assert "(new server)" in text and "made-up-password" not in text
+    pointers = [a["server"]["config_pointer"] for a in json.loads(Path("out.json").read_text())["audits"]]
+    assert "/projects/<redacted>@host~1r/mcpServers/a" in pointers
 
 
 def test_the_written_line_shows_no_password(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

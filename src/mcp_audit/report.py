@@ -38,7 +38,7 @@ from mcp_audit.models import (
     SsrfSeverity,
     TrifectaSeverity,
 )
-from mcp_audit.redaction import one_line
+from mcp_audit.redaction import one_line_path
 from mcp_audit.taxonomy import format_rule_of_two
 from mcp_audit.terminal_text import strip_controls, terminal_safe
 
@@ -786,7 +786,7 @@ class ReportGenerator:
                 except OSError:
                     pass
                 raise
-        self._console.print(terminal_safe(f"JSON report written to {one_line(str(path))}"), style="green")
+        self._console.print(terminal_safe(f"JSON report written to {one_line_path(path)}"), style="green")
 
     def _stage_redacted_json(self, report: AuditReport, staged: IO[str]) -> None:
         """Write a redacted snapshot to a seekable stage and rewind it."""

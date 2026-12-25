@@ -66,7 +66,7 @@ def _recovery_error(
     written: tuple[Path, ...] = (),
     exit_code: int = 1,
 ) -> _RecoveryError:
-    written_state = ", ".join(str(path) for path in written) if written else "none"
+    written_state = ", ".join(map(one_line_path, written)) if written else "none"
     return _RecoveryError(
         f"What failed: {failed}\nWhere: {where}\nRecovery: {recovery}\n"
         f"Scanned: {'yes' if scanned else 'no'}\nWritten: {written_state}\nExit code: {exit_code}",
@@ -634,7 +634,7 @@ def check(
         stage = "output summary"
         for path in (output_json, sarif, html, card):
             if path is not None:
-                out.print(terminal_safe(f"Wrote {path}"))
+                out.print(terminal_safe(f"Wrote {one_line_path(path)}"))
         if json_stdout:
             click.echo(payload)
         if report.policy_result is not None and not report.policy_result.passed:
@@ -763,7 +763,7 @@ def inspect(
                 "choose a writable --output-json FILE path and rerun mcp-audit inspect",
                 scanned=True,
             ) from None
-        out.print(terminal_safe(f"Wrote {output_json}"))
+        out.print(terminal_safe(f"Wrote {one_line_path(output_json)}"))
     if json_stdout:
         click.echo(payload)
         return

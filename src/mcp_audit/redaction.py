@@ -1404,9 +1404,10 @@ def one_line(text: str) -> str:
 
 
 def one_line_path(path: str | Path) -> str:
-    """A path argument for one message line. If nothing is there, all before the last @ can be a login."""
+    """A path argument for one message line, without what can be a login before its last @."""
     text = str(path)
-    if "@" in text and not os.path.lexists(text):
+    login = ":" in os.path.splitdrive(text.rpartition("@")[0])[1]
+    if "@" in text and (login or not os.path.lexists(text)):
         scheme = "https://" if text.startswith("https:/") else ""
         text = f"{scheme}{_REDACTED}@{text.rpartition('@')[2]}"
     return one_line(text)
@@ -1814,8 +1815,13 @@ def redact_model(model: BaseModel, *, _typed: bool = False) -> dict[str, object]
     return data
 
 
+# A project key such as user:password@host/x; one with a scheme is left to redact_text().
+_PROJECT_LOGIN = re.compile(r"^/projects/(?![^/]*:~1|[A-Za-z]:\\)[^/]*:[^/]*@")
+
+
 def _redact_config_pointer(pointer: str) -> str:
     """Redact credentials inside each JSON Pointer token, which ``~1`` escaping hides."""
+    pointer = _PROJECT_LOGIN.sub(f"/projects/{_REDACTED}@", pointer)
     if "~" not in pointer and _argv_safe_ascii(pointer):
         # With no escaped delimiters, every token is a safe ASCII substring.
         return pointer
