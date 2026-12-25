@@ -31,6 +31,7 @@ MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 MAX_LINES = 50_000
 MAX_SIGHTINGS = 500
 MAX_LAUNCH_CHARS = 240
+MAX_LINE_CHARS = 16_384  # a longer line is skipped whole, never cut: a cut could split a secret
 _TIMEOUT_SECONDS = 30
 _REDACTED_NAME = "<redacted>"
 
@@ -94,6 +95,8 @@ _URL = re.compile(r"https?://\S+")
 def parse_claude_mcp_list(text: str) -> list[Sighting]:
     out: list[Sighting] = []
     for line in text.splitlines()[:MAX_LINES]:
+        if len(line) > MAX_LINE_CHARS:
+            continue
         match = _NAME_LINE.match(line.strip())
         if match is None:
             continue
@@ -302,7 +305,7 @@ def parse_ps_output(text: str) -> list[Sighting]:
     pid_cmd: dict[str, str] = {}
     pid_ppid: dict[str, str] = {}
     for line in text.splitlines()[:MAX_LINES]:
-        m = _PID_ROW.match(line)
+        m = _PID_ROW.match(line) if len(line) <= MAX_LINE_CHARS else None
         if m and m.group(3).strip():
             pid, ppid, cmd = m.group(1), m.group(2), m.group(3).strip()
             pid_cmd[pid], pid_ppid[pid] = cmd, ppid

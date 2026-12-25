@@ -163,3 +163,38 @@ def test_inspect_lists_sightings_without_secrets(home: Path) -> None:
         assert secret not in text.output + data.output
     plain = json.loads(runner.invoke(cli.main, ["inspect", "--json"]).output)
     assert "sightings" not in plain
+
+
+def test_more_secret_shapes_in_process_lines() -> None:
+    lines = (
+        '  11   1 /usr/bin/node /x/a-thing/dist/mcp-server.js --header "Authorization: Bearer SENTINELARG9"\n'
+        "  12   1 /usr/bin/node /x/b-thing/dist/mcp-server.js -e DB_PASSWORD=SENTINELENV9\n"
+        "  13   1 /usr/bin/node /x/c-thing/dist/mcp-server.js --env=API_KEY=SENTINELURL9\n"
+        "  14   1 /usr/bin/node /x/d-thing/dist/mcp-server.js sk-SENTINELPASS9abcdefghijkl\n"
+    )
+    found = parse_ps_output(lines)
+    assert len(found) == 4
+    blob = _blob(found)
+    for secret in SECRETS:
+        assert secret not in blob, secret
+
+
+def test_oversize_lines_are_skipped_whole() -> None:
+    big = "  21   1 /usr/bin/node /x/big-thing/dist/mcp-server.js --token " + "A" * 20_000 + "\n"
+    ok = "  22   1 /usr/bin/node /x/ok-thing/dist/mcp-server.js\n"
+    assert [s.name for s in parse_ps_output(big + ok)] == ["ok-thing"]
+    assert parse_claude_mcp_list("big: cmd " + "B" * 20_000 + "\nok: other-cmd\n")[0].name == "ok"
+
+
+def test_hostile_names_are_inert_in_terminal_and_html(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hostile = "<script>alert(1)</script>: /bin/x-mcp\nesc\x1b[31mred: /bin/y-mcp\n"
+    monkeypatch.setattr(sightings, "_run_claude_mcp_list", lambda: (0, hostile))
+    html = tmp_path / "h.html"
+    result = CliRunner().invoke(
+        cli.main, ["check", "--include-discovered", "--from-claude-cli", "--details", "--html", str(html)]
+    )
+    assert result.exit_code in (0, 1), result.output
+    assert "<script>alert(1)" not in html.read_text()
+    assert "\x1b[31m" not in result.output

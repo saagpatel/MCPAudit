@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -144,3 +145,26 @@ def test_new_fields_appear_only_when_a_source_sets_them(home: Path) -> None:
     plain = ServerConfig(name="x", client=ClientType.CURSOR, config_path="/c").model_dump(mode="json")
     assert "profile" not in plain and "enabled" not in plain
     assert ServerConfig.model_validate(plain).profile is None
+
+
+def test_explicit_connect_of_one_source_server_is_honored(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shutil.rmtree(home / "Library/Application Support/Claude/Claude Extensions/ext.broken")
+    seen = _connected(monkeypatch)
+    result = CliRunner().invoke(
+        cli.main,
+        ["check", "--include-discovered", "--connect", "--server", "codex:workstation:alpha_tool", "--json"],
+    )
+    assert result.exit_code in (0, 1), result.output
+    assert seen == ["codex:alpha_tool"]
+
+
+def test_client_filter_accepts_the_new_sources(home: Path) -> None:
+    data = CliRunner().invoke(cli.main, ["inspect", "--client", "claude-extension", "--json"])
+    names = {row["identity"] for row in json.loads(data.output)["servers"]}
+    assert names == {
+        "claude_extension:workstation:on-ext",
+        "claude_extension:workstation:off-ext",
+        "claude_extension:workstation:unset-ext",
+    }
