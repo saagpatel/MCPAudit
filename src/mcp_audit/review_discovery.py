@@ -12,7 +12,7 @@ from mcp_audit.discovery._config import decode_config
 from mcp_audit.discovery._entry import parse_server_map
 from mcp_audit.discovery.base import ConfigDiscoverer, ConfigParseError
 from mcp_audit.discovery.claude_code import parse_mapping
-from mcp_audit.discovery.codex import unread_layers
+from mcp_audit.discovery.codex import CodexDiscoverer, unread_layers
 from mcp_audit.models import ClientType, ScanWarning, ServerConfig
 
 MAX_CONFIG_BYTES = 1_048_576
@@ -289,6 +289,16 @@ def review_sources(
             sources.servers.extend(servers)
             label = "; explicit file; parsed as Claude-style config" if explicit else ""
             sources.paths.append((str(path), f"checked: {len(servers)} entries{label}"))
+    codex = sources.adapters.get(ClientType.CODEX)
+    for path in codex.custom_roots if isinstance(codex, CodexDiscoverer) else ():
+        sources.warnings.append(
+            ScanWarning(
+                code="codex_config_not_read",
+                message=f"{path} sets project_root_markers, so Codex can use project files that are not "
+                "looked for here. They can switch off Codex servers, so none of them is started.",
+                check="config_health",
+            )
+        )
     if any(warning.code == "codex_config_not_read" for warning in sources.warnings):
         sources.servers = [
             server.model_copy(update={"launch_blocker": "unread_file"})

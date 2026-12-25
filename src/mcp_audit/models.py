@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, Any, Literal, Self, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Literal, Self, cast, get_args, get_origin
 
 from pydantic import (
     BaseModel,
@@ -1614,10 +1614,20 @@ class AuditReport(BaseModel):
             names.update(entry.name for entry in self.source_inventory)
             width = max(2, len(str(len(names))))  # Keep alias ordering stable across repeated redaction.
             aliases = {name: f"server-{index:0{width}d}" for index, name in enumerate(sorted(names), start=1)}
-            profiles = sorted({audit.server.profile for audit in self.audits if audit.server.profile})
-            aliases = {name: f"profile-{i:02d}" for i, name in enumerate(profiles, start=1)} | aliases
             data = redact_identifiers(data, hostname=self.hostname, name_aliases=aliases)
             _restore_fixed_words(self, data)
+            # Profile names change only in their own fields: one can be named like a word of the report.
+            holders: list[tuple[str | None, Any]] = [
+                (audit.server.profile, copied["server"])
+                for audit, copied in zip(self.audits, cast(list[Any], data["audits"]), strict=True)
+            ]
+            inventory = cast(list[Any], data.get("source_inventory", []))
+            for entry, listed in zip(self.source_inventory, inventory, strict=True):
+                holders += [(r.profile, c) for r, c in zip(entry.sources, listed["sources"], strict=True)]
+            profiles = sorted({profile for profile, _ in holders if profile})
+            for profile, holder in holders:
+                if profile:
+                    holder["profile"] = f"profile-{profiles.index(profile) + 1:02d}"
         # Redaction may change only display text within the saved summary.
         summary = self.ensure_review_summary()
         saved = data["review_summary"]

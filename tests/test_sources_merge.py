@@ -273,6 +273,15 @@ def test_redact_works_when_a_server_is_named_like_a_report_word(home: Path) -> N
     assert len(names) == len(words) and all(name.startswith("server-") for name in names)
 
 
+def test_redact_hides_profiles_in_the_list_too(home: Path) -> None:
+    for name in ("codex", "network", "jane"):  # "network" is also a server
+        (home / ".codex" / f"{name}.config.toml").write_text('[mcp_servers.network]\ncommand = "x"\n')
+    report = _json("check", "--redact")
+    profiles = [ref["profile"] for e in report["source_inventory"] for ref in e["sources"]]  # type: ignore[attr-defined]
+    assert sorted(filter(None, profiles)) == ["profile-01", "profile-02", "profile-03"]
+    assert "jane" not in json.dumps(report)
+
+
 def test_reports_without_sources_are_unchanged_and_old_reports_load() -> None:
     report = AuditReport.model_validate_json(
         Path("tests/fixtures/reports/sample_audit_report.json").read_text()
