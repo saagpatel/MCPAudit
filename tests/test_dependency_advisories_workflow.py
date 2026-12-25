@@ -29,6 +29,7 @@ def test_dependency_advisory_workflow_contract() -> None:
         {
             "name": "Check out repository",
             "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "with": {"persist-credentials": "false"},
         },
         {
             "name": "Check locked dependencies against OSV",
