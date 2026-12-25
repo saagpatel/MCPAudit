@@ -13,7 +13,7 @@ MCPAudit reviews MCP client and server configuration, reports declared access an
 
 ## Setup
 
-Use Python 3.14.8 and `uv`.
+Use Python 3.14 and `uv`.
 
 ```sh
 uv sync --all-packages --locked --dev
