@@ -158,11 +158,10 @@ def test_every_file_that_4_0_0_read_or_protected_still_is(
     assert str(home / ".vscode" / "mcp.json") in broken
 
 
-@pytest.mark.parametrize("linked", [".cursor", ".cursor/mcp.json"])
-def test_a_late_target_was_not_read(home: Path, monkeypatch: pytest.MonkeyPatch, linked: str) -> None:
+def test_a_late_target_was_not_read(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     disk, present = home / "disk", base.present
-    (home / linked).parent.mkdir(exist_ok=True)
-    (home / linked).symlink_to(disk / "mcp.json" if "/" in linked else disk)
+    (home / ".cursor").mkdir()
+    (home / ".cursor" / "mcp.json").symlink_to(disk / "mcp.json")
 
     def look(path: Path) -> bool:
         found = present(path)

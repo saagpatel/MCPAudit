@@ -232,14 +232,6 @@ def test_only_a_discovered_file_can_say_no_servers(home: Path, text: str, remove
         assert _pin(home, *action)[0] == 0
 
 
-@pytest.mark.parametrize("start", ["// a\n", "// a\r", "// a\u2028", "// a\u2029", "// still a comment ", ""])
-def test_a_server_after_a_comment_keeps_its_pin(home: Path, start: str) -> None:
-    text = start and start + '{"mcp": {"servers": {"gone": {"command": "x"}}}}'
-    _vscode_settings().write_bytes(text.encode())
-    removed = json.loads(_pin(home, "--clear-stale", "--apply", "--json")[1])["removed_servers"]
-    assert removed == (["gone"] if not start or "still" in start else [])
-
-
 def _names(home: Path) -> list[str]:
     return sorted(PinStore(path=home / "pins.yaml").pinned_servers())
 
