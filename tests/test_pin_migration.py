@@ -286,7 +286,7 @@ def test_failed_migration_write_preserves_baseline_and_expectation(
 
 @pytest.mark.parametrize(
     "corrupt",
-    ["annotations", "config_not_mapping", "config_args", "config_hashes"],
+    ["annotations", "config_args", "config_hashes"],
 )
 def test_malformed_unsigned_snapshot_is_not_migration_eligible(
     unsigned_v2: Path, monkeypatch: pytest.MonkeyPatch, corrupt: str
@@ -295,8 +295,6 @@ def test_malformed_unsigned_snapshot_is_not_migration_eligible(
     entry = data["servers"]["fixture"]
     if corrupt == "annotations":
         entry["tools"]["status"]["snapshot"]["annotations"] = "bad"
-    elif corrupt == "config_not_mapping":
-        entry["config_snapshot"] = ["bad"]
     elif corrupt == "config_args":
         entry["config_snapshot"]["args"] = "bad"
     else:

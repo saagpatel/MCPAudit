@@ -1,10 +1,12 @@
-"""Stale-pin cleaning never deletes a baseline that a config still mentions or may mention."""
+"""Listing stale pins never deletes one or lists one a config mentions; --clear removes exactly one."""
 
 from __future__ import annotations
 
 import json
 import os
+import shlex
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -55,9 +57,6 @@ def test_a_rejected_entry_keeps_its_pin_and_signing_expectation(home: Path) -> N
     code, out, err = _pin(home, "--stale", "--json")
     assert code == 0 and [s["name"] for s in json.loads(out)["stale_servers"]] == ["gone"]
     assert "'kept'" in err and "its pin is kept" in err
-    code, out, _ = _pin(home, "--clear-stale", "--apply", "--json")
-    assert code == 0 and json.loads(out)["removed_servers"] == ["gone"]
-    assert _pinned(home) == {"kept"}
 
 
 @pytest.mark.parametrize(
@@ -71,7 +70,7 @@ def test_a_rejected_entry_keeps_its_pin_and_signing_expectation(home: Path) -> N
         '{"mcpServers": {"kept": {"command": "x"}}, "mcpServers": {}}',
     ],
 )
-@pytest.mark.parametrize("action", [["--stale"], ["--clear-stale"], ["--clear-stale", "--apply"]])
+@pytest.mark.parametrize("action", [["--stale"], ["--clear-stale"]])
 def test_an_unread_config_refuses_every_stale_action(home: Path, text: str, action: list[str]) -> None:
     _config(home, text)
     for output in ([], ["--json"]):
@@ -83,26 +82,26 @@ def test_an_unread_config_refuses_every_stale_action(home: Path, text: str, acti
 def test_a_config_that_cannot_be_opened_refuses(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (home / ".claude.json").unlink()
     (home / ".claude.json").symlink_to(home / "nowhere.json")
-    code, _, err = _pin(home, "--clear-stale", "--apply")
+    code, _, err = _pin(home, "--clear-stale")
     assert code == 1 and "link leads nowhere" in err
     (home / ".claude.json").unlink()
     if os.geteuid() != 0:
         (home / ".cursor").mkdir()
         (home / ".cursor").chmod(0)
         try:
-            code, _, err = _pin(home, "--clear-stale", "--apply")
+            code, _, err = _pin(home, "--clear-stale")
         finally:
             (home / ".cursor").chmod(0o700)
         assert code == 1 and "unreadable config file: PermissionError" in err and "mcp.json" in err
     if (home / ".cursor").exists():
         (home / ".cursor").rmdir()
     (home / ".cursor").symlink_to(home / "unplugged" / "cursor")
-    for action in (["--stale"], ["--clear-stale"], ["--clear-stale", "--apply"]):
+    for action in (["--stale"], ["--clear-stale"]):
         code, _, err = _pin(home, *action)
         assert code == 1 and "link leads nowhere" in err and "pin --clear NAME" in err and "{}" in err
     (home / ".cursor").unlink()
     monkeypatch.setattr(Path, "cwd", lambda: (_ for _ in ()).throw(FileNotFoundError()))
-    code, _, err = _pin(home, "--clear-stale", "--apply")
+    code, _, err = _pin(home, "--clear-stale")
     assert code == 1 and "cannot be resolved" in err
     assert _pinned(home) == {"kept", "gone"}
 
@@ -111,9 +110,8 @@ def test_an_extra_config_counts_its_rejected_entries_too(home: Path) -> None:
     _config(home, "{}")
     extra = home / "extra.json"
     extra.write_text(json.dumps({"mcpServers": {"kept": REJECTED}}))
-    code, out, _ = _pin(home, "--clear-stale", "--apply", "--json", "--config", str(extra))
-    assert code == 0 and json.loads(out)["removed_servers"] == ["gone"]
-    assert _pinned(home) == {"kept"}
+    code, out, _ = _pin(home, "--clear-stale", "--json", "--config", str(extra))
+    assert code == 0 and [s["name"] for s in json.loads(out)["stale_servers"]] == ["gone"]
 
 
 def test_a_rejected_twin_never_lets_a_pin_be_overwritten(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -129,66 +127,87 @@ def test_a_rejected_twin_never_lets_a_pin_be_overwritten(home: Path, monkeypatch
         assert (home / "pins.yaml").read_bytes() == before
 
 
-def test_pins_from_other_configs_are_named_before_they_go(home: Path) -> None:
-    for action in (["--stale"], ["--clear-stale"], ["--clear-stale", "--apply"]):
-        code, out, err = _pin(home, *action, "--json")
-        assert code == 0 and json.loads(out)["stale_server_count"] == 1
-        assert "pinned with --config FILE" in err and ".mcp.json" in err
-    assert "pinned with --config FILE" not in _pin(home, "--stale")[2]
-
-
-def test_clear_stale_refuses_config_only(home: Path) -> None:
-    extra = home / "extra.json"
-    extra.write_text(json.dumps({"mcpServers": {}}))
-    for apply in ([], ["--apply"]):
-        code, _, err = _pin(home, "--clear-stale", "--config", str(extra), "--config-only", *apply)
-        assert code == 1 and "--clear NAME" in err and "--pin-file" in err
-    assert _pinned(home) == {"kept", "gone"}
-    # What the message offers instead works.
-    code, out, err = _pin(home, "--clear-stale", "--config", str(extra), "--json")
-    assert code == 0, err
-    assert json.loads(out)["stale_server_count"] == 1
-
-
-def test_cleaning_leaves_a_copy_that_restores_signed_pins(home: Path) -> None:
+def test_stale_pins_are_listed_with_the_command_that_removes_each(home: Path) -> None:
     pins = home / "pins.yaml"
+    odd = "-o'dd na\nme"
+    PinStore(path=pins).pin_server(odd, [ToolInfo(name="t")])
     before = pins.read_bytes()
-    copies: list[Path] = []
-    for _ in range(2):
-        pins.chmod(0o640)
-        code, out, err = _pin(home, "--clear-stale", "--apply", "--json")
-        copies.append(Path(json.loads(out)["backup_file"]))
-        assert code == 0 and str(copies[-1]) in err and "To restore it: cp -p" in err
-        assert copies[-1].parent == home and copies[-1].read_bytes() == before
-        assert copies[-1].stat().st_mode & 0o777 == 0o640
-        assert _pinned(home) == {"kept"}
-        pins.write_bytes(copies[-1].read_bytes())
-        restored = PinStore(path=pins)
-        assert restored.baseline_trusted("gone") and restored.baseline_trusted("kept")
-        assert _pinned(home) == {"kept", "gone"}
-    assert len(set(copies)) == 2
+    for action in ("--stale", "--clear-stale"):
+        code, out, err = _pin(home, action)
+        assert code == 0 and f"  mcp-audit pin --clear gone --pin-file {pins}\n" in out
+        assert "pinned with --config FILE" in err and ".mcp.json" in err and "see clear_command" in out
+        code, out, _ = _pin(home, action, "--json")
+        assert code == 0
+        entries = {entry["name"]: entry for entry in json.loads(out)["stale_servers"]}
+        assert set(entries) == {"gone", odd}
+    assert json.loads(out)["applied"] is False and json.loads(out)["removed_servers"] == []
+    assert pins.read_bytes() == before
+    # The command works as printed, for a name that needs quoting too.
+    words = shlex.split(entries[odd]["clear_command"])
+    assert words[:2] == ["mcp-audit", "pin"]
+    assert CliRunner().invoke(cli.main, words[1:]).exit_code == 0
+    assert _pinned(home) == {"kept", "gone"}
 
 
-def test_nothing_is_deleted_when_the_copy_fails(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(path: Path) -> Path:
-        raise PermissionError
+@pytest.mark.parametrize("pin_text", [None, "servers: [", "[]"])
+def test_clear_stale_apply_is_refused_before_anything_is_read(
+    home: Path, monkeypatch: pytest.MonkeyPatch, pin_text: str | None
+) -> None:
+    pins = home / "pins.yaml"
+    if pin_text is not None:
+        pins.write_text(pin_text)
+    before = {path: path.read_bytes() for path in home.rglob("*") if path.is_file()}
 
-    monkeypatch.setattr("mcp_audit.pin_cli._back_up_pin_file", fail)
-    code, _, err = _pin(home, "--clear-stale", "--apply")
-    assert code == 1 and "No pins were changed" in err and _pinned(home) == {"kept", "gone"}
+    def read(*args: object, **kwargs: object) -> None:
+        raise AssertionError("must not read anything")
+
+    monkeypatch.setattr("mcp_audit.pinning.PinStore._load", read)
+    monkeypatch.setattr("mcp_audit.pin_cli.discover_all_configs", read)
+    for output in ([], ["--json"]):
+        code, out, err = _pin(home, "--clear-stale", "--apply", *output)
+        assert code == 1 and out == ""
+        assert "cannot know for certain" in err and "mcp-audit pin --clear NAME" in err
+    assert before == {path: path.read_bytes() for path in home.rglob("*") if path.is_file()}
 
 
-def test_a_cut_off_copy_is_removed(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def full_disk(descriptor: int) -> None:
-        raise OSError(28, "No space left on device")
+def test_clear_removes_one_name_from_the_file_as_it_is_now(home: Path) -> None:
+    store = PinStore(path=home / "pins.yaml")
+    PinStore(path=home / "pins.yaml").pin_server("kept", [ToolInfo(name="newer")])
+    newer = PinStore(path=home / "pins.yaml").entry_state("kept")
+    assert store.remove_server("gone") is True
+    assert _pinned(home) == {"kept"} and PinStore(path=home / "pins.yaml").entry_state("kept") == newer
+    before = (home / "pins.yaml").read_bytes()
+    code, out, _ = _pin(home, "--clear", "gome")
+    assert code == 0 and "No pins for server 'gome'" in out and (home / "pins.yaml").read_bytes() == before
 
-    monkeypatch.setattr("mcp_audit.pin_cli.os.fsync", full_disk)
-    code, _, err = _pin(home, "--clear-stale", "--apply")
-    assert code == 1 and "No pins were changed" in err and _pinned(home) == {"kept", "gone"}
-    assert not list(home.glob("*.backup-*"))
 
+@pytest.mark.parametrize("change", ["repinned", "cleared"])
+@pytest.mark.parametrize("output", [[], ["--json"]])
+def test_refresh_does_not_apply_a_review_of_another_pin(
+    home: Path, monkeypatch: pytest.MonkeyPatch, change: str, output: list[str]
+) -> None:
+    from mcp_audit import pin_cli
 
-def test_no_copy_without_a_deletion(home: Path) -> None:
-    _config(home, json.dumps({"mcpServers": {"kept": VALID, "gone": VALID}}))
-    code, out, _ = _pin(home, "--clear-stale", "--apply", "--json")
-    assert code == 0 and json.loads(out)["backup_file"] is None and not list(home.glob("*.backup-*"))
+    review = pin_cli._refresh_security_deltas
+    changed: list[bytes] = []
+
+    async def connect(self: ServerConnector, srv: ServerConfig, **_: object) -> ServerAudit:
+        return ServerAudit(server=srv, connection_status="connected", tools=[ToolInfo(name="mine")])
+
+    def review_while_another_process_writes(*args: Any, **kwargs: Any) -> Any:
+        other = PinStore(path=home / "pins.yaml")
+        if change == "cleared":
+            other.remove_server("kept")
+        else:
+            other.pin_server("kept", [ToolInfo(name="theirs")])
+        changed.append((home / "pins.yaml").read_bytes())
+        return review(*args, **kwargs)
+
+    monkeypatch.setattr(ServerConnector, "connect", connect)
+    monkeypatch.setattr(pin_cli, "_refresh_security_deltas", review_while_another_process_writes)
+    code, _, err = _pin(home, "--refresh", "kept", "--apply", *output)
+    assert code == 1 and "changed while it was being reviewed" in " ".join(err.split())
+    assert (home / "pins.yaml").read_bytes() == changed[0]
+    monkeypatch.setattr(pin_cli, "_refresh_security_deltas", review)
+    assert _pin(home, "--refresh", "kept", "--apply")[0] == 0
+    assert set(PinStore(path=home / "pins.yaml")._data["servers"]["kept"]["tools"]) >= {"mine"}

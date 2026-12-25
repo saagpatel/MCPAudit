@@ -205,9 +205,7 @@ def test_stale_pin_review_examples_are_read_only() -> None:
     script_text = Path("examples/maintenance/stale-pin-review.sh").read_text()
     assert "mcp-audit pin --stale --json" in ci_text
     assert "mcp-audit pin --stale --json" in script_text
-    assert "mcp-audit pin --clear-stale --json" in ci_text
-    assert "mcp-audit pin --clear-stale --apply" not in ci_text
-    assert "mcp-audit pin --clear-stale --json" in script_text
+    assert "--apply" not in ci_text + script_text and "--clear-stale" not in ci_text + script_text
     assert "mcp-audit pin --clear <server>" in script_text
 
 

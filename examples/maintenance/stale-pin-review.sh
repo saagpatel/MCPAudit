@@ -11,20 +11,14 @@ if ! mcp-audit pin --stale --json > "$out_dir/stale-pins.json"; then
   echo "Stale pin review stopped; fix the problem named above and rerun. No pins were changed." >&2
   exit 1
 fi
-mcp-audit pin --clear-stale --json > "$out_dir/clear-stale-preview.json"
 
 cat <<'MSG'
 MCPAudit stale pin review written.
 
-Review stale-pins.json first. If a listed server was intentionally removed,
-clear only that server:
+Review stale-pins.json. If a listed server was intentionally removed, run its
+clear_command, which removes only that pin:
 
   mcp-audit pin --clear <server>
-
-If every stale server in clear-stale-preview.json was intentionally removed,
-apply the reviewed bulk cleanup:
-
-  mcp-audit pin --clear-stale --apply
 
 No pins were changed by this script.
 MSG

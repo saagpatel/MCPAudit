@@ -107,7 +107,6 @@ def test_a_launch_text_that_is_no_path_is_no_artifact(text: str) -> None:
         ["--stale", "--json"],
         ["--clear-stale"],
         ["--clear-stale", "--json"],
-        ["--clear-stale", "--apply"],
     ],
 )
 def test_an_unreadable_pin_file_does_not_look_empty(locked: Path, action: list[str]) -> None:
@@ -122,7 +121,7 @@ def test_an_unreadable_pin_file_does_not_look_empty(locked: Path, action: list[s
     assert _run("pin", *action, "--pin-file", str(locked.parent / "none-yet.yaml")).exit_code == 0
 
 
-@pytest.mark.parametrize("action", [[], ["--clear", "a"], ["--status"], ["--clear-stale", "--apply"]])
+@pytest.mark.parametrize("action", [[], ["--clear", "a"], ["--status"], ["--clear-stale"]])
 def test_a_damaged_pin_file_does_not_show_its_text(locked: Path, action: list[str]) -> None:
     locked.chmod(0o700)
     _config(locked.parent)

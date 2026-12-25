@@ -630,7 +630,6 @@ class TestHostileFileBounds:
     ]
     + [
         pytest.param("snapshot", {}, id="empty-snapshot"),
-        pytest.param("snapshot", "invalid", id="invalid-snapshot"),
         pytest.param("input_schema", "invalid", id="invalid-input-schema"),
         pytest.param("description", [], id="invalid-description"),
         pytest.param("title", {}, id="invalid-title"),

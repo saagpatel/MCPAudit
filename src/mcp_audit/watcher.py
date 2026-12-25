@@ -152,7 +152,7 @@ async def _watch_loop(
 
 def _render_pin_warnings(report: AuditReport) -> None:
     for warning in report.redacted().warnings:
-        if warning.code == "pin_baseline_withheld":
+        if warning.code in {"pin_baseline_withheld", "pin_baseline_corrupted"}:
             _console.print(terminal_safe(warning.message))
 
 

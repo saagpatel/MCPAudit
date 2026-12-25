@@ -1102,6 +1102,8 @@ def _finalize_scan(context: _ScanContext) -> AuditReport:
         # or tampered baseline — so it gets its own code instead of folding into
         # "missing". Mutations already refuse to write through such a file.
         corrupted = pin_store.read_error
+        if corrupted:
+            no_baseline_checks.append(("pin_check", "--pin-check", ""))
         for check_field, flag, remedy in no_baseline_checks:
             if not getattr(opts, check_field):
                 continue
@@ -1109,8 +1111,8 @@ def _finalize_scan(context: _ScanContext) -> AuditReport:
                 warn(
                     "pin_baseline_corrupted",
                     f"{flag}: pin baseline file {pin_store.path} exists but could not "
-                    f"be parsed ({corrupted}). Repair the file or re-pin; pin "
-                    "mutations refuse to overwrite it.",
+                    f"be parsed ({corrupted}). Repair or restore the file; "
+                    "pin commands refuse to overwrite it.",
                     check=check_field,
                 )
             else:

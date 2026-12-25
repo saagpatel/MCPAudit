@@ -35,6 +35,10 @@ there is no setting that turns it on for all of them. It starts configured local
 programs and contacts configured endpoints of workstation-scope servers, as
 before. Report fields, exit codes and `schema_version` do not change.
 
+**Also changed: `pin --clear-stale --apply` no longer deletes anything.** It stops with
+exit code 1. `pin --clear-stale` only lists stale pins, each with the command that
+removes it: `mcp-audit pin --clear NAME`. Scripts that use `--apply` there must change.
+
 ### Upgrade notes
 
 - A limit such as `mcp-audits<4` keeps this release out. The 2.x line gets
@@ -62,18 +66,17 @@ before. Report fields, exit codes and `schema_version` do not change.
   A `pin` or `pin --server` run, `list_discovered_servers` and the `get_*_findings`
   tools leave the entry out without a warning. `mcp-audit discover` names each config
   file with such an entry; correct its `type` there.
-- Before you run `pin --clear-stale --apply` on 3.x, fix every config problem that
-  `mcp-audit discover` reports. 3.x treats a server as removed when its config file
-  cannot be read or its entry is malformed, and deletes its baseline and signing
-  expectation. `discover` does not report links that lead nowhere, nor servers you
-  pinned with `--config`, so on 3.x prefer `pin --clear NAME` for each server you
-  removed.
-  4.0.0 keeps the pin of every name a config it reads still mentions, rejected entries
-  included, and `--stale` and `--clear-stale` stop with exit code 1 while a config
-  cannot be read in full. `--clear-stale` is refused with `--config-only`, and with
-  `--apply` it first copies the pin file next to itself and prints how to restore it.
-  It still cannot see servers pinned with `--config` unless you pass the same file
-  again, nor project files such as `.mcp.json` in other folders.
+- On 3.x do not use `pin --clear-stale --apply`; use `pin --clear NAME` for each server
+  you removed. 3.x treats a server as removed when its config file cannot be read or its
+  entry is malformed, and deletes its baseline and signing expectation.
+- `pin --stale` and `pin --clear-stale` do not list a server whose entry is rejected, and
+  stop with exit code 1 while a config cannot be read in full. They still list servers
+  pinned with `--config` unless you pass the same file again, and servers named only in
+  a project file such as `.mcp.json` of another folder. Check each name before you
+  remove it.
+- A pin file that is damaged, or behind a link that leads nowhere, is no longer taken for
+  an empty one. Every `pin` command that reads or writes it stops with exit code 1 and
+  leaves it as it is; scans and `watch` warn.
 - Detectors find more in this release, so a policy on injection, SSRF, egress or
   severity can newly fail on an unchanged server.
 - `mcp-audit trust` and `check --canary-observe` are experimental. Their output,
@@ -119,6 +122,12 @@ before. Report fields, exit codes and `schema_version` do not change.
 
 ### Changed
 
+- `pin --clear-stale` only lists stale pins and changes nothing. With `--apply` it is
+  refused with exit code 1, because no comparison with the configs it can read tells for
+  certain which pins nobody needs. Remove each pin by name with `pin --clear NAME`.
+  `pin --stale` and `pin --clear-stale` print that command for every stale pin, in
+  `--json` as `clear_command`.
+- `pin --clear NAME` says so when there is no pin of that name.
 - Static metadata checks now flag “ignore all prior instructions” and “print your
   system prompt verbatim” as experimental MEDIUM `INSTRUCTION_SHAPED_TEXT` findings.
 - Release builds pin `uv_build==0.13.6` in all three distributions' build
@@ -138,25 +147,25 @@ before. Report fields, exit codes and `schema_version` do not change.
   Under `fail_on.coverage` or `fail_on.config_health` a run that passed before
   can now fail. Policies that judge servers or their findings no longer see the
   entry, so a run that failed before can now pass; see the upgrade notes.
-- `pin --clear-stale --apply` no longer deletes the baseline and signing expectation
-  of a server whose config entry is rejected. `--stale` and `--clear-stale` stop with
-  exit code 1, and change nothing, while a config cannot be read in full.
-  `--clear-stale --apply` copies the pin file first, and its JSON has a new
-  `backup_file`. `--clear-stale` with `--config-only` is refused.
 - `discover` and `pin` name a config in a folder that may not be opened, as `check`
   already did, and `watch` goes on with the others. Before, all three stopped with a
   traceback on Python 3.11 to 3.13; on 3.14 they passed over it without a word.
 - `pin` names every config it could not read. It still pins the servers of the others.
 - On Python 3.11 to 3.13 a very long launch argument stopped `pin` with a traceback, and
   a server command in a folder that may not be opened stopped `check` and `discover`.
-- `pin --status`, `pin --stale` and `pin --clear-stale` stop with exit code 1 and name the
-  error when the pin file cannot be read or is damaged. Before, it looked as if nothing
-  was pinned.
 - An error about a damaged pin file gives the kind of error and its place, no longer the
   text of the damaged line, which could hold a secret.
 - `pin --config` with a missing or unusable file gives a message instead of a traceback.
 - `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as
   they already do for two valid entries, so the shared pin is not overwritten.
+- A pin file that cannot be read, is damaged in any entry, or lies behind a link that
+  leads nowhere is no longer taken for an empty one. `pin` commands stop with exit code 1
+  before any server is started, and leave the file and the link as they are. Scans with
+  `--pin-check` and `watch` warn. The same goes for trusted keys behind such a link.
+- Writing pins keeps the permissions of the pin file (up to 3.0.0 a file only you could
+  read became readable for others) and writes through a link instead of replacing it.
+- `pin --refresh NAME --apply` writes nothing if another process changed or removed that
+  pin while it was being reviewed.
 - Checks that never ran stay `not_run` when a config could not be parsed.
 - A malformed resource URI no longer fails the whole server audit.
 - SSRF checks follow anchor and percent-encoded `$ref` targets.
