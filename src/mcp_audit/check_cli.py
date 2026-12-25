@@ -18,7 +18,8 @@ from rich.console import Console
 
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.checkup import generate_card, load_previous, sticker
-from mcp_audit.engine import OPT_IN_CONNECT_CLIENTS, ScanOptions, connect_refusal, run_scan
+from mcp_audit.discovery import _SOURCE_DISCOVERERS
+from mcp_audit.engine import ScanOptions, connect_refusal, run_scan
 from mcp_audit.models import ClientType, ScanWarning
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
 from mcp_audit.report import ReportGenerator
@@ -187,8 +188,7 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
         click.option(
             "--connect-sources",
             is_flag=True,
-            help="With --connect-all, also connect to Codex servers and to the few extension servers that "
-            "Claude Desktop is not needed to start.",
+            help="Also connect to Codex servers with --connect-all.",
         ),
         click.option("--skip-connect", is_flag=True, hidden=True),
         click.option("--config-only", is_flag=True, hidden=True),
@@ -371,7 +371,7 @@ def check(
             "--scan-compatible-sources requires --include-discovered and cannot be combined with "
             "--config, --project, --config-only, --connect or --connect-all."
         )
-    if scan_compatible_sources and OPT_IN_CONNECT_CLIENTS.intersection(clients):
+    if scan_compatible_sources and not _SOURCE_DISCOVERERS.keys().isdisjoint(clients):
         raise click.UsageError("--scan-compatible-sources reads only the clients that scan reads.")
     if config_only and (config is None or include_discovered):
         raise click.UsageError(

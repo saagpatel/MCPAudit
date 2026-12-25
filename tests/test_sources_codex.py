@@ -176,7 +176,8 @@ def test_a_secret_in_a_name_field_is_withheld(home: Path, tmp_path: Path) -> Non
         'env_http_headers = { X-Team = "TEAM_VAR", X-Key = "Bearer LEAK2" }\n'
         'http_headers_helper_env_vars = ["HELPER_VAR"]\n'
         '[mcp_servers.local]\ncommand = "local"\n'
-        'env_vars = ["PLAIN", { name = "TABLED", source = "local" }, "LEAK3=value", "AKIAIOSFODNN7EXAMPLE"]\n'
+        'env_vars = ["PLAIN", { name = "TABLED", source = "local" }, "LEAK3=value", '
+        '"AKIAIOSFODNN7EXAMPLE", "JBSWY3DPEHPK3PXPJBSWY3DP"]\n'
         '[mcp_servers.bad]\ncommand = "bad"\nenv_vars = [5]\n',
     )
     sources = _read(ClientType.CODEX)
@@ -184,12 +185,12 @@ def test_a_secret_in_a_name_field_is_withheld(home: Path, tmp_path: Path) -> Non
     assert found["http"].headers_keys == ["X-Team", "X-Key"]
     assert found["http"].env_keys == [NAME_WITHHELD, "TEAM_VAR", "HELPER_VAR"]
     assert found["local"].env_keys == ["PLAIN", "TABLED", NAME_WITHHELD]
-    assert {e.server_name for e in sources.errors} == {"http", "local", "bad"}
+    assert {e.server_name for e in sources.errors} == {"bad"}
     html = tmp_path / "r.html"
     texts = [CliRunner().invoke(cli.main, ["inspect", *flag]).output for flag in (["--details"], ["--json"])]
     texts.append(CliRunner().invoke(cli.main, ["check", "--json", "--html", str(html)]).output)
     for text in (*texts, html.read_text()):
-        assert "LEAK" not in text and "AKIA" not in text
+        assert not any(secret in text for secret in ("LEAK", "AKIA", "JBSWY"))
 
 
 def test_codex_home_is_followed_and_other_layers_are_named(
