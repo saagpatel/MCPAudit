@@ -176,7 +176,8 @@ def test_a_secret_in_a_name_field_is_withheld(home: Path, tmp_path: Path) -> Non
         'env_http_headers = { X-Team = "TEAM_VAR", X-Key = "Bearer LEAK2" }\n'
         'http_headers_helper_env_vars = ["HELPER_VAR"]\n'
         '[mcp_servers.local]\ncommand = "local"\n'
-        'env_vars = ["PLAIN", { name = "TABLED", source = "local" }, "LEAK3=value", "AKIAIOSFODNN7EXAMPLE", "JBSWY3DPEHPK3PXPJBSWY3DP"]\n'
+        'env_vars = ["PLAIN", { name = "TABLED", source = "local" }, "LEAK3=value", '
+        '"AKIAIOSFODNN7EXAMPLE", "JBSWY3DPEHPK3PXPJBSWY3DP"]\n'
         '[mcp_servers.bad]\ncommand = "bad"\nenv_vars = [5]\n',
     )
     sources = _read(ClientType.CODEX)
