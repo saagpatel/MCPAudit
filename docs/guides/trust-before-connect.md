@@ -96,8 +96,9 @@ cards say so.
 
 ## Requirements
 
-You need a Docker-compatible runtime with Linux containers, such as Docker
-Desktop, colima or OrbStack. MCPAudit uses the `docker` CLI and respects
+To check a package you need a Docker-compatible runtime with Linux containers, such
+as Docker Desktop, colima or OrbStack. A remote `https://` server is only listed from
+outside and needs no container runtime. MCPAudit uses the `docker` CLI and respects
 `DOCKER_CONTEXT` and `DOCKER_HOST`. Use `--runtime` for another compatible
 CLI. If no runtime is reachable, nothing is installed or started and the
 command exits with code 3.

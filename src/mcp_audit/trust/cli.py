@@ -94,7 +94,7 @@ def trust(
     drift checks.
 
     Exit codes: 0 no mismatches observed, 1 review or do not install,
-    3 incomplete or no container runtime.
+    3 incomplete, or no container runtime for a package (remote URLs need none).
     """
     try:
         parse_target(target)

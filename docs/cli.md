@@ -51,7 +51,8 @@ with a network sinkhole, and writes `card.json`, `card.html` and `pin.json` to
 `--pin FILE` compares the tool surface with an earlier pin, and `--safe-tool NAME`
 makes a tool without a read-only hint eligible for the exercise; the safety checks
 and the call budget still apply. Exit codes: 0 no mismatches observed,
-1 review or do not install, 3 incomplete or no container runtime. It reads no
+1 review or do not install, 3 incomplete, or no container runtime for a
+package; remote URLs need none. It reads no
 client configuration. See [Trust Before Connect](guides/trust-before-connect.md).
 
 ## Helpful errors
