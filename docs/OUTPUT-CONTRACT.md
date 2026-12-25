@@ -22,7 +22,7 @@ shell-quoted replacement command on stderr, labelled **not exact**, then exits
 2 without scanning or writing artifacts. For example, bare `scan` suggests
 `mcp-audit check --include-discovered --connect-all`, which tries to
 start or contact every workstation server of the clients that `scan` read, but no
-project server and no Codex server; the suggestion
+project, Codex or extension server; the suggestion
 requires manual review and is never executed automatically. Unsafe argument
 values are withheld from both lines.
 
@@ -464,12 +464,12 @@ enabling extra checks. Single-server connections require
 `--connect --server CLIENT:SCOPE:NAME` (with `@PROFILE` for a Codex profile entry)
 and exactly one matching entry. A diagnostic for that entry or for a whole file of its
 client refuses the connection; other clients' diagnostics and other servers' rejected
-entries do not. A server that is switched off or sets `cwd` in Codex is refused
-before connecting. Fleet connections require `--connect-all`, which
+entries do not. A Codex or extension server that is switched off, or whose launch
+MCPAudit cannot apply, is refused before connecting. Fleet connections require `--connect-all`, which
 conflicts with `--connect` and `--server`. The fleet uses the same source selection
 as static review, retains skipped project audits and their warnings, connects
-project servers only with `--connect-project-configs`, and connects Codex servers
-only with `--connect-sources` (`source_not_connected` warns for each one left out).
+project servers only with `--connect-project-configs`, and connects Codex and extension
+servers only with `--connect-sources` (`source_not_connected` warns for each one left out).
 Both opt-ins require either connection mode. `--max-concurrency` and per-session `--timeout` apply to the fleet;
 queue wait is excluded from the timeout. Eligible large fleets use the same CLI
 sharding path as legacy `scan`. No report fields or schema version change. Setup and

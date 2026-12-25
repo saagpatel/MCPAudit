@@ -32,6 +32,7 @@ class ClientType(StrEnum):
     VSCODE = "vscode"
     WINDSURF = "windsurf"
     CODEX = "codex"
+    CLAUDE_EXTENSION = "claude_extension"
 
 
 class ConnectionMode(StrEnum):
@@ -284,7 +285,9 @@ class ServerConfig(BaseModel):
     headers_keys: list[str] = Field(default_factory=list)  # Header key names for HTTP, NEVER values
     enabled: bool | None = None  # None = the source does not say; False = declared off
     profile: str | None = None  # Codex profile name; None = always on for its client
-    launch_blocker: Literal["cwd"] | None = None  # why a connection could start the wrong program
+    launch_blocker: Literal["cwd", "placeholder", "relative_path"] | None = (
+        None  # why a connection could start the wrong program
+    )
 
     @model_serializer(mode="wrap")
     def _omit_unset_source_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

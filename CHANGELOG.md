@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `managed_config.toml`, which are not read. `scan`, `watch`, `discover` and the MCP server do not
   read Codex; `discover` and `watch` refuse it as a client. `inspect --json` servers gain
   `always_on`, `profile` and `enabled`. See `docs/SOURCES.md`.
+- `inspect`, `check` and `checkup` also read Claude Desktop extensions from
+  `Claude Extensions/*/manifest.json`, with `platform_overrides` for this platform and the on/off
+  switch from `Claude Extensions Settings/<id>.json`. The rules for Codex servers hold for them:
+  they count for policy, they need `--connect-sources`, and one that is switched off is never
+  started. An extension is also never started when its launch settings hold a `${...}` placeholder,
+  a relative path or `cwd`, because only Claude Desktop can apply those. Most extensions do.
 - `pin` and the serve tools `check_server`, `list_discovered_servers`, `get_high_risk_servers` and
   `get_*_findings` warn about config files and entries that were rejected (`config_not_audited`).
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
@@ -50,8 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Policy results can change on upgrade.** `inspect`, `check` and `checkup` now read Codex servers
-  by default. Those servers, switched-off ones and profile entries included, count for every rule
+- **Policy results can change on upgrade.** `inspect`, `check` and `checkup` now read Codex and
+  Claude Desktop extension servers by default. Those servers, switched-off ones and profile entries included, count for every rule
   that looks at each server: `allow_servers`, `require.pins`, `max_risk`, `deny.permissions` and
   every `fail_on` rule, `fail_on.config_health`, `fail_on.coverage` and the fleet rules
   `fail_on.trifecta` and `fail_on.shadowing` among them. So exit codes can change. To keep the

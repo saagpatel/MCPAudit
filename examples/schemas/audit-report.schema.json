@@ -575,7 +575,8 @@
         "cursor",
         "vscode",
         "windsurf",
-        "codex"
+        "codex",
+        "claude_extension"
       ],
       "title": "ClientType",
       "type": "string"
@@ -2836,7 +2837,11 @@
         "launch_blocker": {
           "anyOf": [
             {
-              "const": "cwd",
+              "enum": [
+                "cwd",
+                "placeholder",
+                "relative_path"
+              ],
               "type": "string"
             },
             {

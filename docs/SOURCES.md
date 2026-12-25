@@ -8,6 +8,7 @@ limits them to the clients you name.
 |---|---|
 | Claude Code, Claude Desktop, Cursor, VS Code, Windsurf | their usual config files |
 | Codex | `config.toml` and the `*.config.toml` profile files in `CODEX_HOME`, or in `~/.codex` when it is not set |
+| Claude Desktop extensions | `Claude Extensions/*/manifest.json`, switch in `Claude Extensions Settings/<id>.json` |
 
 `scan`, `watch`, `discover` and the MCP server read the first row only.
 
@@ -18,8 +19,14 @@ limits them to the clients you name.
 - Limits: 64 profile files, 1 MiB for each file, 1000 servers in all. Linked files are refused. What goes over a limit is reported.
 - Fields that hold the name of an environment variable show a name only when it has the form `A_NAME_1`. Anything else is shown as `(name withheld)`, because it could be a pasted secret.
 
+## Claude Desktop extensions
+
+- `platform_overrides` for this platform are applied: `command` and `args` replace the base values, `env` is merged.
+- Limit: 500 extensions. A linked folder, a folder without `manifest.json` and a wrongly typed `server` or `mcp_config` are reported and not read.
+- An extension is never started when its launch settings hold a `${...}` placeholder (in `env` and `headers` too), a path relative to its folder, or `cwd`. Only Claude Desktop can apply those, and most extensions have one. A value such as `owner/image` counts as a relative path.
+
 ## Connections
 
-- `check --connect-all` connects to Codex servers only with `--connect-sources`. `--connect --server CLIENT:SCOPE:NAME[@PROFILE]` is an explicit choice for one server.
-- A Codex server that is switched off is never started. A switch that cannot be read counts as off. If the main file cannot be read, the servers of every profile count as off. Off switches of the other clients are not read.
+- `check --connect-all` connects to Codex and extension servers only with `--connect-sources`. `--connect --server CLIENT:SCOPE:NAME[@PROFILE]` is an explicit choice for one server.
+- A Codex or extension server that is switched off is never started. A switch that cannot be read counts as off. If the main file cannot be read, the servers of every profile count as off. Off switches of the other clients are not read.
 - A Codex server that sets `cwd` is never started, because MCPAudit does not apply the folder and a relative command could then start another program.

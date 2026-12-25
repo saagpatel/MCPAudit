@@ -178,7 +178,8 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
         click.option(
             "--connect-sources",
             is_flag=True,
-            help="Also connect to Codex servers with --connect-all.",
+            help="With --connect-all, also connect to Codex servers and to the few extension servers that "
+            "Claude Desktop is not needed to start.",
         ),
         click.option("--skip-connect", is_flag=True, hidden=True),
         click.option("--config-only", is_flag=True, hidden=True),

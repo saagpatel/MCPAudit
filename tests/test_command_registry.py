@@ -445,6 +445,7 @@ mcp_audit/discovery/claude_code.py
 mcp_audit/discovery/claude_desktop.py
 mcp_audit/discovery/codex.py
 mcp_audit/discovery/cursor.py
+mcp_audit/discovery/extension.py
 mcp_audit/discovery/vscode.py
 mcp_audit/discovery/windsurf.py
 mcp_audit/egress.py
