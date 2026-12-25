@@ -84,6 +84,8 @@ def unread_reason(path: Path) -> str | None:
         return "it is a link whose target was not found"
     if link := _broken_link(path):
         return f"a link on its path leads nowhere: {link}"
+    if not (nearest := next(p for p in path.parents if os.path.lexists(p))).is_dir():
+        return f"there is no folder at {nearest}"
     return "it appeared while the configs were being read" if present(path) else None
 
 
