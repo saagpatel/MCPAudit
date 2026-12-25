@@ -2837,11 +2837,7 @@
         "launch_blocker": {
           "anyOf": [
             {
-              "enum": [
-                "cwd",
-                "placeholder",
-                "relative_path"
-              ],
+              "const": "cwd",
               "type": "string"
             },
             {

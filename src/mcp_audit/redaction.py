@@ -121,6 +121,8 @@ _ARGV_RISK = re.compile(
 
 # Field-report identifier scrubbing (opt-in, separate from credential redaction).
 _UNIX_HOME = re.compile(r"(/(?:Users|home)/)[^/\s:\"']+")
+# The folder of a Claude Desktop extension names its author and the extension.
+_EXTENSION_FOLDER = re.compile(r"(Claude Extensions(?: Settings)?[/\\])[^/\\;|\n]+")
 _WIN_HOME = re.compile(r"([A-Za-z]:\\Users\\)[^\\/\s:\"']+")
 _HOST_PLACEHOLDER = "<redacted-host>"
 
@@ -1824,6 +1826,7 @@ def _scrub_identifier_text(
         value = value.replace(hostname, _HOST_PLACEHOLDER)
     value = _UNIX_HOME.sub(r"\1<redacted>", value)
     value = _WIN_HOME.sub(r"\1<redacted>", value)
+    value = _EXTENSION_FOLDER.sub(r"\1<redacted>", value)
     if alias_pattern is not None and name_aliases is not None:
         aliases = name_aliases
         value = alias_pattern.sub(lambda m: aliases[m.group(0)], value)

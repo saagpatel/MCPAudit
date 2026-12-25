@@ -22,6 +22,7 @@ ALL = ["check", "--connect-all", "--connect-sources", "--json"]
 @pytest.fixture(autouse=True)
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("CODEX_HOME")
     (tmp_path / "home").mkdir()
     monkeypatch.chdir(tmp_path)
     return tmp_path / "home"
@@ -49,45 +50,26 @@ def test_extensions_report_their_switch_and_isolate_a_broken_manifest() -> None:
 
 
 @pytest.mark.parametrize("switch", ["{not json", '{"isEnabled": "false"}', '{"isEnabled": null}', "[]", ""])
-def test_an_unreadable_switch_counts_as_off(monkeypatch: pytest.MonkeyPatch, switch: str) -> None:
+def test_an_unreadable_switch_counts_as_off(switch: str) -> None:
     add_extension("odd", LAUNCH, switch)
     add_extension("plain", LAUNCH)
     assert {s.name: s.enabled for s in _read().servers} == {"odd": False, "plain": None}
     assert any("treated as off" in e.reason and e.server_name == "odd" for e in _read().errors)
-    seen = record_connections(monkeypatch)
-    CliRunner().invoke(cli.main, ALL)
-    CliRunner().invoke(
-        cli.main, ["check", "--connect", "--server", "claude_extension:workstation:plain", "--json"]
-    )
-    assert seen == ["claude_extension:plain"] * 2
 
 
-@pytest.mark.parametrize(
-    ("config", "reason"),
-    [
-        ({"args": ["${__dirname}/server.js"]}, "placeholder"),
-        ({"args": ["/opt/x.js"], "env": {"KEY": "${user_config.key}"}}, "placeholder"),
-        ({"url": "https://h.example.test/mcp", "headers": {"X": "${user_config.key}"}}, "placeholder"),
-        ({"args": ["server.js"]}, "relative"),
-        ({"args": ["--config=server/config.json"]}, "relative"),
-        ({"command": "server/run"}, "relative"),
-        ({"args": ["/opt/x.js"], "cwd": "/opt"}, "working folder"),
-    ],
-)
-def test_a_launch_only_claude_desktop_can_do_is_never_started(
-    monkeypatch: pytest.MonkeyPatch, config: dict[str, object], reason: str
-) -> None:
-    add_extension("odd", _with(**config))
-    add_extension("plain", _with(args=["-y", "@scope/thing", "--root=/opt/data"]))
+def test_an_extension_is_never_started(monkeypatch: pytest.MonkeyPatch) -> None:
+    launches: list[dict[str, object]] = [{}, {"args": ["server"]}, {"args": ["."]}, {"args": ["/opt/x.js"]}]
+    for index, config in enumerate(launches):
+        add_extension(f"e{index}", _with(**config), '{"isEnabled": true}')
     seen = record_connections(monkeypatch)
     report = json.loads(CliRunner().invoke(cli.main, ALL).stdout)
-    chosen = ["check", "--connect", "--server", "claude_extension:workstation:odd"]
-    result = CliRunner().invoke(cli.main, chosen)
-    assert result.exit_code == 1 and reason in " ".join(result.output.split())
-    assert "Connecting to" not in result.output and seen == ["claude_extension:plain"]
-    warnings = {w["servers"][0]: w["message"] for w in report["warnings"] if w["servers"]}
-    assert reason in warnings["odd"] and "--connect-sources" not in warnings["odd"]
-    assert "missing_local_binary" not in {f["finding_type"] for f in report["config_health_findings"]}
+    warned = {w["servers"][0]: w["message"] for w in report["warnings"] if w["servers"]}
+    for index in range(len(launches)):
+        chosen = ["check", "--connect", "--server", f"claude_extension:workstation:e{index}"]
+        result = CliRunner().invoke(cli.main, chosen)
+        assert result.exit_code == 1 and "only Claude Desktop" in " ".join(result.output.split())
+        assert "Connecting to" not in result.output and "only Claude Desktop" in warned[f"e{index}"]
+    assert seen == []
 
 
 def test_every_extension_left_out_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -130,10 +112,18 @@ def test_platform_overrides_are_applied() -> None:
     assert (server.command, server.args, server.env_keys) == ("special", ["/opt/base.js"], ["BASE", "EXTRA"])
 
 
-def test_extensions_are_not_connected_unasked(monkeypatch: pytest.MonkeyPatch) -> None:
-    add_extension("plain", LAUNCH)
-    seen = record_connections(monkeypatch)
-    CliRunner().invoke(cli.main, ["check", "--connect-all", "--json"])
-    assert seen == []
+def test_redact_and_recheck_fit_the_source(home: Path) -> None:
+    add_extension("local.dev.jane.tool", {"type": "node"})
+    folder = home / ".codex"
+    folder.mkdir()
+    (folder / "config.toml").write_text('[mcp_servers.w]\ncommand = "sh"\nargs = ["-c", "x"]\n')
+    text = " ".join(CliRunner().invoke(cli.main, ["check", "--details"]).output.split())
+    assert "check --client codex" in text and "check --client claude_extension" in text
+    assert ".toml" not in text.split("Recheck:")[1].split("+")[0]
+    redacted = CliRunner().invoke(cli.main, ["check", "--json", "--redact"]).stdout
+    assert "Claude Extensions/<redacted>/manifest.json" in redacted and "jane" not in redacted
+
+
+def test_discover_refuses_extensions() -> None:
     result = CliRunner().invoke(cli.main, ["discover", "--client", "claude_extension"])
     assert result.exit_code == 1 and "inspect --client claude_extension" in " ".join(result.output.split())

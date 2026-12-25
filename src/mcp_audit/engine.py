@@ -71,7 +71,7 @@ logger = logging.getLogger(__name__)
 
 
 # Clients whose servers need an explicit choice before a scan connects to them.
-OPT_IN_CONNECT_CLIENTS = frozenset({ClientType.CODEX, ClientType.CLAUDE_EXTENSION})
+OPT_IN_CONNECT_CLIENTS = frozenset({ClientType.CODEX})
 
 
 def connect_refusal(server: ServerConfig) -> str | None:
@@ -80,10 +80,8 @@ def connect_refusal(server: ServerConfig) -> str | None:
         return "it is switched off in its source, or its switch cannot be read. Switch it on there first."
     if server.launch_blocker == "cwd":
         return "its source sets a working folder (cwd), which MCPAudit does not apply."
-    if server.launch_blocker == "placeholder":
-        return "its launch settings hold a ${...} placeholder that only Claude Desktop can fill in."
-    if server.launch_blocker == "relative_path":
-        return "its launch uses a path relative to the extension's folder, which MCPAudit does not apply."
+    if server.client == ClientType.CLAUDE_EXTENSION:
+        return "only Claude Desktop can apply an extension's folder, placeholders and saved settings."
     return None
 
 
