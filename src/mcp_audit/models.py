@@ -283,6 +283,15 @@ class ServerConfig(BaseModel):
     enabled: bool | None = None  # None = the source does not say; False = declared off
     profile: str | None = None  # Codex profile name; None = always on for its client
 
+    @model_serializer(mode="wrap")
+    def _omit_unset_source_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Keep reports from before the source fields byte-identical until a source sets them."""
+        data: dict[str, Any] = handler(self)
+        for key in ("enabled", "profile"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
+
     @property
     def source_label(self) -> str:
         """Display the selected-file source without changing the legacy client identity."""

@@ -574,7 +574,9 @@
         "claude_code",
         "cursor",
         "vscode",
-        "windsurf"
+        "windsurf",
+        "codex",
+        "claude_extension"
       ],
       "title": "ClientType",
       "type": "string"
@@ -2807,6 +2809,30 @@
           },
           "title": "Headers Keys",
           "type": "array"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enabled"
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Profile"
         }
       },
       "required": [

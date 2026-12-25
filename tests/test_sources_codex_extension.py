@@ -134,3 +134,13 @@ def test_inspect_marks_profile_and_disabled_servers(home: Path) -> None:
     text = CliRunner().invoke(cli.main, ["inspect"]).output
     text = " ".join(text.split())
     assert "not always on (profile deep)" in text and "disabled" in text
+
+
+def test_new_fields_appear_only_when_a_source_sets_them(home: Path) -> None:
+    servers = review_sources(include_discovered=True, clients=(ClientType.CODEX,)).servers
+    dumped = {s.name: s.model_dump(mode="json") for s in servers}
+    assert dumped["profile_only"]["profile"] == "deep"
+    assert dumped["remote"]["enabled"] is False
+    plain = ServerConfig(name="x", client=ClientType.CURSOR, config_path="/c").model_dump(mode="json")
+    assert "profile" not in plain and "enabled" not in plain
+    assert ServerConfig.model_validate(plain).profile is None
