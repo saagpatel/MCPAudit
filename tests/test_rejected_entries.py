@@ -112,6 +112,38 @@ def test_a_repository_file_blocks_from_any_folder_and_link(
     assert all(_blocked(monkeypatch, "--project", place) for place in places)
 
 
+@pytest.mark.parametrize("linked", ["file", "folder"])
+def test_a_project_link_to_the_main_file_blocks(
+    home: Path, codex: Path, monkeypatch: pytest.MonkeyPatch, linked: str
+) -> None:
+    # Codex reads the link as a project file, over the profile, so the server is off there.
+    (codex / "config.toml").write_text('[mcp_servers.tool]\ncommand = "tool"\nenabled = false\n')
+    (codex / "work.config.toml").write_text("[mcp_servers.tool]\nenabled = true\n")
+    everything = ["check", "--connect-all", "--connect-sources"]
+    seen = record_connections(monkeypatch)
+    CliRunner().invoke(cli.main, everything)
+    assert seen == ["codex:tool@work"]
+    if linked == "file":
+        (home / ".codex").mkdir()
+        (home / ".codex" / "config.toml").symlink_to(codex / "config.toml")
+    else:
+        (home / ".codex").symlink_to(codex)
+    CliRunner().invoke(cli.main, everything)
+    CliRunner().invoke(cli.main, ["check", "--connect", "--server", "codex:workstation:tool@work"])
+    assert seen == ["codex:tool@work"]
+
+
+def test_the_main_file_itself_does_not_block(
+    home: Path, codex: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    codex.rename(home / ".codex")
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    (home.parent / "link-home").symlink_to(home)
+    assert not _blocked(monkeypatch) and not _blocked(
+        monkeypatch, "--project", str(home.parent / "link-home")
+    )
+
+
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a folder it cannot open")
 @pytest.mark.parametrize("name", [".codex", "etc"])
 def test_a_folder_that_cannot_be_opened_blocks(
@@ -134,7 +166,8 @@ def test_other_project_root_markers_block(
     (codex / name).write_text('project_root_markers = [".hg"]\n' + text)
     assert _blocked(monkeypatch)
     result = CliRunner().invoke(cli.main, ["check", "--connect", "--server", "codex:workstation:tool"])
-    assert name in "".join(result.output.split()) and "project_root_markers" in result.output
+    shown = "".join(result.output.split())
+    assert name in shown and "removethatsetting" in shown and "movethatfileaway" not in shown
 
 
 def test_redact_hides_the_profile_name(home: Path, codex: Path) -> None:
