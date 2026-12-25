@@ -29,9 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `list_discovered_servers`, `get_high_risk_servers` and the `get_*_findings` tools of
   `serve` warn with `config_not_audited` about each config or entry that was left out, and
   `check_server` names the config that stops it.
-- A server map that is `null`, a Cursor or VS Code file with only comments and an empty
-  VS Code `settings.json` count as no servers. A setting repeated outside the server maps
-  no longer stops `check_server`.
+- In a discovered config, a server map that is `null`, a Cursor or VS Code file with only
+  comments and an empty VS Code `settings.json` count as no servers. A setting repeated
+  outside the server maps no longer stops `check_server`.
+- `check` goes on with the other configs when the working directory was deleted.
 
 ## [4.0.0] - 2026-12-25
 

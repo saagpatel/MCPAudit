@@ -1,6 +1,7 @@
 """Claude Code MCP config discoverer (~/.claude.json)."""
 
 import logging
+from functools import partial
 from pathlib import Path
 
 from mcp_audit.discovery._config import read_config
@@ -26,24 +27,21 @@ def parse_mapping(
     results: list[ServerConfig] = []
     found = False
     client = ClientType.CLAUDE_CODE
+    parse = partial(parse_server_map, named=sniff_format)
     for key in ("mcpServers", "servers") if sniff_format else ("mcpServers",):
         if key in data:
             found = True
-            results.extend(
-                parse_server_map(data[key], config_path, client, parse_errors, map_pointer=f"/{key}")
-            )
-    if sniff_format and data.get("mcp") is not None:
+            results.extend(parse(data[key], config_path, client, parse_errors, map_pointer=f"/{key}"))
+    if sniff_format and "mcp" in data:
         section = data["mcp"]
         if not isinstance(section, dict):
             raise ConfigParseError(config_path, client, "mcp section is not an object")
         if "servers" in section:
             found = True
             results.extend(
-                parse_server_map(
-                    section["servers"], config_path, client, parse_errors, map_pointer="/mcp/servers"
-                )
+                parse(section["servers"], config_path, client, parse_errors, map_pointer="/mcp/servers")
             )
-    if data.get("projects") is not None:
+    if "projects" in data and (sniff_format or data["projects"] is not None):
         projects = data["projects"]
         if not isinstance(projects, dict):
             raise ConfigParseError(config_path, client, "projects map is not an object")
@@ -54,7 +52,7 @@ def parse_mapping(
                 found = True
                 project_token = str(project_path).replace("~", "~0").replace("/", "~1")
                 results.extend(
-                    parse_server_map(
+                    parse(
                         project_data["mcpServers"],
                         config_path,
                         client,

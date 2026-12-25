@@ -126,12 +126,11 @@ def _warnings(report: AuditReport) -> list[ScanWarning]:
     return report.warnings + [
         ScanWarning(
             code="config_not_audited",
-            message=(f"Entry '{finding.server_name}' is left out: " if finding.server_name else "")
-            + finding.summary,
+            message=(f"Entry '{name}' is left out: " if name else "") + finding.summary,
             check="config_health",
-            servers=[finding.server_name] if finding.server_name else [],
+            servers=[name] if name else [],
         )
-        for finding in report.config_health_findings
+        for finding, name in ((item, item.server_name) for item in report.config_health_findings)
         if finding.finding_type in unread and may_hide_servers(finding.finding_type, finding.details[0])
     ]
 
@@ -563,9 +562,9 @@ def _build_mcp_server() -> Any:
 
         Warnings are in structuredContent.warnings and a second text block alongside the list.
         """
-        parse_errors: list[ConfigParseError] = []
-        servers = discover_all_configs(None, parse_errors)
-        report = await run_scan(ScanOptions(skip_connect=True), servers=servers, parse_errors=parse_errors)
+        errors: list[ConfigParseError] = []
+        servers = discover_all_configs(None, errors)
+        report = await run_scan(ScanOptions(skip_connect=True), servers=servers, parse_errors=errors)
         report = report.redacted()
         return _list_payload(
             report,

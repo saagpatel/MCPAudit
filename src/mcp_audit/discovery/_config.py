@@ -20,7 +20,6 @@ def record_issue(issue: ConfigParseError, parse_errors: list[ConfigParseError] |
         parse_errors.append(issue)
 
 
-_ONLY_COMMENTS = re.compile(r"(?:\s++|//[^\n\r]*+|/\*(?s:.*?)\*/)*+")  # possessive: never goes back
 _NO_SERVER_AFFECTED = "last values retained; none is in a server map or on the way to one"
 
 
@@ -64,6 +63,14 @@ def _repeats_in_server_maps(data: object, client: ClientType, *, any_layout: boo
     return False
 
 
+def _says_nothing(text: str) -> bool:
+    """Whether the parser sees no value here: it then reads one put on the next line, and nothing else."""
+    try:
+        return bool(json5.loads(text + "\n{}") == {})
+    except ValueError:
+        return False
+
+
 def decode_config(
     text: str,
     source: str,
@@ -76,10 +83,8 @@ def decode_config(
     # Only comments say "no servers". No text at all does not, except in VS Code's settings.json,
     # which holds every editor setting and is often empty.
     settings = client == ClientType.VSCODE and Path(source).name == "settings.json"
-    commented = client in (ClientType.CURSOR, ClientType.VSCODE) and text.strip()
-    if (settings or commented) and _ONLY_COMMENTS.fullmatch(text):
-        return {"mcpServers": {}}
-    if not text.strip():
+    may_say_nothing = settings or (client in (ClientType.CURSOR, ClientType.VSCODE) and "/" in text)
+    if not text.strip() and not settings:
         raise ConfigParseError(source, client, "empty config file")
     duplicates = 0
 
@@ -97,7 +102,12 @@ def decode_config(
             except ValueError:
                 # A failed partial decode may already have counted nested keys.
                 duplicates = 0
-                data = json5.loads(text, object_pairs_hook=pairs_hook)
+                try:
+                    data = json5.loads(text, object_pairs_hook=pairs_hook)
+                except ValueError:
+                    if not may_say_nothing or not _says_nothing(text):
+                        raise
+                    data = {"mcpServers": {}}
         else:
             data = json.loads(text, object_pairs_hook=pairs_hook)
     except (ValueError, RecursionError) as exc:

@@ -71,9 +71,10 @@ def parse_server_map(
     project_path: str | None = None,
     *,
     map_pointer: str = "/mcpServers",
+    named: bool = False,
 ) -> list[ServerConfig]:
     """Keep valid sibling entries and report malformed entries without their values."""
-    if servers is None:  # null says "no servers"
+    if servers is None and not named:  # null says "no servers", but not in a file the user named
         return []
     if not isinstance(servers, dict):
         raise ConfigParseError(config_path, client, "server map is not an object")
