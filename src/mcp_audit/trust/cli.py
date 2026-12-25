@@ -19,6 +19,7 @@ from mcp_audit.trust.sandbox import (
     DEFAULT_SINK_BASE_IMAGE,
     RuntimeUnavailable,
     SandboxConfig,
+    without_private_text,
 )
 from mcp_audit.trust.session import ExercisePlan
 from mcp_audit.trust.verdict import server_key
@@ -121,7 +122,7 @@ def trust(
     try:
         result = anyio.run(run_trust, target, resolver, options)
     except RuntimeUnavailable as exc:
-        click.echo(f"Error: {exc}", err=True)
+        click.echo(f"Error: {without_private_text(str(exc))}", err=True)
         click.echo("Nothing was installed or started. Start a container runtime and rerun.", err=True)
         raise SystemExit(3) from None
     card = result.card

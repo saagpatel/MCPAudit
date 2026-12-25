@@ -7,10 +7,12 @@ synthetic inputs only; tool results are never resolved, stored, or forwarded.
 
 from __future__ import annotations
 
+import logging
 import tempfile
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any, TextIO, cast
 
 import anyio
 from mcp import Client
@@ -29,7 +31,7 @@ from mcp_audit.redaction import redact_text
 from mcp_audit.stdio_transport import bounded_stdio_client
 from mcp_audit.trust.models import Observation, Phase, ToolSummary
 from mcp_audit.trust.public_http import PublicOnlyTransport
-from mcp_audit.trust.sandbox import PhaseRecord
+from mcp_audit.trust.sandbox import MAX_ERROR_BYTES, PhaseRecord, checked_text, error_tail
 
 CLIENT_INFO = Implementation(name="mcp-audit-trust", version=__version__)
 SYNTHETIC_TEXT = "mcpaudit-synthetic"
@@ -233,6 +235,24 @@ async def _record(observation: Observation, phase: Phase, snapshot: Snapshot, se
     observation.phases.append(phase)
 
 
+_log_switches: list[int] = []
+
+
+@contextmanager
+def _without_logs() -> Iterator[None]:
+    """The SDK and its HTTP client log raw server text and addresses. The card says what matters.
+
+    This is the only switch that comes before every handler, on whichever logger it sits.
+    """
+    _log_switches.append(logging.root.manager.disable)
+    logging.disable(logging.CRITICAL)
+    try:
+        yield
+    finally:
+        # Of overlapping sessions the last one to end restores what the first one found.
+        logging.disable(_log_switches.pop())
+
+
 async def observe_stdio(
     params: StdioServerParameters,
     snapshot: Snapshot,
@@ -243,7 +263,10 @@ async def observe_stdio(
     """Run one session: startup, listing, read-only-safe calls. Phases attribute effects in time."""
     capture = ProtocolCapture(ProtocolObservation())
     tools: list[ToolInfo] = []
-    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errlog:
+    with (
+        _without_logs(),
+        tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errlog,
+    ):
         budget = plan.startup_timeout + plan.max_calls * (plan.call_timeout + plan.settle_seconds + 5) + 30
         try:
             with anyio.fail_after(budget):
@@ -270,7 +293,8 @@ async def observe_stdio(
                 try:
                     await _record(observation, Phase(name="startup", error=observation.error), snapshot, 0)
                 except Exception as record_error:  # noqa: BLE001 - the session error already explains it
-                    observation.limits.append(f"Startup effects could not be recorded ({record_error}).")
+                    reason = checked_text(str(record_error).encode("utf-8", "replace"))
+                    observation.limits.append(f"Startup effects could not be recorded ({reason}).")
     return tools
 
 
@@ -313,12 +337,12 @@ def _status_code(exc: BaseException) -> object:
     return getattr(response, "status_code", None)
 
 
-def _describe(exc: BaseException, errlog: Any) -> str:
+def _describe(exc: BaseException, errlog: TextIO) -> str:
     leaves = _leaves(exc)
     names = ", ".join(dict.fromkeys(type(e).__name__ for e in leaves)) or type(exc).__name__
-    errlog.seek(0)
-    tail = [line.strip() for line in errlog.read()[-4000:].splitlines() if line.strip()][-3:]
-    stderr = redact_text(" | ".join(tail))[:400]
+    errlog.buffer.seek(0)
+    # One byte more than is checked tells error_tail that the output is too long.
+    stderr = error_tail(errlog.buffer.read(MAX_ERROR_BYTES + 1), 3)[:400]
     return f"Session failed ({names})." + (f" Server stderr: {stderr}" if stderr else "")
 
 
@@ -332,7 +356,7 @@ async def observe_remote(
     capture = ProtocolCapture(ProtocolObservation())
     tools: list[ToolInfo] = []
     try:
-        with anyio.fail_after(plan.startup_timeout):
+        with _without_logs(), anyio.fail_after(plan.startup_timeout):
             async with (
                 (
                     BoundedHttpClient(transport=PublicOnlyTransport())
@@ -360,7 +384,7 @@ async def observe_remote(
             else f"Could not list the remote surface ({names}"
             + (f", HTTP {', '.join(codes)}" if codes else "")
             + ")"
-            + (f": {redact_text(str(leaves[0]))[:160]}" if str(leaves[0]) else "")
+            + (f": {checked_text(str(leaves[0]).encode('utf-8', 'replace'))[:160]}" if str(leaves[0]) else "")
             + "."
         )
     return tools

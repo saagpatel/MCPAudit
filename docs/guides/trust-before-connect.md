@@ -112,6 +112,12 @@ For a URL, `trust` also searches the public MCP Registry for the last two parts 
 host name, to see who claims it. A private host's domain is looked up there too, but
 never the path of the URL.
 
+Error text goes through the same credential check as every other report. Your home
+folder's path is removed, and text too long to check completely is left out. Other private
+details, such as the address of a proxy, can remain: read a card before you share it. Log
+lines are switched off while a server is observed, also with `--debug`, because they can
+repeat server text.
+
 ## Verdicts and exit codes
 
 | Verdict | Exit | Meaning |
@@ -135,7 +141,7 @@ never the path of the URL.
 | `TBC-DRIFT` | medium / low | The tool surface differs from the pin passed with `--pin`. |
 | `TBC-TRANSIENT-WRITE` | low | A read-only tool created and removed temporary entries (such as lock files) in a directory during its call. |
 | `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They run only with `--allow-install-scripts`, and their effects are not recorded. |
-| `TBC-STARTUP-WRITE` | info | Files created in its home directory at startup or shutdown. |
+| `TBC-STARTUP-WRITE` | info | Files added, changed or deleted in its home directory at startup or shutdown. |
 | `TBC-PIN-OTHER-SERVER` | info | The `--pin` file belongs to another server; drift was not compared. This does not change the exit code. |
 
 ## Output
@@ -201,7 +207,8 @@ drifted surface never quietly becomes the next baseline.
 
 ## Cleanup
 
-Each run removes its containers and its run image, including after Ctrl-C.
+Each run tries to remove its containers and its run image, also after Ctrl-C. If that
+fails, the card names what can be left; after Ctrl-C there is no card.
 The base images and the small sinkhole image stay cached. Everything the
 command creates carries the label `io.mcp-audit.trust=1`, so leftovers from
 a killed process can be found with:

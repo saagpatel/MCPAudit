@@ -19,14 +19,16 @@ import secrets
 import shutil
 import subprocess
 import tarfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
+from urllib.parse import quote
 
 import anyio
 from mcp.client.stdio import StdioServerParameters
 
+from mcp_audit.redaction import redact_text
 from mcp_audit.trust.models import FileChange, NetworkEvent, PackageRef
 
 DEFAULT_NODE_IMAGE = "node:24-slim"
@@ -149,6 +151,39 @@ def parse_stat(output: str) -> dict[str, str]:
         if len(parts) == 4 and parts[3].startswith("/"):
             stats[parts[3]] = f"{parts[0]}|{parts[1]} {parts[2]}"
     return stats
+
+
+MAX_ERROR_BYTES = 65_536
+_ALREADY_GONE = re.compile(rb"no such (container|image)|image not known", re.IGNORECASE)
+_RUNTIME_LINE = re.compile(r"v?\d[\w.+~-]{0,60} (?P<os>[a-z]{1,16})/[a-z0-9_]{1,16}")
+WITHHELD = "[error output too long to check for credentials, left out]"
+
+
+def without_private_text(text: str) -> str:
+    """Text from the container runtime or a server, without credentials or the home folder's path."""
+    text = redact_text(text)
+    if home := os.environ.get("HOME", "").rstrip("/"):
+        text = re.sub(re.escape(home) + r"(?![\w-]|\.\w)", "~", text)
+        # Clients also write the path of their socket like this, inside an address.
+        text = re.sub(re.escape(quote(home, safe="")), "~", text, flags=re.IGNORECASE)
+    return text
+
+
+def checked_text(output: bytes) -> str:
+    """Text from outside, cleaned as a whole. Cut it for display only after this.
+
+    A part of it could lack the label or quote that marks a credential, so text that is too
+    long to check completely is not shown at all.
+    """
+    if len(output) > MAX_ERROR_BYTES:
+        return WITHHELD
+    return without_private_text(output.decode("utf-8", "replace"))
+
+
+def error_tail(output: bytes, lines: int) -> str:
+    """The last lines of an error output."""
+    text = checked_text(output)
+    return " | ".join([line.strip() for line in text.splitlines() if line.strip()][-lines:])
 
 
 def runtime_env() -> dict[str, str]:
@@ -286,11 +321,14 @@ def sink_context(agent_source: bytes, base_image: str) -> tuple[bytes, str]:
 class Sandbox:
     """One run's containers. Use as an async context manager; exit removes everything it made."""
 
-    def __init__(self, config: SandboxConfig) -> None:
+    def __init__(self, config: SandboxConfig, note: Callable[[str], None] = lambda _: None) -> None:
         self.config = config
+        self.note = note  # Takes what has to be said about the clean-up.
+        # Messages and cards never show where it is installed.
+        self.name = Path(config.binary).name
         resolved = shutil.which(config.binary)
         if resolved is None:
-            raise RuntimeUnavailable(f"{config.binary} is not installed or not on PATH.")
+            raise RuntimeUnavailable(f"{self.name} is not installed or not on PATH.")
         self.binary = resolved
         self.env = runtime_env()
         run_id = secrets.token_hex(4)
@@ -301,19 +339,24 @@ class Sandbox:
         self.runtime: str | None = None
         self.ipv6 = False
         self._seen = _Seen()
+        self.started = False  # Whether any container was asked for.
         self._image_made = False
 
     async def docker(
         self, *args: str, input: bytes | None = None, timeout: float = 60.0, check: bool = True
     ) -> subprocess.CompletedProcess[bytes]:
+        self.started = self.started or args[0] == "run"
         try:
             with anyio.fail_after(timeout):
                 result = await anyio.run_process([self.binary, *args], input=input, check=False, env=self.env)
         except TimeoutError:
-            raise SandboxError(f"{self.config.binary} {args[0]} timed out after {timeout:.0f}s.") from None
+            raise SandboxError(f"{self.name} {args[0]} timed out after {timeout:.0f}s.") from None
+        except OSError as exc:
+            raise SandboxError(f"{self.name} could not be started ({type(exc).__name__}).") from None
+        except ExceptionGroup:  # It ended before it had read its input.
+            raise SandboxError(f"{self.name} {args[0]} stopped too early.") from None
         if check and result.returncode != 0:
-            tail = result.stderr.decode("utf-8", "replace").strip().splitlines()[-3:]
-            raise SandboxError(f"{self.config.binary} {args[0]} failed: {' | '.join(tail)}")
+            raise SandboxError(f"{self.name} {args[0]} failed: {error_tail(result.stderr, 3)}")
         return result
 
     async def __aenter__(self) -> Sandbox:
@@ -323,19 +366,37 @@ class Sandbox:
             )
         except SandboxError as exc:
             raise RuntimeUnavailable(
-                f"The {self.config.binary} daemon is not reachable. Start a container runtime "
+                f"The {self.name} daemon is not reachable. Start a container runtime "
                 "(Docker Desktop, colima, OrbStack) or set DOCKER_CONTEXT."
             ) from exc
-        self.runtime = f"{self.config.binary} {result.stdout.decode().strip()}"
-        if "linux/" not in self.runtime:
-            raise RuntimeUnavailable(f"Linux containers are required; the runtime reports {self.runtime}.")
+        # Only the line asked for is used: a wrapper could print anything else around it.
+        lines = result.stdout.decode("utf-8", "replace").splitlines()
+        found = next(filter(None, map(_RUNTIME_LINE.fullmatch, lines)), None)
+        if found is None:
+            raise RuntimeUnavailable(f"{self.name} did not report its version and platform.")
+        self.runtime = f"{self.name} {found[0]}"
+        if found["os"] != "linux":
+            raise RuntimeUnavailable(f"Linux containers are required; the runtime reports {found['os']}.")
         return self
 
     async def __aexit__(self, *exc: object) -> None:
         with anyio.CancelScope(shield=True):
-            await self.docker("rm", "-f", self.server, self.sink, self.installer, check=False, timeout=60)
+            if self.started:
+                await self._remove("rm", self.server, self.sink, self.installer)
             if self._image_made:
-                await self.docker("rmi", "-f", self.image, check=False, timeout=60)
+                await self._remove("rmi", self.image)
+
+    async def _remove(self, verb: str, *names: str) -> None:
+        """Remove what was made. A failure goes into the card, because a lost card helps nobody."""
+        try:
+            result = await self.docker(verb, "-f", *names, check=False, timeout=60)
+            lines = [line for line in result.stderr.splitlines() if not _ALREADY_GONE.search(line)]
+            if result.returncode == 0 or (result.stderr.strip() and not lines):
+                return
+            reason = error_tail(b"\n".join(lines), 3) or f"exit code {result.returncode}"
+        except SandboxError as error:
+            reason = str(error)
+        self.note(f"Cleaning up failed, so some of these can be left: {', '.join(names)}. {reason}")
 
     async def prepare(self, package: PackageRef) -> Prepared:
         """Install the package into a fresh container and commit it as the run image."""
@@ -395,15 +456,15 @@ class Sandbox:
             check=False,
         )
         if result.returncode != 0:
-            tail = result.stderr.decode("utf-8", "replace").strip().splitlines()[-4:]
             hint = (
                 " Install scripts and source builds are disabled; --allow-install-scripts enables them."
                 if not self.config.allow_install_scripts
                 else ""
             )
-            raise SandboxError(f"Package install failed: {' | '.join(tail)}.{hint}")
+            raise SandboxError(f"Package install failed: {error_tail(result.stderr, 4)}.{hint}")
         meta = _meta(result.stdout.decode("utf-8", "replace"))
         command = choose_command(package, meta)
+        self._image_made = True  # Also a commit that fails or times out can leave the image.
         await self.docker(
             "commit",
             "--change",
@@ -416,7 +477,6 @@ class Sandbox:
             self.image,
             timeout=120,
         )
-        self._image_made = True
         await self.docker("rm", "-f", self.installer, check=False)
         digest = await self.docker(
             "image",
@@ -538,7 +598,7 @@ class Sandbox:
             f"User: {user}.",
             f"Security options: {secopt}.",
         ]
-        return facts
+        return [without_private_text(fact) for fact in facts]
 
     async def snapshot(self) -> PhaseRecord:
         """Changes and egress attempts since the previous snapshot.
