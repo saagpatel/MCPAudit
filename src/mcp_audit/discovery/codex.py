@@ -32,17 +32,38 @@ def codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
+def _present(path: Path) -> bool:
+    """True also for a file in a folder that cannot be opened: nobody knows what it holds."""
+    try:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def _project_folders(start: Path) -> list[Path]:
+    """The folders whose .codex Codex can use: from the start up to the Git root."""
+    folders = [start, *start.parents]
+    nearest = next((i for i, folder in enumerate(folders) if _present(folder / ".git")), 0)
+    # Some Codex versions pass over a .git folder without HEAD, so look as far as either rule goes.
+    real = (i for i, f in enumerate(folders) if (f / ".git").is_file() or _present(f / ".git" / "HEAD"))
+    return folders[: max(nearest, next(real, 0)) + 1]
+
+
 def unread_layers(project: Path) -> list[Path]:
     """Present Codex files that can switch its servers off and that are not read here."""
     home = codex_home()
     layers = [SYSTEM_FOLDER / name for name in ("config.toml", "requirements.toml", "managed_config.toml")]
     if sys.platform == "win32":
         layers.append(home / "managed_config.toml")
-    # Codex reads project files from the folder it starts in up to the Git root.
-    folders = [project, *project.parents]
-    root = next((i for i, f in enumerate(folders) if (f / ".git").is_file() or (f / ".git/HEAD").exists()), 0)
-    layers += [folder / ".codex" / "config.toml" for folder in folders[: root + 1]]
-    return [path for path in layers if path != home / "config.toml" and os.path.lexists(path)]
+    # A linked project folder has other parents than the folder it leads to.
+    for start in (project, Path(os.path.realpath(project))):
+        layers += [folder / ".codex" / "config.toml" for folder in _project_folders(start)]
+    found = {os.path.realpath(path): path for path in reversed(layers) if _present(path)}
+    found.pop(os.path.realpath(home / "config.toml"), None)
+    return list(reversed(found.values()))
 
 
 def profile_name(path: Path) -> str | None:
@@ -161,6 +182,10 @@ class CodexDiscoverer(ConfigDiscoverer):
     _main: dict[str, Any] | None = None  # the main server table, read once for all profiles
     _main_read = False
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.custom_roots: list[Path] = []  # files that change where Codex looks for project files
+
     def config_paths(self) -> list[Path]:
         home = codex_home()
         profiles: list[Path] = []
@@ -199,4 +224,7 @@ class CodexDiscoverer(ConfigDiscoverer):
                 self._main = {}
             except (OSError, ValueError, ConfigParseError):
                 pass  # reported when the main file itself is read
-        return parse_codex_text(text, path, parse_errors, main=self._main)
+        servers = parse_codex_text(text, path, parse_errors, main=self._main)
+        if "project_root_markers" in tomllib.loads(text):
+            self.custom_roots.append(path)
+        return servers

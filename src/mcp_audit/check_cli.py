@@ -495,7 +495,8 @@ def check(
                 )
             refusal = connect_refusal(selected[0])
             if refusal:
-                raise ValueError(f"Cannot connect to {server_id}: {refusal}")
+                unread = [w.message for w in sources.warnings if w.code == "codex_config_not_read"]
+                raise ValueError(" ".join([f"Cannot connect to {server_id}: {refusal}", *unread]))
             servers = selected
             out.print(terminal_safe(f"Connecting to {server_id} from {servers[0].config_path}."))
         elif connect_all:
