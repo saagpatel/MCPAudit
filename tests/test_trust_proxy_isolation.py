@@ -110,7 +110,8 @@ async def test_a_failed_install_still_names_the_empty_proxy_variable(tmp_path: P
 def test_a_malformed_variable_name_stops_before_any_container(name: str) -> None:
     server = server_json()
     server["packages"][0]["environmentVariables"] = [{"name": name, "isRequired": True}]
-    package = Resolver(FakeFetch(registry_routes(server)), REGISTRY).resolve(NAME).package
-    assert package is not None and package.env[0].name == name
+    resolution = Resolver(FakeFetch(registry_routes(server)), REGISTRY).resolve(NAME)
+    assert resolution.package is None and "malformed name" in str(resolution.checks)
+    package = PackageRef(registry_type="npm", identifier="x", env=[EnvVar(name=name, required=True)])
     with pytest.raises(TargetError, match="malformed name"):
         validate_package(package)

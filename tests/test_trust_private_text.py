@@ -21,6 +21,7 @@ from mcp_audit.trust.models import (
     Resolution,
 )
 from mcp_audit.trust.render import terminal
+from mcp_audit.trust.resolve import Resolver
 from mcp_audit.trust.run import TrustOptions
 from mcp_audit.trust.sandbox import PhaseRecord, Sandbox, SandboxConfig
 from mcp_audit.trust.session import ExercisePlan, summarize_tool
@@ -103,6 +104,31 @@ def test_an_output_without_unicode_still_shows_the_verdict(
     server = {"name": "com.example/x", "description": "\U0001f600", "remotes": [{"url": url}]}
     result = _run(monkeypatch, url, {"servers": [{"server": server}]}, "cp1252")
     assert result.exit_code == 0 and "description: ?" in result.stdout
+
+
+def test_a_failed_lookup_is_named_in_the_headline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    # A search that answers 404 says nothing about the address, so it counts as failed too.
+    for answer in (500, None):
+        result = _run(monkeypatch, "https://mcp.example.com/a", answer)
+        assert result.exit_code == 3 and "a registry lookup gave nothing usable" in result.stdout
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_each_entry_that_lists_an_address_is_named_with_its_status(reverse: bool) -> None:
+    url, official = "https://mcp.example.com/a", "io.modelcontextprotocol.registry/official"
+    entries = [
+        {"server": {"name": f"com.example/{name}", "remotes": [{"url": url}]}, "_meta": {official: meta}}
+        for name, meta in (("new", {"status": "active"}), ("old", {"status": "deleted"}))
+    ]
+    fetch = FakeFetch({f"{REGISTRY}/": {"servers": entries[::-1] if reverse else entries}})
+    resolution = Resolver(fetch, REGISTRY).resolve(url)
+    summaries = {c.summary: c.status for c in resolution.checks if c.id == "registry.status"}
+    assert summaries == {
+        "Registry status of com.example/new is active.": "pass",
+        "Registry status of com.example/old is deleted.": "fail",
+    }
+    assert (resolution.server_name, resolution.registry_status) == ("com.example/new", "active")
 
 
 CLIENT = """#!/bin/sh

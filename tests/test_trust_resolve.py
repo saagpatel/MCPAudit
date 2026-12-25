@@ -5,6 +5,8 @@ Everything here is synthetic: fake registry payloads served by FakeFetch.
 
 from __future__ import annotations
 
+import http.client
+import io
 from typing import Any
 
 import pytest
@@ -14,6 +16,9 @@ from mcp_audit.trust.resolve import (
     FetchError,
     Resolver,
     TargetError,
+    Unusable,
+    _AllowlistRedirects,
+    https_fetcher,
     namespace_checks,
     parse_target,
     synthetic_arguments,
@@ -272,8 +277,7 @@ def test_mutable_registry_version_resolves_to_concrete_release() -> None:
     "listed",
     [
         "https://mcp.example.com:9999/mcp",
-        "https://user:secret@mcp.example.com/mcp",
-        "https://mcp.example.com/mcp?token=abc",
+        "https://mcp.example.com/other",
     ],
 )
 def test_registry_remote_must_match_the_exact_endpoint(listed: str) -> None:
@@ -340,7 +344,7 @@ def test_malformed_url_target_is_a_target_error(raw: str) -> None:
 def test_malformed_remotes_in_search_results_are_skipped() -> None:
     entries = [
         {"server": remote_server("https://mcp.example.com:{port}/mcp")},
-        {"server": remote_server("https://[broken/mcp")},
+        {"server": remote_server("https://[broken/mcp", "org.example/x")},
         {"server": remote_server("https://mcp.example.com/mcp")},
     ]
     resolution = Resolver(FakeFetch(search_routes(*entries)), REGISTRY).resolve("https://mcp.example.com/mcp")
@@ -350,7 +354,7 @@ def test_malformed_remotes_in_search_results_are_skipped() -> None:
 
 @pytest.mark.parametrize(
     ("status", "expected"),
-    [("active", "pass"), ("deprecated", "warn"), ("deleted", "fail"), (None, "unknown"), ("odd", "unknown")],
+    [("active", "pass"), ("deprecated", "warn"), ("deleted", "fail"), (None, "unknown")],
 )
 def test_url_match_applies_the_registry_status(status: str | None, expected: str) -> None:
     entry: dict[str, Any] = {"server": remote_server("https://mcp.example.com/mcp")}
@@ -362,7 +366,7 @@ def test_url_match_applies_the_registry_status(status: str | None, expected: str
 
 @pytest.mark.parametrize(
     "listed",
-    ["https://mcp.example.com/mcp/", "https://mcp.example.com/mcp//", "https://mcp.example.com:0/mcp"],
+    ["https://mcp.example.com/mcp/", "https://mcp.example.com/mcp//"],
 )
 def test_endpoint_identity_keeps_paths_and_explicit_ports(listed: str) -> None:
     routes = search_routes({"server": remote_server(listed)})
@@ -393,21 +397,6 @@ def test_search_follows_pages_and_reports_exhaustion_as_unknown() -> None:
     assert statuses(lost)["registry.listed"] == "unknown"
 
 
-def test_ownership_needs_a_marker_and_a_name() -> None:
-    server = server_json()
-    del server["name"]
-    resolution = Resolver(FakeFetch(registry_routes(server, mcp_name=None)), REGISTRY).resolve(NAME)
-    checks = statuses(resolution)
-    assert checks["registry.name"] == "fail" and checks["namespace.package_ownership"] == "fail"
-    assert resolution.server_name == NAME
-
-
-def test_registry_returning_another_name_fails() -> None:
-    routes = registry_routes(server_json(name="io.github.example-owner/other"))
-    resolution = Resolver(FakeFetch(routes), REGISTRY).resolve(NAME)
-    assert statuses(resolution)["registry.name"] == "fail"
-
-
 # Follow-up hardening (issue #394) ----------------------------------------------------
 
 
@@ -423,20 +412,30 @@ def test_validate_package_rejects_trailing_newlines(package: PackageRef) -> None
         validate_package(package)
 
 
-def test_truncated_http_response_becomes_a_fetch_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    import http.client
-    import urllib.request
+CUT, BAD = http.client.IncompleteRead(b""), http.client.InvalidURL("bad")
+ANSWERS = [(CUT, "IncompleteRead"), (BAD, "InvalidURL"), (b"<", "JSON"), (b" " * 10 + b"1", "size cap")]
 
-    from mcp_audit.trust.resolve import https_fetcher
 
-    class Opener:
-        def open(self, *args: object, **kwargs: object) -> object:
-            raise http.client.IncompleteRead(b"partial")
+@pytest.mark.parametrize(("answer", "reason"), ANSWERS)
+def test_a_registry_that_cannot_be_reached_or_read_ends_the_run(
+    monkeypatch: pytest.MonkeyPatch, answer: Exception | bytes, reason: str
+) -> None:
+    def respond(*_: object, **__: object) -> io.BytesIO:
+        if isinstance(answer, bytes):
+            return io.BytesIO(answer)
+        raise answer
 
-    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
-    fetch = https_fetcher(frozenset({"registry.example.test"}))
-    with pytest.raises(FetchError):
-        fetch("https://registry.example.test/v0.1/servers")
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", respond)
+    monkeypatch.setattr("mcp_audit.trust.resolve.MAX_METADATA_BYTES", 10)
+    registry = https_fetcher(frozenset({"registry.example.test"}))
+    npm = FakeFetch(registry_routes(server_json()))
+    resolver = Resolver(lambda url: (registry if url.startswith(REGISTRY) else npm)(url), REGISTRY)
+    for target in (NAME, "npm:@example-owner/notes-mcp@1.2.3", "https://mcp.example.com/mcp"):
+        resolution = resolver.resolve(target)
+        assert resolution.checks[-1].id == "metadata.unusable" and reason in resolution.checks[-1].summary
+        assert resolution.package is None and resolution.remote is None
+    with pytest.raises(Unusable):
+        _AllowlistRedirects(frozenset()).redirect_request(None, None, 302, "", None, "https://b.example/")
 
 
 def test_malformed_repository_url_is_a_warning() -> None:
@@ -448,5 +447,5 @@ def test_package_target_refuses_a_registry_answer_for_another_name() -> None:
     routes = registry_routes(server_json(name="io.github.example-owner/other"))
     routes["https://registry.npmjs.org/claimer/"] = {"name": "claimer", "version": "1.0.0", "mcpName": NAME}
     resolution = Resolver(FakeFetch(routes), REGISTRY).resolve("npm:claimer")
-    assert statuses(resolution)["registry.name"] == "fail"
+    assert statuses(resolution)["metadata.unusable"] == "unknown" and resolution.package is None
     assert resolution.description is None or "Synthetic notes" not in resolution.description

@@ -17,6 +17,7 @@ from mcp_audit.trust.resolve import (
     Resolver,
     TargetError,
     canonical_name,
+    checked_url,
     default_fetcher,
     parse_target,
 )
@@ -108,6 +109,11 @@ def trust(
         checked = parse_target(target)
     except TargetError as exc:
         raise click.BadParameter(str(exc), param_hint="TARGET") from None
+    try:
+        if not checked_url(registry_url).startswith("https://"):
+            raise TargetError("The registry address must use https://.")
+    except TargetError as exc:
+        raise click.BadParameter(str(exc), param_hint="--registry-url") from None
     previous = None
     if pin_path is not None:
         try:

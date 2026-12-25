@@ -51,6 +51,14 @@ inputs are the target you name and public registry metadata.
      description. A package that names a registry entry that does not list it
      is reported.
    - Does the package declare npm install scripts?
+
+   The whole registry entry and the package metadata are checked before anything
+   is installed, started or contacted. An answer is sound, or it says that something
+   is not there (404). After any other answer, or if a registry can't be reached,
+   nothing is installed or contacted and the card is `incomplete` at best. See
+   [What is refused](#what-is-refused). There is one exception: if you name a URL and
+   an entry of the same host that doesn't list it can't be read, the URL is still
+   contacted, and only "is it listed" stays unknown.
 2. **Install.** The exact version is installed into a fresh container from a
    stock `node:24-slim` or `python:3.13-slim` image. npm install scripts and
    PyPI source builds are disabled unless you pass `--allow-install-scripts`.
@@ -67,7 +75,8 @@ inputs are the target you name and public registry metadata.
    - its home directory is `/scratch` inside the container
 
    Declared environment variables that are required get inert placeholder
-   values. Optional ones stay unset.
+   values. Optional ones stay unset. Runtime arguments and fixed variable
+   values from the registry entry are not used.
 4. **Talk MCP.** The client negotiates protocol `2026-07-28` and falls back to
    the `2025-11-25` handshake. It lists tools, prompts and resources, then
    calls only tools that declare `readOnlyHint: true` and pass the same
@@ -96,6 +105,24 @@ Remote servers can only be observed from outside. Their surface is listed
 over Streamable HTTP, but their tools are never called, and their file writes
 and outbound connections happen on infrastructure MCPAudit cannot see. Their
 cards say so.
+
+## What is refused
+
+Some valid but unusual targets are refused with a message instead of guessed at:
+
+- a package version that is not exact. Leave it out, or use `latest`, to get the
+  release the package registry names. Ranges, other npm tags, and PyPI epochs
+  (`1!2.0`), local versions (`1.0+linux`) and spellings such as `1.0RC1` are not
+  supported, nor is npm build metadata (`1.0.0+b`). The version must be spelled the
+  way PyPI spells it: `1.0` is refused if the release is called `1.0.0`.
+- an npm or PyPI package whose `registryBaseUrl` is not `https://registry.npmjs.org`
+  or `https://pypi.org`, matching its type
+- a remote address that is not `https://`, or that has credentials, a query or a
+  fragment
+- a registry answer in which a field that `trust` reads is `null`, a status other than
+  `active`, `deprecated` or `deleted` (a missing one is shown as `unknown`), or a package
+  without a transport
+- published text with an invalid Unicode character
 
 ## Requirements
 
