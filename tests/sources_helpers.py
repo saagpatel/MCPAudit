@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from mcp_audit.discovery.extension import extensions_root
+
 CODEX_MAIN = """
 [mcp_servers.alpha_tool]
 command = "alpha-mcp"
@@ -30,9 +32,8 @@ def make_home(home: Path) -> Path:
     codex.mkdir(parents=True)
     (codex / "config.toml").write_text(CODEX_MAIN)
     (codex / "deep.config.toml").write_text(CODEX_PROFILE)
-    root = home / "Library" / "Application Support" / "Claude"
-    ext = root / "Claude Extensions"
-    settings = root / "Claude Extensions Settings"
+    ext = extensions_root()
+    settings = ext.parent / "Claude Extensions Settings"
     settings.mkdir(parents=True)
     for ext_id, name, on in (
         ("ext.on", "on-ext", True),
