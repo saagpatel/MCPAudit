@@ -31,13 +31,13 @@ def discover_all_configs(
 ) -> list[ServerConfig]:
     """Discover MCP server configs from all (or filtered) clients.
 
-    Deduplicates by (name, client, config_path, project_path). Configs that
+    Deduplicates by (name, client, config_path, project_path, config_pointer). Configs that
     exist but fail to parse are collected into ``parse_errors`` (or logged as
     warnings when no accumulator is given) so a corrupt file surfaces instead
     of silently shrinking the sweep.
     """
     active = clients if clients is not None else list(_DISCOVERERS.keys())
-    seen: set[tuple[str, str, str, str | None]] = set()
+    seen: set[tuple[str, str, str, str | None, str | None]] = set()
     results: list[ServerConfig] = []
 
     for client_type in active:
@@ -52,7 +52,9 @@ def discover_all_configs(
             else discoverer.discover(parse_errors, config_paths)
         )
         for server in discovered:
-            key = (server.name, server.client.value, server.config_path, server.project_path)
+            # The pointer keeps apart two entries of one name in different maps of one file.
+            where = (server.config_path, server.project_path, server.config_pointer)
+            key = (server.name, server.client.value, *where)
             if key in seen:
                 logger.debug("Skipping duplicate server %r from %s", server.name, server.config_path)
                 continue

@@ -25,6 +25,8 @@ def _config_paths_for_platform() -> list[Path]:
 class ClaudeDesktopDiscoverer(ConfigDiscoverer):
     """Discovers MCP servers from Claude Desktop's config file."""
 
+    client = ClientType.CLAUDE_DESKTOP
+
     def config_paths(self) -> list[Path]:
         return _config_paths_for_platform()
 

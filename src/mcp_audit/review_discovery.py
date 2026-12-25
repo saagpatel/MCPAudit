@@ -10,7 +10,7 @@ from pathlib import Path
 from mcp_audit.discovery import _DISCOVERERS
 from mcp_audit.discovery._config import decode_config
 from mcp_audit.discovery._entry import parse_server_map
-from mcp_audit.discovery.base import ConfigParseError
+from mcp_audit.discovery.base import ConfigParseError, present, unread_reason
 from mcp_audit.discovery.claude_code import parse_mapping
 from mcp_audit.models import ClientType, ScanWarning, ServerConfig
 
@@ -70,6 +70,8 @@ def _read_bounded(path: Path, *, explicit: bool) -> str:
         path = path.resolve(strict=True)
     elif any(part.is_symlink() for part in (path, *path.parents)):
         raise _SourceLimitError("symlink skipped; select it explicitly with --config")
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError("config path is not a regular file")
     descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
     with os.fdopen(descriptor, "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -148,12 +150,6 @@ def _parse_source(
         if invalid_mcp_section:
             # Scan collects entry diagnostics before discarding the whole file.
             raise ValueError("mcp section is not an object")
-    if (
-        client == ClientType.CURSOR
-        and path == project / ".cursor" / "mcp.json"
-        and path != Path.home() / ".cursor" / "mcp.json"
-    ):
-        servers = [server.model_copy(update={"scope": "project"}) for server in servers]
     if len(servers) + len(sources.servers) > MAX_SERVERS:
         raise _SourceLimitError(f"config exceeds {MAX_SERVERS}-server review limit")
     if explicit:
@@ -177,8 +173,7 @@ def review_sources(
     ``scan_compatible`` reproduces the legacy ``scan`` server selection instead
     of review's project-bounded one: every Claude Code project scope (so one
     malformed project entry loses the whole file, as in scan), no Cursor
-    project file, an empty result for a present file without a server map, and
-    scan's server-level dedup by (name, client, config path, project path).
+    project file, and an empty result for a present file without a server map.
     The reproduction is subject to check's source limits: a candidate over the
     size, nesting-depth or server cap, or reached through a symlink, is still
     skipped with a diagnostic where scan would have read it.
@@ -193,55 +188,47 @@ def review_sources(
         for client, discoverer in _DISCOVERERS.items():
             if client not in selected_clients:
                 continue
-            for path in discoverer().config_paths():
-                if path == Path.cwd() / ".mcp.json":
-                    path = project / ".mcp.json"
-                elif path == Path.cwd() / ".vscode" / "mcp.json":
-                    path = project / ".vscode" / "mcp.json"
+            try:
+                paths = discoverer().locations()
+            except ConfigParseError as exc:
+                sources.errors.append(exc)
+                continue
+            for path in paths:
+                if client in (ClientType.CLAUDE_CODE, ClientType.VSCODE):
+                    if path == Path.cwd() / ".mcp.json":
+                        path = project / ".mcp.json"
+                    elif path == Path.cwd() / ".vscode" / "mcp.json":
+                        path = project / ".vscode" / "mcp.json"
                 candidates.append((path, client, False))
-        cursor_project = project / ".cursor" / "mcp.json"
-        if (
-            ClientType.CURSOR in selected_clients
-            and not scan_compatible
-            and cursor_project != Path.home() / ".cursor" / "mcp.json"
-        ):
-            candidates.append((cursor_project, ClientType.CURSOR, False))
+        if ClientType.CURSOR in selected_clients and not scan_compatible:
+            candidates.append((project / ".cursor" / "mcp.json", ClientType.CURSOR, False))
     seen: set[Path] = set()
-    seen_servers: set[tuple[str, str, str, str | None]] = set()
     for path, client, explicit in candidates:
         identity = path.absolute()
         if identity in seen:
             continue
         seen.add(identity)
+        if not explicit and not present(path):
+            # Missing adapter candidates are not evidence to open or parse.
+            unread = unread_reason(path)
+            if unread:
+                sources.errors.append(ConfigParseError(str(path), client, unread))
+            sources.paths.append((str(path), f"skipped: {unread}" if unread else "absent"))
+            continue
         try:
-            if not explicit:
-                # Missing adapter candidates are not evidence to open or parse.
-                path.lstat()
             servers = _parse_source(
                 path, client, sources, project, explicit=explicit, scan_compatible=scan_compatible
             )
-            if scan_compatible:
-                kept: list[ServerConfig] = []
-                for server in servers:
-                    key = (server.name, server.client.value, server.config_path, server.project_path)
-                    if key not in seen_servers:
-                        seen_servers.add(key)
-                        kept.append(server)
-                servers = kept
-        except FileNotFoundError:
-            if explicit:
-                raise ValueError(f"Config file not found: {path}") from None
-            sources.paths.append((str(path), "absent"))
         except (OSError, UnicodeError, ValueError, ConfigParseError) as exc:
-            # The selector uses scan's wording so the finding text matches.
-            unreadable = "unreadable config file" if scan_compatible else "unreadable config"
+            if explicit and isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+                raise ValueError(f"Config file not found: {path}") from None
             reason = (
                 exc.reason
                 if isinstance(exc, ConfigParseError)
                 else (
                     str(exc)
                     if isinstance(exc, ValueError) and not isinstance(exc, UnicodeError)
-                    else f"{unreadable}: {type(exc).__name__}"
+                    else f"unreadable config file: {type(exc).__name__}"
                 )
             )
             if explicit:

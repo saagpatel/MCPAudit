@@ -31,6 +31,8 @@ def _settings_paths() -> list[Path]:
 class VSCodeDiscoverer(ConfigDiscoverer):
     """Discovers MCP servers from VS Code config files."""
 
+    client = ClientType.VSCODE
+
     def config_paths(self) -> list[Path]:
         paths = [
             Path.cwd() / ".vscode" / "mcp.json",

@@ -1598,6 +1598,9 @@ The report top level also includes:
     injection, was refused, failed or stopped incompletely at the provider,
     omitted a tool, or returned malformed output; no model findings were
     admitted),
+    `config_not_audited` (`serve` tools that return a list or findings: a client
+    config that could not be read, an entry that was rejected, or a repeated key,
+    so servers are missing from the result),
     `option_ignored` (an option passed without the check that consumes it),
     `static_result` (a `serve` lookup tool other than `get_provenance_findings` ran
     without `connect=true`, so no
@@ -1684,22 +1687,21 @@ supported throughout 3.x and in 4.0 because notices print it; see the
 [static scan migration guide](guides/scan-migration.md). Subject to the source
 limits above, it preserves every Claude Code project scope, excludes Cursor's
 project file, includes cwd `.mcp.json` and `.vscode/mcp.json`, and deduplicates
-servers by `(name, client, config path, project path)`. A malformed Claude Code
-sibling project loses the whole file. A file with no server map is accepted
+servers by `(name, client, config path, project path, place in the file)`. A
+malformed Claude Code sibling project loses the whole file. A file with no server map is accepted
 empty, avoiding a new config-health finding or policy failure. For VS Code,
 entry diagnostics from earlier maps are collected before a malformed `mcp`
-section discards the file, matching library discovery, and an unreadable
-discovered source uses scan's `unreadable config file: ...` reason. Plain
-`check` retains its existing discovery and diagnostics. No report fields or
-schema version change, but translated reports can differ from `scan` in three
+section discards the file, matching library discovery. Plain `check` retains
+its existing discovery. Since 4.1.0 library discovery and both forms of `check`
+report a config that is there but cannot be read, or a link that leads nowhere,
+once and in the same words, such as `unreadable config file: ...`. No report fields or
+schema version change, but translated reports can differ from `scan` in two
 documented ways. A source skipped by the limits above adds
 `review_source_skipped` and a high-severity `config_parse_failure` finding, so
 a `fail_on.config_health` policy exits 2 where `scan`, which read the file,
 exited 0; the translation notice states that a skipped source is reported as a
 config-health finding. A run with no config sources adds the non-fatal
-`no_sources_reviewed` warning (exit unchanged). Run from the home directory,
-`scan` parses `~/.vscode/mcp.json` twice and duplicates its config-health
-diagnostics, while `check` parses it once. Explicit `--config` without
+`no_sources_reviewed` warning (exit unchanged). Explicit `--config` without
 `--config-only` remains untranslatable; the selector cannot be emitted with
 `--config`.
 

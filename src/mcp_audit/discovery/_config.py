@@ -1,6 +1,8 @@
 """Shared config decoding and value-free diagnostics."""
 
 import json
+import re
+import stat
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -17,6 +19,11 @@ def record_issue(issue: ConfigParseError, parse_errors: list[ConfigParseError] |
         parse_errors.append(issue)
 
 
+# VS Code's settings.json holds every editor setting. Empty or comment-only text is normal.
+_SETTINGS_FILE = "settings.json"
+_ONLY_COMMENTS = re.compile(r"(?:\s++|//[^\n\r]*+|/\*(?s:.*?)\*/)*+")  # possessive: never goes back
+
+
 def decode_config(
     text: str,
     source: str,
@@ -26,6 +33,8 @@ def decode_config(
     jsonc: bool = False,
 ) -> dict[str, object]:
     text = text.lstrip("\ufeff")
+    if client == ClientType.VSCODE and Path(source).name == _SETTINGS_FILE and _ONLY_COMMENTS.fullmatch(text):
+        return {}
     if not text.strip():
         raise ConfigParseError(source, client, "empty config file")
     duplicates = 0
@@ -78,7 +87,7 @@ def read_config(
     jsonc: bool = False,
 ) -> dict[str, object]:
     try:
-        if not path.is_file():
+        if not stat.S_ISREG(path.stat().st_mode):
             raise ConfigParseError(str(path), client, "config path is not a regular file")
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as exc:

@@ -118,6 +118,22 @@ async def _scan(
     return report
 
 
+def _warnings(report: AuditReport) -> list[ScanWarning]:
+    """The scan's coverage warnings, and one for each config or entry that was not audited."""
+    unread = ("config_parse_failure", "malformed_server_entry", "duplicate_config_key")
+    return report.warnings + [
+        ScanWarning(
+            code="config_not_audited",
+            message=(f"Entry '{finding.server_name}' is left out: " if finding.server_name else "")
+            + finding.summary,
+            check="config_health",
+            servers=[finding.server_name] if finding.server_name else [],
+        )
+        for finding in report.config_health_findings
+        if finding.finding_type in unread
+    ]
+
+
 def _findings_payload(report: AuditReport, findings: list[dict[str, Any]]) -> str:
     """Wrap a findings list with the scan's coverage warnings.
 
@@ -126,7 +142,7 @@ def _findings_payload(report: AuditReport, findings: list[dict[str, Any]]) -> st
     warning naming the missing baseline/credential and its remediation).
     """
     return json.dumps(
-        {"findings": findings, "warnings": [w.model_dump() for w in report.warnings]},
+        {"findings": findings, "warnings": [w.model_dump() for w in _warnings(report)]},
         indent=2,
     )
 
@@ -138,7 +154,7 @@ class _ListToolPayload(BaseModel):
 
 def _list_payload(report: AuditReport, entries: list[dict[str, object]]) -> CallToolResult:
     """Keep the legacy JSON list and expose warnings even when that list is empty."""
-    payload = _ListToolPayload(result=json.dumps(entries, indent=2), warnings=report.warnings)
+    payload = _ListToolPayload(result=json.dumps(entries, indent=2), warnings=_warnings(report))
     return CallToolResult(
         content=[
             TextContent(type="text", text=payload.result),
@@ -543,8 +559,10 @@ def _build_mcp_server() -> Any:
 
         Warnings are in structuredContent.warnings and a second text block alongside the list.
         """
-        servers = discover_all_configs(None)
-        report = (await run_scan(ScanOptions(skip_connect=True), servers=servers)).redacted()
+        parse_errors: list[ConfigParseError] = []
+        servers = discover_all_configs(None, parse_errors)
+        report = await run_scan(ScanOptions(skip_connect=True), servers=servers, parse_errors=parse_errors)
+        report = report.redacted()
         return _list_payload(
             report,
             [
