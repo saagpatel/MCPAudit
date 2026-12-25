@@ -221,7 +221,8 @@ def _print_merged(out: Console, merged: list[MergedServer], sightings: SightingR
     )
     for entry in merged:
         places = ", ".join(describe_source(ref) for ref in entry.sources)
-        flag = "  [running, not configured]" if entry.running_not_configured else ""
+        why = "switched off in its source" if entry.configured else "not configured"
+        flag = f"  [running, {why}]" if entry.running_not_configured else ""
         out.print(terminal_safe(f"  {entry.name}: {places}{flag}"))
 
 
@@ -357,6 +358,8 @@ def check(
         raise click.UsageError("--connect-project-configs requires --connect or --connect-all.")
     if connect_sources and not connecting:
         raise click.UsageError("--connect-sources requires --connect or --connect-all.")
+    if scan_compatible_sources and (from_claude_cli or running):
+        raise click.UsageError("--scan-compatible-sources cannot list seen servers.")
     if connect and (from_claude_cli or running):
         raise click.UsageError(
             "--connect reviews one server; --from-claude-cli and --running list every server. Run "
@@ -843,7 +846,8 @@ def inspect(
         click.echo(payload)
         return
     if not sources.servers:
-        out.print("No MCP servers found. Try mcp-audit demo or mcp-audit check --config ./mcp.json.")
+        what = "configured MCP servers" if merged else "MCP servers"
+        out.print(f"No {what} found. Try mcp-audit demo or mcp-audit check --config ./mcp.json.")
     if sources.errors:
         out.print("PARTIAL: config diagnostics or skipped sources reduce coverage.")
     for server in sources.servers:

@@ -31,17 +31,19 @@ follows the rules above.
 - `--running` can only find processes whose command line mentions MCP. A server that does not is missed.
 - A seen server has a name, its source, a transport where Claude Code shows one, and for a process whether a known client started it. Nothing else of a command line is kept, because it can hold a secret in any shape.
 - A name is taken only from a known position: the package after `npx`, `uvx` or `npm exec`, the module after `python -m`, a script path, or the program itself. Every other process that mentions MCP, such as `docker run`, is listed as `(unnamed)`. That can include programs that are not servers.
-- Each process counts, so one server started through `npx` can show as several. Only MCPAudit's own process and the launcher that started it are left out.
+- Each process counts, so one server started through `npx` can show as several. Only MCPAudit's own process and the `uvx`, `uv run` or shell line that runs `mcp-audit` by name above it are left out.
+- An argument in the output of `claude mcp list` can hold a line break. A line without a known status, and everything up to the next status, is counted and not named, so that its text does not show as a server. An argument that copies a whole status line could still get past this.
 - Lines that were not understood, and servers over the limit of 500 for each program, are reported as a count. A program that fails is reported too. In `check` these are report warnings (`seen_servers_incomplete`).
 - `check --connect` reviews one server, so it cannot be combined with these two flags.
 
 ## Servers by source
 
-`inspect` and `check` print one line per server name, with every source that has that name.
+`inspect` and `check` print one line per server name, with every source that has that name. With
+`--config FILE` alone there is one source, so the list is left out.
 
 - Names are compared exactly. `a-b` and `a_b` are two lines, and so are `github` and a running `github-mcp-server`.
 - **The same name can mean two servers.** The line shows every source, so check the files when it matters.
-- A running process whose name no source of this run has is reported as `running_not_configured`. It may still be configured under another name, or in a file this run did not read. Unrecognized processes are reported the same way, as one count.
+- A running process whose name no source of this run has is reported as `running_not_configured`. It may still be configured under another name, or in a file this run did not read. Unrecognized processes are reported the same way, as one count. So is a running process whose name only switched-off entries have.
 - With `--connect --server ID` the list holds the selected server only.
 
 The report JSON and the terminal hold this list. HTML holds the warnings only. SARIF holds neither the

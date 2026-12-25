@@ -28,4 +28,5 @@ class MergedServer(BaseModel):
 
     @property
     def running_not_configured(self) -> bool:
-        return self.running and not self.configured
+        """Running, and every source that names it (if any) has it switched off."""
+        return self.running and all(ref.enabled is False for ref in self.sources if ref.kind != "process")

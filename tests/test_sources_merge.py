@@ -12,7 +12,7 @@ from mcp_audit import cli, sightings
 from mcp_audit.connector import ServerConnector
 from mcp_audit.models import AuditReport, ClientType, ServerConfig
 from mcp_audit.sightings import Sighting, parse_ps_output
-from mcp_audit.source_merge import merge_sources
+from mcp_audit.source_merge import merge_sources, running_message
 from mcp_audit.source_models import UNNAMED
 
 SECRETS = ("SENTINELARG9", "SENTINELENV9", "SENTINELPASS9", "SENTINELURL9", "SENTINELTOML9")
@@ -113,6 +113,14 @@ def test_a_shared_launch_never_joins_two_names() -> None:
             "One",
             UNNAMED,
         }
+
+
+def test_a_running_server_that_is_switched_off_is_reported() -> None:
+    off = _server("thing-mcp", "x").model_copy(update={"enabled": False})
+    running = [Sighting(name="thing-mcp", origin="process")]
+    entry = merge_sources([off], running)[0]
+    assert entry.running_not_configured and "switched off" in running_message(entry)
+    assert not merge_sources([off, _server("thing-mcp", "y")], running)[0].running_not_configured
 
 
 def test_hidden_names_and_the_word_for_no_name_never_join() -> None:
@@ -219,6 +227,11 @@ def test_redact_mode_aliases_names_in_the_merged_list(home: Path) -> None:
     inventory = json.loads(out)["source_inventory"]
     names = {entry["name"] for entry in inventory}
     assert len(names) > 1 and all(name.startswith("server-") for name in names - {UNNAMED})
+
+
+def test_the_hidden_scan_mode_refuses_seen_servers(home: Path) -> None:
+    args = ["check", "--include-discovered", "--scan-compatible-sources", "--running"]
+    assert CliRunner().invoke(cli.main, args).exit_code == 2
 
 
 def test_reports_without_sources_are_unchanged_and_old_reports_load() -> None:

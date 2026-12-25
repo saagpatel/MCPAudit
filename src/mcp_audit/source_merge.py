@@ -60,6 +60,8 @@ def running_message(entry: MergedServer) -> str:
             f"{count} running processes mention MCP in a form that was not recognized. Some may be servers "
             "that no settings file names."
         )
+    if entry.configured:
+        return f"Server '{entry.name}' is running, but every source that names it has it switched off."
     return (
         f"Server '{entry.name}' is running, but no source read in this run has exactly that name. It may be "
         "configured under another name."

@@ -2690,9 +2690,9 @@ friction can be turned into small regressions before the beta label.
 ## Source fields
 
 Servers from Codex, Claude Desktop extensions, `claude mcp list` and the process
-table add fields that old reports lack and that are left out when empty:
-`source_inventory` on the report, `profile` and `enabled` on a server, and
-`always_on`, `profile`, `enabled` and `merged` in `inspect --json`. `ClientType`
+table add fields that old reports lack. Left out when empty: `source_inventory` on
+the report, `profile` and `enabled` on a server. Always present in `inspect --json`:
+`merged`, and `always_on`, `profile` and `enabled` on each server. `ClientType`
 gains `codex` and `claude_extension`. The fields are additive, but the servers of the new
 sources also count for policy results; see [Sources](SOURCES.md).
 
