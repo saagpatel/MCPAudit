@@ -31,7 +31,7 @@ from mcp_audit.models import (
     ServerAudit,
     ServerConfig,
 )
-from mcp_audit.redaction import one_line_path, redact_text
+from mcp_audit.redaction import one_line, redact_text
 from mcp_audit.report import error_console
 from mcp_audit.terminal_text import strip_controls, terminal_safe
 
@@ -708,7 +708,7 @@ def _read_configs(
             problems.append(str(exc))
     # The name of a rejected entry is known, so it takes out only that name.
     problems += [
-        f"{one_line_path(e.path)}: {e.reason}"
+        f"{one_line(e.path)}: {e.reason}"
         for e in errors
         if e.finding_type != "malformed_server_entry" and may_hide_servers(e.finding_type, e.reason)
     ]

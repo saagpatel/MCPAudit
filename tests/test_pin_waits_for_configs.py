@@ -90,6 +90,11 @@ def test_dead_links_and_extra_configs_refuse_too(home: Path, action: list[str]) 
     (place / ".mcp.json").write_text("{broken")
     err = _refused(home, *action)
     assert "leads nowhere" in err and ".mcp.json: invalid" in err and "made-up-password" not in err
+    harmless = home / "GoogleDrive-me@example.com"
+    harmless.mkdir()
+    os.chdir(harmless)
+    (harmless / ".vscode").symlink_to(home / "unplugged")
+    assert f"{harmless}/.vscode/mcp.json: a link" in _refused(home, *action)
     extra = home / "extra.json"
     assert "not found" in _refused(home, *action, "--config", str(extra))
     extra.write_text('{"token": "made-up-password"')
@@ -221,12 +226,12 @@ def test_only_a_discovered_file_can_say_no_servers(home: Path, text: str, remove
         assert _pin(home, *action)[0] == 0
 
 
-@pytest.mark.parametrize("end", ["\n", "\r", "\u2028", "\u2029", " still a comment "])
-def test_a_server_after_a_comment_keeps_its_pin(home: Path, end: str) -> None:
-    text = f'// a{end}{{"mcp": {{"servers": {{"gone": {{"command": "x"}}}}}}}}'
+@pytest.mark.parametrize("start", ["// a\n", "// a\r", "// a\u2028", "// a\u2029", "// still a comment ", ""])
+def test_a_server_after_a_comment_keeps_its_pin(home: Path, start: str) -> None:
+    text = start and start + '{"mcp": {"servers": {"gone": {"command": "x"}}}}'
     _vscode_settings().write_bytes(text.encode())
     removed = json.loads(_pin(home, "--clear-stale", "--apply", "--json")[1])["removed_servers"]
-    assert removed == (["gone"] if "still" in end else [])
+    assert removed == (["gone"] if not start or "still" in start else [])
 
 
 def _names(home: Path) -> list[str]:
