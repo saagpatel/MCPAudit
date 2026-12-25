@@ -117,6 +117,17 @@ async def test_an_ordinary_card_keeps_every_value(monkeypatch: pytest.MonkeyPatc
     assert "<redacted>" not in _all(card) and "<hidden" not in _all(card)
 
 
+@pytest.mark.parametrize("field", ["scripts", "project_urls"])
+@pytest.mark.parametrize("target", ["npm:x", "pypi:x"])
+async def test_a_refusal_repeats_no_key_from_outside(target: str, field: str) -> None:
+    # Not in a form that the credential check knows, so only the refusal itself can leave it out.
+    answer = {"name": "x", "version": "1.0.0", field: {"correcthorse": 7}}
+    routes = {"https://registry.npmjs.org/x/": answer, "https://pypi.org/pypi/x/json": {"info": answer}}
+    card = (await run_trust(target, Resolver(FakeFetch(routes), REGISTRY), TrustOptions())).card
+    assert card.verdict == "incomplete" and f"({field}: " in card.target.checks[-1].summary
+    assert "correcthorse" not in _all(card)
+
+
 def test_one_private_argument_hides_all_but_our_placeholders_stay() -> None:
     ours = ["--token", LAUNCH_PLACEHOLDER, "--root", "/data"]
     flag = "--password"
