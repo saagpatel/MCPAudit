@@ -12,12 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Read this first: `serve` lookup tools no longer connect on their own
 
 Eight lookup tools of `mcp-audit serve` connect to your MCP servers only when a
-call says `connect=true`. Up to 3.0.0 every call started or contacted them. This
-is why the version is 4.0.0.
+call says `connect=true`. Up to 3.0.0 every call connected to the
+workstation-scope servers it covered. This is why the version is 4.0.0.
 
-**What an agent sees less of.** It gets no error, only fewer findings and often lower
-scores. Each affected result carries a `static_result` warning that says what is
-missing. An empty list with that warning means "not checked", not "clean".
+**What an agent sees less of.** It gets no error, but usually fewer findings and
+lower scores. Every result but the provenance one carries a `static_result`
+warning that says what is missing. An empty list with that warning means "not checked", not "clean".
 
 | Tool | What a call without `connect=true` leaves out |
 |---|---|
@@ -25,9 +25,9 @@ missing. An empty list with that warning means "not checked", not "clean".
 | `get_ssrf_findings` | All findings: they need live tools or resources |
 | `get_shadowing_findings` | All findings: they need live tool lists |
 | `get_escalation_findings` | All findings: they need a live tool list and a pin baseline |
-| `get_trifecta_findings` | Everything but evidence from the configuration |
-| `get_high_risk_servers` | Risk seen in tool metadata; scores rest on configuration and overrides |
-| `check_server` | Tool metadata, and pin drift checks that need a live tool list |
+| `get_trifecta_findings` | All findings: the untrusted-content part needs live tools or resources |
+| `get_high_risk_servers` | Every server, unless your overrides lift its score to 7.0: configuration alone reaches at most 2.55 |
+| `check_server` | Tool, prompt and resource metadata, and pin drift checks that need a live tool list |
 | `get_provenance_findings` | Nothing: it compares launch configuration with the pin |
 
 **The switch back.** Pass `connect=true` in the call. It is a choice per call;
@@ -39,23 +39,24 @@ before. Report fields, exit codes and `schema_version` do not change.
 
 - A limit such as `mcp-audits<4` keeps this release out. The 2.x line gets
   security fixes only until March 1, 2027.
-- Both new commands below are experimental. Their output, rules and flags may
-  change in a minor release.
+- `mcp-audit trust` and `check --canary-observe` are experimental. Their output,
+  rules and flags may change in a minor release.
 
 ### Added
 
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
   install it. `TARGET` is an MCP Registry name, an npm or PyPI package, or a
   remote URL. It resolves `server.json` and checks its namespace and package
-  ownership markers. Packages are installed and run in a throwaway container
-  with no host mounts, no credentials, all capabilities dropped and a network
-  sinkhole that records DNS, TCP and UDP attempts without letting them out.
+  ownership markers. Packages are installed in one throwaway container with
+  normal network access, then run in a second with all capabilities dropped and
+  a network sinkhole that records DNS, TCP and UDP attempts without letting them
+  out. Neither has host mounts or credentials.
   Tools declared read-only are exercised with synthetic inputs. The command
   writes a verdict card (terminal, `card.json`, `card.html`), suggested launch,
   permission, egress and write lines, and a `pin.json` for later `--pin` drift
   checks. Remote servers are listed from outside only. See
   [docs/guides/trust-before-connect.md](docs/guides/trust-before-connect.md).
-- `check --canary-check --canary-observe` (macOS, stdio) runs canary calls inside a
+- Experimental: `check --canary-check --canary-observe` (macOS, stdio) runs canary calls inside a
   `sandbox-exec` trap that confines direct writes to temporary folders and
   outbound network to a refusing, host-logging proxy (other loopback ports are
   denied). Tools whose served
@@ -85,6 +86,13 @@ before. Report fields, exit codes and `schema_version` do not change.
 
 ### Fixed
 
+- A config entry with an unsupported `type` is rejected and reported as
+  unaudited with partial coverage, instead of being guessed as stdio or HTTP.
+  Under `fail_on.coverage` a run that passed before can now fail.
+- Checks that never ran stay `not_run` when a config could not be parsed.
+- A malformed resource URI no longer fails the whole server audit.
+- SSRF checks follow anchor and percent-encoded `$ref` targets.
+- `check --output-json` streams the report and redacts it once, using less memory.
 - Package references follow each runner's option grammar
   (`--verify-artifacts`, MCP025/MCP026, and the checkup's auto-updating
   launch count). `uv run --with pkg==1.0 server.py` resolves `pkg` as a

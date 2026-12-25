@@ -547,10 +547,11 @@ servers. Project-scope entries are never connected by `serve`. For
 | Static, no network | `list_discovered_servers`, `get_integrity_findings` |
 | Static toward MCP servers; contacts npm/PyPI registries only | `get_package_verify_findings`, `get_artifact_verify_findings` |
 
-The lookup tools return a `static_result` warning with `check: "connection"`
-when `connect` is omitted or `false`. Its message explains the tool's coverage
-without a live listing. Launch-config provenance can still compare configuration
-against a saved pin snapshot, and trifecta findings can use configuration evidence.
+The lookup tools, except `get_provenance_findings`, return a `static_result`
+warning with `check: "connection"` when `connect` is omitted or `false`. Its
+message explains the tool's coverage without a live listing. Launch-config
+provenance needs no live listing: it compares configuration with a saved pin
+snapshot.
 
 Tools that run pin-dependent checks (`check_server`, and the escalation,
 provenance, integrity, package-verify and artifact-verify findings) return a
@@ -1677,7 +1678,7 @@ notice and then runs the translated `check`, so `check`'s warning path applies.
 
 Discovering static translations append
 `--include-discovered --scan-compatible-sources`. The hidden selector is
-supported throughout 3.x because notices print it; see the
+supported throughout 3.x and in 4.0 because notices print it; see the
 [static scan migration guide](guides/scan-migration.md). Subject to the source
 limits above, it preserves every Claude Code project scope, excludes Cursor's
 project file, includes cwd `.mcp.json` and `.vscode/mcp.json`, and deduplicates

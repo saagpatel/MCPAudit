@@ -112,10 +112,10 @@ Understanding what MCPAudit does and does not do is important for evaluating its
 ### What MCPAudit does
 
 - Reads local MCP server configuration files (e.g., `claude_desktop_config.json`, Cursor/VS Code equivalents)
-- Bare `mcp-audit` and `check` review configs statically. Legacy `scan` connects to workstation servers; discovered project configs require `--connect-project-configs`
+- Bare `mcp-audit` and `check` review configs statically. Legacy `scan` never connects; it refuses connecting forms with exit 2. `check --connect` and `--connect-all` connect to workstation servers; discovered project configs also require `--connect-project-configs`
 - For stdio servers, starts the configured server command with timeout guards; for HTTP/SSE servers, opens a client connection to the configured URL
 - Scores permission risk and flags potential prompt injection patterns in tool, prompt, and resource text
-- Detects schema drift across capability declarations with `mcp-audit pin` and `scan --pin-check`
+- Detects schema drift across capability declarations with `mcp-audit pin` and `check --pin-check`
 - Supports `--skip-connect` for config-only review when you do not want MCPAudit to spawn or connect to audited servers
 
 ### What MCPAudit does not do
