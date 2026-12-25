@@ -897,16 +897,18 @@ class PinStore:
         redact_args: bool = True,
         protocol: ProtocolObservation | None = None,
         migrate_unsigned_v2: bool = False,
-    ) -> None:
+        replace: bool = True,
+    ) -> bool:
         """Upsert pin entries for all tools on a server. Writes atomically.
+
+        With ``replace=False`` a server that already has a pin, trusted or not, is
+        left alone and the result is False. The file as it is under the lock decides.
 
         When ``server_config`` is provided, its launch fields (command, args, url,
         transport, and env/header KEY NAMES — never values) are snapshotted so the
         provenance detector can compare them on later scans. Arguments are
         credential-redacted unless ``redact_args=False``; URLs are always redacted.
         """
-        if len({tool.name for tool in tools}) != len(tools):
-            raise ValueError("Cannot pin duplicate tool names.")
         from mcp_audit.pin_signing import PinSigningError, signature_required, verify_document
 
         now = datetime.now(UTC).isoformat()
@@ -914,6 +916,10 @@ class PinStore:
             # Re-read under the lock: another process may have written pins
             # since this store loaded, and mutating a stale copy would erase them.
             self._data = self._load(strict=True)
+            if not replace and server_name in (self._data.get("servers") or {}):
+                return False
+            if len({tool.name for tool in tools}) != len(tools):
+                raise ValueError("Cannot pin duplicate tool names.")
             self._check_manifest_writable()
             if migrate_unsigned_v2 and not self.unsigned_v2_migration_allowed(server_name):
                 raise PinSigningError("Unsigned v2 migration is no longer eligible; review the pin again.")
@@ -1007,6 +1013,7 @@ class PinStore:
             self._write()
             if signed:
                 self._record_signed([server_name])
+        return True
 
     def new_pin_review(self, server_name: str, tools: list[ToolInfo]) -> list[DriftFinding]:
         """Every current tool as ``NEW``: the review shown before a first pin.

@@ -38,6 +38,10 @@ mcp-audit pin --config ./fixture.json --config-only
 mcp-audit pin --status
 ```
 
+With `--config-only`, `pin` adds new names and never replaces an existing pin; a kept pin
+is no error (exit code 0). To update one, review it with `--refresh SERVER` and the same
+options, then add `--apply`. Give another server of the same name a name of its own.
+
 The key directory is mode 0700 and the private key is mode 0600, owned by the
 current user. Pins are signed automatically when a signing key exists.
 `--signing-key PATH` or `MCP_AUDIT_PIN_KEY` selects a private key for writes;

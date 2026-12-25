@@ -38,6 +38,8 @@ console = Console()
 # A rejected entry is not among them: its name is known, so it takes out only that name.
 _UNREAD_FINDINGS = ("config_parse_failure", "duplicate_config_key")
 
+_MAX_NAME_BYTES = 1_000
+
 _LEGACY_V1_NOTE = (
     "Legacy v1 baseline is not compared: every current tool is shown as new, as for a "
     "first pin. Review the full surface with `mcp-audit pin --refresh SERVER`, then apply "
@@ -148,7 +150,8 @@ class _PinServerOptions(TypedDict, total=False):
     "--config-only",
     is_flag=True,
     default=False,
-    help="Use only --config and do not discover workstation MCP configs.",
+    help="Use only --config and do not discover workstation MCP configs. "
+    "`pin` then adds new names and keeps every existing pin.",
 )
 def pin_command(
     ctx: click.Context,
@@ -177,6 +180,8 @@ def pin_command(
         )
     if config_only and not extra_config:
         raise click.UsageError("--config-only requires --config.")
+    if "" in (server_name, clear_server, refresh_server):  # such as an unset shell variable
+        raise click.UsageError("A server name cannot be empty. No pins were changed.")
 
     if ctx.invoked_subcommand is not None:
         if any((server_name, clear_server, clear_stale, status, stale, refresh_server, apply_refresh)):
@@ -232,8 +237,12 @@ def pin_command(
 
     try:
         if clear_server:
+            pinned = store.pinned_servers()
+            if clear_server not in pinned:
+                # The form in which --stale shows a name also reaches one that nobody can type.
+                clear_server = next((name for name in pinned if ascii(name) == clear_server), clear_server)
             store.remove_server(clear_server)
-            console.print(terminal_safe(f"Removed pins for server '{clear_server}'."), style="green")
+            console.print(terminal_safe(f"Removed pins for server {clear_server!a}."), style="green")
             return
 
         if status:
@@ -359,6 +368,9 @@ async def _run_pin(
                 console.print(terminal_safe(_ambiguous_pin_message(audit.server.name)), style="yellow")
                 skipped_ambiguous.add(audit.server.name)
             continue
+        if refused := _refused_name(audit.server.name):
+            console.print(terminal_safe(refused), style="yellow")
+            continue
         if audit.connection_status != "connected":
             console.print(
                 terminal_safe(
@@ -376,14 +388,24 @@ async def _run_pin(
         pin_options: _PinServerOptions = {"redact_args": redact_args}
         if audit.protocol is not None:
             pin_options["protocol"] = audit.protocol
-        store.pin_server(
+        pinned = store.pin_server(
             audit.server.name,
             audit.tools,
             audit.server,
             pkg_hashes or None,
             art_hashes or None,
+            replace=not config_only,
             **pin_options,
         )
+        if not pinned:
+            console.print(
+                terminal_safe(
+                    f"Kept the existing pin of '{audit.server.name}'. To review it, use --refresh NAME "
+                    "with the same options; for another server of that name, give it a name of its own."
+                ),
+                style="yellow",
+            )
+            continue
         suffix = ""
         if pkg_hashes:
             suffix += f" (+{len(pkg_hashes)} registry hash(es))"
@@ -465,8 +487,9 @@ async def _run_pin_refresh(
             return
         console.print(terminal_safe(f"Server '{server_name}' not found."), style="yellow")
         return
-    if server_name in duplicate_names:
-        error = _ambiguous_pin_message(server_name)
+    refused = _refused_name(server_name)
+    if refused or server_name in duplicate_names:
+        error = refused or _ambiguous_pin_message(server_name)
         if json_status:
             click.echo(_pin_refresh_json(server_name, 0, [], applied=False, error=error))
             return
@@ -729,6 +752,16 @@ async def _scan_for_pins(
         _allow_sharding=False,
     )
     return report, _duplicate_server_names(report.audits) | rejected
+
+
+def _refused_name(name: str) -> str | None:
+    """Why `pin` does not take this name. One it takes can be typed, shown and stored unchanged."""
+    if name.isprintable() and 0 < len(name.encode()) <= _MAX_NAME_BYTES:
+        return None
+    return (
+        f"Skipped {name[:80]!a}: a pinned name has 1 to {_MAX_NAME_BYTES} bytes and only printable "
+        "characters. Rename the server in its config first."
+    )
 
 
 def _ambiguous_pin_message(server_name: str) -> str:
@@ -1144,7 +1177,7 @@ def _render_pin_stale(
 
     for status in stale:
         table.add_row(
-            terminal_safe(status.server_name),
+            terminal_safe(ascii(status.server_name)),
             terminal_safe(str(status.tool_count)),
             terminal_safe(_datetime_or_unknown(status.newest_pinned_at)),
             terminal_safe(_pin_age(status.newest_pinned_at)),
@@ -1153,7 +1186,10 @@ def _render_pin_stale(
 
     console.print(table)
     console.print("[yellow]Review only; no pins were changed.[/yellow]")
-    click.echo("Remove one with `mcp-audit pin --clear NAME`.")
+    click.echo(
+        "Remove one with `mcp-audit pin --clear NAME`. A name that is hard to type also works as shown "
+        "here, its own quotes included: --clear \"'a\\x80b'\""
+    )
 
 
 def _datetime_or_none(value: datetime | None) -> str | None:
