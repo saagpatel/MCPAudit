@@ -977,8 +977,8 @@ class PinStore:
                 raise PinSigningError("Unsigned v2 migration is no longer eligible; review the pin again.")
             if not migrate_unsigned_v2 and not self._write_trusted(server_name):
                 raise PinSigningError(
-                    "Cannot pin through an untrusted pin baseline; restore it or explicitly clear "
-                    "the server's pin and re-review before pinning again."
+                    f"Cannot pin {server_name!a} through an untrusted pin baseline; restore it or explicitly "
+                    "clear the server's pin and re-review before pinning again."
                 )
             if "servers" not in self._data:
                 self._data["servers"] = {}

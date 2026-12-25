@@ -358,7 +358,7 @@ async def _run_pin(
     assert isinstance(store, PS)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
     selected, skipped = _select_for_pins(server_name, extra_config, config_only)
-    for server in selected:
+    for server in filter(_can_start, selected):
         if not store.pin_server(server.name, [], replace=not config_only, check_only=True):
             skipped[server.name] = _kept_pin_message(server.name)
     for message in skipped.values():
@@ -478,7 +478,7 @@ async def _run_pin_refresh(
         error = error or f"Pin for {server_name} failed signature verification."
     audits: list[ServerAudit] = []
     if not error or not (selected or skipped):
-        if selected and apply_refresh:
+        if apply_refresh and any(map(_can_start, selected)):
             store.pin_server(server_name, [], migrate_unsigned_v2=migrate_unsigned_v2, check_only=True)
         audits = await _connect_for_pins(selected, extra_config, config_only, override_applier)
         if not audits:
@@ -724,6 +724,11 @@ def _select_for_pins(
         if message := _ambiguous_pin_message(name) if name in ambiguous else _refused_name(name):
             skipped[name] = message
     return [server for server in wanted if server.name not in skipped], skipped
+
+
+def _can_start(server: ServerConfig) -> bool:
+    """The scan never starts a project's server for `pin`, so its pin is not written either."""
+    return server.scope != "project" and server.project_path is None
 
 
 async def _connect_for_pins(

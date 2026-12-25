@@ -57,22 +57,25 @@ def _alone(home: Path, *args: str) -> tuple[int, str]:
     return _pin(home, "--config", str(home / ".claude.json"), "--config-only", *args)
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "",
-        "a\0b",
-        "a\ud800",
-        "a\udcff",
-        "a\u0085b",
-        "a\u2028b",
-        "a\nb",
-        "a" * 1001,
-        "\U0001f600" * 251,
-        "\U0010ffff" * 110,
-    ],
-    ids=ascii,
-)
+REFUSED = ["", "a\0b", "a\ud800", "a\udcff", "a\u0085b", "a\u2028b", "a\nb"]
+REFUSED += ["a" * 1001, "\U0001f600" * 251, "\U0010ffff" * 110]
+TAKEN = [
+    "a" * 1000,
+    "\U0001f600" * 110,
+    "\u20ac" * 333,
+    "word  " * 160,
+    " a ",
+    "--status",
+    "null",
+    "1",
+    "<<",
+    "~",
+]
+TAKEN += ["a: b # c", 'it\'s "x" \\x85', "[bold]x[/bold]", "a\u00a0b", "a\u3000b", "a\u200cb"]
+TAKEN += ["\U0001f468\u200d\U0001f4bb", "\ufeffa", "a\u202eb", "\U0010ffff" * 250]
+
+
+@pytest.mark.parametrize("name", REFUSED, ids=ascii)
 def test_a_name_that_cannot_be_kept_exactly_is_skipped(home: Path, name: str) -> None:
     _config(home, name, "valid")
     code, out = _pin(home)
@@ -84,32 +87,7 @@ def test_a_name_that_cannot_be_kept_exactly_is_skipped(home: Path, name: str) ->
         assert (home / "pins.yaml").read_bytes() == before
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "a" * 1000,
-        "\U0001f600" * 110,
-        "\u20ac" * 333,
-        "word  " * 160,
-        " a ",
-        "--status",
-        "null",
-        "1",
-        "<<",
-        "~",
-    ]
-    + ["a: b # c", 'it\'s "x" \\x85', "[bold]x[/bold]"]
-    + [
-        "a\u00a0b",
-        "a\u3000b",
-        "a\u200cb",
-        "\U0001f468\u200d\U0001f4bb",
-        "\ufeffa",
-        "a\u202eb",
-        "\U0010ffff" * 250,
-    ],
-    ids=ascii,
-)
+@pytest.mark.parametrize("name", TAKEN, ids=ascii)
 def test_a_name_that_is_taken_comes_back_unchanged(home: Path, name: str) -> None:
     _config(home, name)
     assert _pin(home)[0] == 0
@@ -285,6 +263,13 @@ def test_no_server_is_started_that_is_then_skipped(
     home: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], called: list[str]
 ) -> None:
     _config(home, "kept", "valid", "twice", "rejected", "line\nbreak")
+    # A project's server is never started, so its unusable pin stops no other.
+    config = json.loads((home / ".claude.json").read_text())
+    config["projects"] = {"/p": {"mcpServers": {"z": {"command": "x"}}}}
+    (home / ".claude.json").write_text(json.dumps(config))
+    data = yaml.safe_load((home / "pins.yaml").read_text())
+    data["servers"]["z"] = {"tools": {}, "pin_schema": 2}
+    (home / "pins.yaml").write_text(yaml.safe_dump(data))
     (home / ".cursor").mkdir()
     others = {"twice": {"command": "y"}, "rejected": {"command": "x", "type": "websocket"}}
     (home / ".cursor" / "mcp.json").write_text(json.dumps({"mcpServers": others}))
@@ -297,14 +282,18 @@ def test_no_server_is_started_that_is_then_skipped(
 
     monkeypatch.setattr(ServerConnector, "connect", record)
     assert _pin(home, *args)[0] == 0 and sorted(calls) == sorted(called)
-    # A pin that may not be written is refused before anything is started or written, too.
-    data = yaml.safe_load((home / "pins.yaml").read_text())
+    # A pin that cannot be written is refused before anything is started or written, too.
+    if args and "kept" not in args:
+        return
+    before = (home / "pins.yaml").read_bytes()
+    monkeypatch.setattr(pin_signing, "DEFAULT_SIGNING_KEY_PATH", home / "no key")
+    calls.clear()
+    assert _pin(home, *args)[0] == 1 and not calls and (home / "pins.yaml").read_bytes() == before
+    data = yaml.safe_load(before)
     data["servers"]["kept"]["tools"] = {}
     (home / "pins.yaml").write_text(yaml.safe_dump(data))
-    calls.clear()
-    if not args or "kept" in args:
-        code, out = _pin(home, *args)
-        assert not calls and "Pinned" not in out and code == (0 if args else 1)
+    code, out = _pin(home, *args)
+    assert not calls and "Pinned" not in out and "kept" in out and code == (0 if args else 1)
 
 
 def test_the_pin_file_is_utf_8_in_every_locale(home: Path) -> None:
