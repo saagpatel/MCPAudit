@@ -116,12 +116,12 @@ Understanding what MCPAudit does and does not do is important for evaluating its
 - For stdio servers, starts the configured server command with timeout guards; for HTTP/SSE servers, opens a client connection to the configured URL
 - Scores permission risk and flags potential prompt injection patterns in tool, prompt, and resource text
 - Detects schema drift across capability declarations with `mcp-audit pin` and `check --pin-check`
-- `mcp-audit trust` (experimental) looks a server up in the MCP Registry, npm or PyPI and runs third-party packages in throwaway containers without host mounts or credentials. The install container has normal network access; the run container has none, and its outbound requests end in a local sinkhole that records them. Only tools declared read-only are called, with synthetic inputs. Package install scripts are off unless you pass `--allow-install-scripts`, which lets package code run during the networked install. Remote servers are only listed, never called
+- `mcp-audit trust` (experimental) looks a server up in the MCP Registry, npm or PyPI and runs third-party packages in throwaway containers without host mounts or credentials. The install container has normal network access; the run container has none, and its outbound requests end in a local sinkhole that records them. Only tools declared read-only, plus any you name with `--safe-tool`, are called, with synthetic inputs. Package install scripts are off unless you pass `--allow-install-scripts`, which lets package code run during the networked install. Remote servers are contacted from outside: their tools are listed, never called
 - Supports `--skip-connect` for config-only review when you do not want MCPAudit to spawn or connect to audited servers
 
 ### What MCPAudit does not do
 
-- Ordinary connected scans enumerate metadata without calling audited tools; the opt-in bounded canary can exercise eligible tools, and `trust` calls tools declared read-only inside its container
+- Ordinary connected scans enumerate metadata without calling audited tools; the opt-in bounded canary can exercise eligible tools, and `trust` calls tools declared read-only or named with `--safe-tool` inside its container
 - MCPAudit does not exfiltrate config data
 - MCPAudit does not modify MCP configs during scans
 - `mcp-audit serve --install` is an explicit setup command that writes an MCPAudit server entry to detected Claude config files

@@ -39,9 +39,12 @@ before. Report fields, exit codes and `schema_version` do not change.
 
 - A limit such as `mcp-audits<4` keeps this release out. The 2.x line gets
   security fixes only until March 1, 2027.
-- If a policy uses `fail_on.severity`, also set `fail_on.config_health: high` or
-  `fail_on.coverage: true`: a config entry with an unsupported `type` is now rejected
-  and has no findings of its own, so severity alone no longer fails on it.
+- A config entry with an unsupported `type` is now rejected and not audited.
+  Policies that judge servers or their findings, such as `fail_on.severity`,
+  `fail_on.injection`, `max_risk`, `deny.permissions` and `allow_servers`, no longer
+  see it and can pass where they failed before. Set `fail_on.config_health: high` to
+  fail on rejected entries. `fail_on.coverage: true` also catches them, but fails
+  every static run.
 - `mcp-audit trust` and `check --canary-observe` are experimental. Their output,
   rules and flags may change in a minor release.
 
@@ -54,7 +57,8 @@ before. Report fields, exit codes and `schema_version` do not change.
   normal network access, then run in a second with all capabilities dropped and
   a network sinkhole that records DNS, TCP and UDP attempts without letting them
   out. Neither has host mounts or credentials.
-  Tools declared read-only are exercised with synthetic inputs. The command
+  Tools declared read-only, plus any `--safe-tool`, are exercised with synthetic
+  inputs. The command
   writes a verdict card (terminal, `card.json`, `card.html`), suggested launch,
   permission, egress and write lines, and a `pin.json` for later `--pin` drift
   checks. Remote servers are listed from outside only. See
@@ -86,15 +90,16 @@ before. Report fields, exit codes and `schema_version` do not change.
   `scale_500`, `scale_2000`, `scale_100k_skip` and `ssrf_1mib` from recorded
   `ubuntu-latest` runs for the baseline profile only; cumulative profiles keep
   the Apple Silicon targets, and any other platform fails the gate with a message.
-- The GitHub Action sets up the newest Python 3.14 release instead of exactly 3.14.8.
+- The GitHub Action accepts any Python 3.14 release the runner provides, instead of
+  exactly 3.14.8.
 
 ### Fixed
 
 - A config entry with an unsupported `type` is rejected and reported as
   unaudited with partial coverage, instead of being guessed as stdio or HTTP.
   Under `fail_on.coverage` or `fail_on.config_health` a run that passed before
-  can now fail. The entry's own findings disappear with it, so a run that failed
-  on `fail_on.severity` can now pass; see the upgrade notes.
+  can now fail. Policies that judge servers or their findings no longer see the
+  entry, so a run that failed before can now pass; see the upgrade notes.
 - Checks that never ran stay `not_run` when a config could not be parsed.
 - A malformed resource URI no longer fails the whole server audit.
 - SSRF checks follow anchor and percent-encoded `$ref` targets.
