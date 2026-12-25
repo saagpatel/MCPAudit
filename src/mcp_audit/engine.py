@@ -82,6 +82,8 @@ def connect_refusal(server: ServerConfig) -> str | None:
         return "its source sets a working folder (cwd), which MCPAudit does not apply."
     if server.client == ClientType.CLAUDE_EXTENSION:
         return "only Claude Desktop can apply an extension's folder, placeholders and saved settings."
+    if server.launch_blocker == "unread_file":
+        return "a Codex file that is not read here can switch it off (see codex_config_not_read)."
     return None
 
 

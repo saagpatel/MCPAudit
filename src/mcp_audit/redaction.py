@@ -124,6 +124,7 @@ _UNIX_HOME = re.compile(r"(/(?:Users|home)/)[^/\s:\"']+")
 # The folder of a Claude Desktop extension names its author and the extension.
 _EXTENSION_FOLDER = re.compile(r"(Claude Extensions(?: Settings)?[/\\])[^/\\;|\n]+")
 _WIN_HOME = re.compile(r"([A-Za-z]:\\Users\\)[^\\/\s:\"']+")
+_CODEX_PROFILE = re.compile(r"([/\\])[^/\\]+(\.config\.toml)")
 _HOST_PLACEHOLDER = "<redacted-host>"
 
 
@@ -1828,6 +1829,7 @@ def _scrub_identifier_text(
     value = _UNIX_HOME.sub(r"\1<redacted>", value)
     value = _WIN_HOME.sub(r"\1<redacted>", value)
     value = _EXTENSION_FOLDER.sub(r"\1<redacted>", value)
+    value = _CODEX_PROFILE.sub(r"\1<redacted>\2", value)
     if alias_pattern is not None and name_aliases is not None:
         aliases = name_aliases
         value = alias_pattern.sub(lambda m: aliases[m.group(0)], value)

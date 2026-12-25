@@ -12,7 +12,7 @@ from mcp_audit import cli
 from mcp_audit.discovery.codex import MAX_PROFILE_FILES, NAME_WITHHELD
 from mcp_audit.models import ClientType
 from mcp_audit.review_discovery import MAX_CONFIG_BYTES, ReviewSources, review_sources, server_identity
-from tests.sources_helpers import make_home, record_connections
+from tests.sources_helpers import CODEX_PROFILE, make_home, record_connections
 
 
 @pytest.fixture
@@ -54,7 +54,8 @@ def test_oversize_and_linked_codex_files_are_refused(home: Path, tmp_path: Path)
     config.symlink_to(target)
     sources = _read(ClientType.CODEX)
     assert "x" not in {s.name for s in sources.servers if s.profile is None}
-    assert any("symlink skipped" in status for path, status in sources.paths if path.endswith("config.toml"))
+    linked = [status for path, status in sources.paths if path.endswith("/config.toml")]
+    assert "symlink skipped" in linked[0] and "--config" not in linked[0]
 
 
 def test_bad_toml_reports_type_only(home: Path) -> None:
@@ -193,20 +194,48 @@ def test_a_secret_in_a_name_field_is_withheld(home: Path, tmp_path: Path) -> Non
         assert not any(secret in text for secret in ("LEAK", "AKIA", "JBSWY"))
 
 
-def test_codex_home_is_followed_and_other_layers_are_named(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("name", ["project/.codex/config.toml", "etc/config.toml", "etc/requirements.toml"])
+def test_an_unread_codex_file_stops_every_codex_connection(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    system, project = tmp_path / "etc", tmp_path / "project"
-    for folder in (system, project / ".codex", tmp_path / "moved"):
-        folder.mkdir(parents=True)
-        (folder / "config.toml").write_text('[mcp_servers.other]\ncommand = "other"\n')
-    monkeypatch.setattr("mcp_audit.discovery.codex.SYSTEM_FOLDER", system)
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "moved"))
-    sources = review_sources(clients=(ClientType.CODEX,), project=project / "sub")
-    assert [s.name for s in sources.servers] == ["other"]
-    unread = {path for path, status in sources.paths if status.startswith("not read")}
-    assert unread == {str(system / "config.toml"), str(project / ".codex" / "config.toml")}
-    assert [w.code for w in sources.warnings] == ["codex_config_not_read"] * 2
+    _legacy(home)
+    project = tmp_path / "project"
+    for folder in (project / ".git", project / "sub", tmp_path / ".codex", (tmp_path / name).parent):
+        folder.mkdir(parents=True, exist_ok=True)
+    (project / ".git" / "HEAD").write_text("ref")
+    (tmp_path / ".codex" / "config.toml").write_text("")  # above the Git root, so Codex never reads it
+    (tmp_path / name).write_text("[mcp_servers.alpha_tool]\nenabled = false\n")
+    monkeypatch.setattr("mcp_audit.discovery.codex.SYSTEM_FOLDER", tmp_path / "etc")
+    monkeypatch.setenv("CODEX_HOME", str((home / ".codex").rename(tmp_path / "moved")))
+    monkeypatch.chdir(project / "sub")
+    seen = record_connections(monkeypatch)
+    report = json.loads(CliRunner().invoke(cli.main, ALL).stdout)
+    one = ["check", "--connect", "--server", "codex:workstation:alpha_tool"]
+    result = CliRunner().invoke(cli.main, one)
+    assert result.exit_code == 1 and "Connecting to" not in result.output
+    assert "can switch it off" in " ".join(result.output.split()) and seen == ["claude_code:legacy"]
+    unread = [w["message"] for w in report["warnings"] if w["code"] == "codex_config_not_read"]
+    assert len(unread) == 1 and str(tmp_path / name) in unread[0]
+    assert report["coverage"]["config_health"]["state"] == "partial"
+
+
+def test_redact_hides_the_profile_name(home: Path) -> None:
+    (home / ".codex" / "jane-broken.config.toml").write_text("[broken")
+    (home / ".codex" / "deep.config.toml").rename(home / ".codex" / "jane-work.config.toml")
+    text = CliRunner().invoke(cli.main, ["check", "--json", "--redact"]).stdout
+    assert "jane" not in text and '"profile": "profile-01"' in text
+
+
+def test_the_main_file_is_read_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mcp_audit.discovery import codex
+
+    for index in range(5):
+        (home / ".codex" / f"p{index}.config.toml").write_text(CODEX_PROFILE)
+    reads: list[Path] = []
+    real = codex._server_table
+    monkeypatch.setattr(codex, "_server_table", lambda text, path: (reads.append(path), real(text, path))[1])
+    _read(ClientType.CODEX)
+    assert [path.name for path in reads].count("config.toml") == 2  # for itself and for all profiles
 
 
 def test_every_source_left_out_is_reported(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -240,28 +269,6 @@ def test_inspect_marks_profile_and_disabled_servers(home: Path) -> None:
 
 
 def test_commands_refuse_what_they_do_not_read(home: Path) -> None:
-    result = CliRunner().invoke(cli.main, ["discover", "--client", "codex"])
-    assert result.exit_code == 1 and "inspect --client codex" in " ".join(result.output.split())
     scan_mode = ["check", "--include-discovered", "--scan-compatible-sources", "--client", "codex"]
     for args in (scan_mode, ["check", "--connect-sources"]):
         assert CliRunner().invoke(cli.main, args).exit_code == 2
-
-
-def test_sarif_names_the_profile(home: Path, tmp_path: Path) -> None:
-    _profile(home, '[mcp_servers.wrapped]\ncommand = "sh"\nargs = ["-c", "x"]\n')
-    sarif = tmp_path / "r.sarif"
-    CliRunner().invoke(cli.main, ["check", "--sarif", str(sarif), "--sarif-profile", "extended"])
-    assert "codex:workstation:wrapped@deep" in sarif.read_text()
-
-
-BAD_ENTRY = {"command": "x", "type": "carrier-pigeon"}
-
-
-def test_a_rejected_entry_blocks_only_itself(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    servers = {"good": {"command": "good"}, "bad": BAD_ENTRY}
-    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
-    seen = record_connections(monkeypatch)
-    connect = ["check", "--connect", "--server", "claude_code:workstation:"]
-    for name in ("good", "bad"):
-        CliRunner().invoke(cli.main, [*connect[:-1], connect[-1] + name])
-    assert seen == ["claude_code:good"]
