@@ -18,8 +18,12 @@ from typing import Any
 import anyio
 import pytest
 from click.testing import CliRunner
+from mcp import MCPError
+from mcp.client.stdio import StdioServerParameters
+from mcp.types import CONNECTION_CLOSED
+from mcp.types import Tool as SdkTool
 
-from mcp_audit.models import ToolAnnotations, ToolInfo
+from mcp_audit.models import ProtocolObservation, ToolAnnotations, ToolInfo
 from mcp_audit.trust import run, session, sinkhole_agent
 from mcp_audit.trust.cli import trust
 from mcp_audit.trust.models import (
@@ -42,6 +46,7 @@ from mcp_audit.trust.sandbox import (
     RuntimeUnavailable,
     Sandbox,
     SandboxConfig,
+    SandboxError,
     parse_diff,
     parse_sink_log,
     sink_log_gap,
@@ -264,7 +269,8 @@ def _run(monkeypatch: pytest.MonkeyPatch, target: str, answer: Any, charset: str
 
 def test_every_target_has_one_folder_of_its_own(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
-    url, page = "https://mcp.example.com/a", {"servers": []}
+    url = "https://mcp.example.com/a"
+    page: dict[str, Any] = {"servers": []}
     entry = {"server": {"name": "com.example/x", "remotes": [{"url": url}]}}
     folders: list[set[str]] = []
     for target, answer in (
@@ -355,7 +361,8 @@ def test_an_overlong_or_unfinished_name_is_never_shown_in_part() -> None:
     hello = client_hello(host.decode())
     assert sinkhole_agent.tls_sni(hello) == "overlong-name"
     assert sinkhole_agent.tls_sni(client_hello(SECRET)[:-20]) is None
-    assert sinkhole_agent.parse_question(dns_query(".".join(["x" * 60] * 5)))[0] == "overlong-name"
+    question = sinkhole_agent.parse_question(dns_query(".".join(["x" * 60] * 5)))
+    assert question is not None and question[0] == "overlong-name"
     record = {"kind": "dns", "seq": 1, "name": host.decode()}
     assert parse_sink_log(json.dumps(record), 0)[0][0].host == "overlong-name"
 
@@ -418,7 +425,7 @@ async def test_client_output_is_never_repeated_and_leftovers_are_named(
     if fail in {"rm", "rmi"}:
 
         async def stop(_: Sandbox) -> None:
-            raise run.SandboxError("stopped")
+            raise SandboxError("stopped")
 
         monkeypatch.setattr(Sandbox, "start_sink", stop)
     package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
@@ -478,8 +485,8 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, ending: str, names: list[str]) ->
                 raise session.MCPError(session.METHOD_NOT_FOUND, "Not Found" if last else "Method not found")
             if ending == "exit before the list" or (last and ending == "closed after the list"):
                 raise ConnectionError
-            hints = {"readOnlyHint": ending != "exit, nothing to call"}
-            tools = [session.SdkTool(name=name, input_schema={}, annotations=hints) for name in names]
+            hints: Any = {"readOnlyHint": ending != "exit, nothing to call"}
+            tools = [SdkTool(name=name, input_schema={}, annotations=hints) for name in names]
             return SimpleNamespace(tools=tools, next_cursor=None)
 
         async def list_prompts(self, cursor: str | None) -> Any:
@@ -487,15 +494,15 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, ending: str, names: list[str]) ->
 
         async def call_tool(self, name: str, _: Any) -> Any:
             if ending == "exit at the first call":
-                raise session.MCPError(session.CONNECTION_CLOSED, "Connection closed")
+                raise MCPError(CONNECTION_CLOSED, "Connection closed")
             if ending == "one JSON-RPC error" and name == "a" or ending == "only JSON-RPC errors":
-                raise session.MCPError(-32000 if name == "a" else -32001, SECRET)
+                raise MCPError(-32000 if name == "a" else -32001, SECRET)
             if ending == "no call answered":
                 await anyio.sleep_forever()
             return SimpleNamespace(is_error=ending == "only errors")
 
     monkeypatch.setattr(session, "Client", Server)
-    monkeypatch.setattr(session, "observe_session", lambda _: session.ProtocolObservation())
+    monkeypatch.setattr(session, "observe_session", lambda _: ProtocolObservation())
 
 
 GOOD_NEWS = ["no writes", "no network", "no egress", "nothing else", "nothing leaves", "deny", "mcp__"]
@@ -558,7 +565,7 @@ async def test_only_a_whole_observation_gives_good_news(
     async def snapshot(_: Sandbox) -> PhaseRecord:
         taken.append(1)
         if ending == f"snapshot {len(taken)}":
-            raise run.SandboxError("not recorded")
+            raise SandboxError("not recorded")
         return PhaseRecord([], 0, [], True)
 
     monkeypatch.setattr("mcp_audit.trust.sandbox.ATTEST_SECONDS", 0)
@@ -685,7 +692,7 @@ def test_an_attempt_that_cannot_be_handled_leaves_a_line(monkeypatch: pytest.Mon
     lines: list[dict[str, object]] = []
     monkeypatch.setattr(sinkhole_agent, "emit", lines.append)
     with sinkhole_agent.Tcp4(("127.0.0.1", 0), sinkhole_agent.TcpSink) as server:
-        with socket.create_connection(server.server_address[:2]):
+        with socket.create_connection(("127.0.0.1", server.server_address[1])):
             monkeypatch.setattr(fails, refuse)
             server.handle_request()
     assert lines == [{"kind": "lost"}]
@@ -715,7 +722,7 @@ async def test_the_isolation_is_checked_before_the_handshake() -> None:
         return PhaseRecord([], 0, [], True)
 
     observation = Observation(mode="container", status="failed")
-    params = session.StdioServerParameters(command="sleep", args=["30"])
+    params = StdioServerParameters(command="sleep", args=["30"])
     with anyio.move_on_after(1):
         await session.observe_stdio(params, snapshot, ExercisePlan(), observation, after_start)
     assert checked == [1] and not observation.tools_listed
@@ -972,7 +979,7 @@ async def test_a_hang_keeps_the_tools_and_a_repeated_name_drops_them(
         url = "http://127.0.0.1:9/mcp"
         tools = await session.observe_remote(url, plan, observation, public_only=False)
     else:
-        params = session.StdioServerParameters(command="true")
+        params = StdioServerParameters(command="true")
         tools = await session.observe_stdio(params, snapshot, plan, observation)
     twice = len(names) == 2
     assert len(tools) == len(observation.tools) == (0 if twice else 1)
@@ -990,7 +997,7 @@ async def test_a_session_error_names_only_its_kind(monkeypatch: pytest.MonkeyPat
     script.write_text(f"#!/bin/sh\necho 'password: correcthorse' >&2\necho {SECRET} >&2\nexit 1\n")
     script.chmod(0o755)
     observation = Observation(mode="container", status="failed")
-    params = session.StdioServerParameters(command=str(script))
+    params = StdioServerParameters(command=str(script))
     await session.observe_stdio(params, snapshot, ExercisePlan(startup_timeout=5), observation)
     assert (observation.error or "").startswith("Session failed (")
     assert "(ValueError)" in observation.proof["recording"]

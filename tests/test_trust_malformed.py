@@ -64,9 +64,9 @@ def test_a_long_name_does_not_lose_the_verdict(monkeypatch: pytest.MonkeyPatch, 
     assert list(tmp_path.glob("mcp-audit-trust/" + "x" * 64 + "-*/card.json"))
 
 
-PACKAGE = {"type": "positional", "value": "x"}
+PACKAGE: dict[str, Any] = {"type": "positional", "value": "x"}
 SOUND = {"registryType": "npm", "identifier": "sound", "version": "1.0.0", "transport": {"type": "stdio"}}
-REMOTE = {"type": "streamable-http", "url": "https://mcp.example.test/mcp"}
+REMOTE: dict[str, Any] = {"type": "streamable-http", "url": "https://mcp.example.test/mcp"}
 
 
 async def _assert_nothing_is_used(monkeypatch: pytest.MonkeyPatch, server: dict[str, Any]) -> str:
@@ -82,7 +82,12 @@ async def _assert_nothing_is_used(monkeypatch: pytest.MonkeyPatch, server: dict[
 
 NPM, PYPI = "https://registry.npmjs.org", "https://pypi.org"
 VERSIONS = [7, "", " ", None, SECRET, "^1.2.0", "next", "1.0.0-a..b", "99999999999999999999.0.0"]
-ARGUMENTS = [None, {"0": PACKAGE}, [PACKAGE, "--flag"], *([PACKAGE | {"value": odd}] for odd in (7, "a\0b"))]
+ARGUMENTS: list[Any] = [
+    None,
+    {"0": PACKAGE},
+    [PACKAGE, "--flag"],
+    *([PACKAGE | {"value": odd}] for odd in (7, "a\0b")),
+]
 ARGUMENTS += [[PACKAGE | odd] for odd in ({"type": 7}, {"type": "named"}, {"isRequired": "true"})]
 VARIABLES = [{"name": 7}, {"name": f"A={SECRET}"}, {"name": "K", "default": None}]
 
@@ -110,7 +115,7 @@ async def test_one_malformed_package_stops_the_whole_entry(
     await _assert_nothing_is_used(monkeypatch, server)
 
 
-REMOTES = [{"type": 7}, {"type": ""}, {"url": 7}, {"url": ""}, {"url": None}]
+REMOTES: list[dict[str, Any]] = [{"type": 7}, {"type": ""}, {"url": 7}, {"url": ""}, {"url": None}]
 ADDRESSES = [
     "invalid",
     "https://u:p@h.example/mcp",
@@ -163,8 +168,11 @@ def test_sound_entries_of_every_kind_are_accepted() -> None:
     assert package is not None and package.identifier == "sound"
 
 
-RELEASE = {"name": "x", "version": "1.2.3"}
-RELEASES = [{"version": odd} for odd in (7, "latest", SECRET)] + [{"name": "y"}, {"mcpName": None}]
+RELEASE: dict[str, Any] = {"name": "x", "version": "1.2.3"}
+RELEASES: list[dict[str, Any]] = [{"version": odd} for odd in (7, "latest", SECRET)] + [
+    {"name": "y"},
+    {"mcpName": None},
+]
 RELEASES += [{"repository": 7}, {"scripts": {SECRET: 7}}, {"project_urls": {SECRET: 7}}]
 
 

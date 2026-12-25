@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import http.client
 import io
+import urllib.request
 from typing import Any
 
 import pytest
@@ -435,7 +436,8 @@ def test_a_registry_that_cannot_be_reached_or_read_ends_the_run(
         assert resolution.checks[-1].id == "metadata.unusable" and reason in resolution.checks[-1].summary
         assert resolution.package is None and resolution.remote is None
     with pytest.raises(Unusable):
-        _AllowlistRedirects(frozenset()).redirect_request(None, None, 302, "", None, "https://b.example/")
+        request = urllib.request.Request("https://a.example/")
+        _AllowlistRedirects(frozenset()).redirect_request(request, None, 302, "", None, "https://b.example/")
 
 
 def test_malformed_repository_url_is_a_warning() -> None:
