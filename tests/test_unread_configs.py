@@ -43,6 +43,7 @@ def _everywhere() -> tuple[list[str], list[tuple[str, ClientType, str]]]:
         sources = review_sources(include_discovered=True, scan_compatible=compatible)
         assert [(error.path, error.client, error.reason) for error in sources.errors] == found
         assert [server.name for server in sources.servers] == names
+        assert len(sources.warnings) == sum("link" in reason for *_, reason in found)
     return names, found
 
 
@@ -94,6 +95,7 @@ def test_discover_reports_lost_places(home: Path, monkeypatch: pytest.MonkeyPatc
     assert not names and {e.reason for e in errors} == {f"cannot resolve config paths: {error.__name__}"}
     lost = [ClientType.CLAUDE_CODE, ClientType.VSCODE] if place == "cwd" else list(ClientType)
     assert sorted(e.client for e in errors) == sorted(lost)
+    assert len(review_sources(home / ".claude.json", project=home).servers) == 1
 
 
 @pytest.mark.parametrize("project", ["cwd", "home", "option", "option from home", "option linked to home"])

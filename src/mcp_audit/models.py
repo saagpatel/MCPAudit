@@ -286,6 +286,9 @@ class ServerConfig(BaseModel):
         """Equal only for entries of one name and place that say the same."""
         return (self.name, self.client.value, self.config_path, self.project_path, self._definition)
 
+    def __eq__(self, other: object) -> bool:  # the digest is no part of what a config looks like
+        return isinstance(other, ServerConfig) and dict(self) == dict(other)
+
     @property
     def source_label(self) -> str:
         """Display the selected-file source without changing the legacy client identity."""
