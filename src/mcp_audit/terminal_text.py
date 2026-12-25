@@ -74,7 +74,9 @@ def escape_spans(value: str) -> Iterator[tuple[int, int]]:
 
 def terminal_safe(value: str) -> Text:
     """Return text that Rich will display literally, never as markup."""
-    return Text(render_invisibles(strip_controls(value)))
+    text = render_invisibles(strip_controls(value))
+    # JSON can hold half of a surrogate pair, which no terminal encoding can write.
+    return Text(text.encode("utf-8", "backslashreplace").decode())
 
 
 class TerminalSafeLogFilter(logging.Filter):
