@@ -27,12 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a relative path or `cwd`, because only Claude Desktop can apply those. Most extensions do.
 - `pin` and the serve tools `check_server`, `list_discovered_servers`, `get_high_risk_servers` and
   `get_*_findings` warn about config files and entries that were rejected (`config_not_audited`).
-- `inspect`, `check` and `checkup` take `--running`, which runs `ps` and lists named MCP servers as
-  "seen". A name is only ever the package, module, script or program name at a known position; a
-  folder name counts only when it mentions MCP itself. Other processes that mention MCP are one
-  count. Failures, limits and lines that were not understood are reported in `seen_servers`, a new
-  report field that is left out unless the flag was used, and change no grade. Seen servers are
-  never passed to the scanner; `run_scan` refuses anything that is not a `ServerConfig`.
+- `inspect`, `check` and `checkup` take `--from-claude-cli` (runs `claude mcp list`) and
+  `--running` (runs `ps`). Both are off unless given. `claude mcp list` may start and contact
+  servers of Claude Code, and the report says so when it ran. Named servers are listed as "seen"
+  with their source. A name is only ever the package, module, script or program name at a known
+  position; a folder name counts only when it mentions MCP itself. Other processes that mention MCP
+  are one count. Failures, limits and lines that were not understood are reported in
+  `seen_servers`, a new report field that is left out unless a flag was used, and change no grade.
+  Seen servers are never passed to the scanner; `run_scan` refuses anything that is not a
+  `ServerConfig`.
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
   install it. `TARGET` is an MCP Registry name, an npm or PyPI package, or a
   remote URL. It resolves `server.json` and checks its namespace and package

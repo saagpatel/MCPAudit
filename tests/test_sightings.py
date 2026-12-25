@@ -77,7 +77,7 @@ def test_no_part_of_a_command_line_survives(head: str) -> None:
 
 
 def test_a_sighting_holds_no_launch() -> None:
-    assert set(Sighting.model_fields) == {"name", "origin", "host_managed"}
+    assert set(Sighting.model_fields) == {"name", "origin", "transport", "host_managed", "enabled"}
 
 
 @pytest.mark.parametrize(

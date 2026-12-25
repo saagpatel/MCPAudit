@@ -10,7 +10,8 @@ limits them to the clients you name.
 | Codex | `config.toml` and the `*.config.toml` profile files in `CODEX_HOME`, or in `~/.codex` when it is not set |
 | Claude Desktop extensions | `Claude Extensions/*/manifest.json`, switch in `Claude Extensions Settings/<id>.json` |
 
-One more source is read only when you ask for it: `--running` runs `ps`.
+Two more sources are read only when you ask for them: `--from-claude-cli` runs `claude mcp list`,
+which adds plugin and remote servers that no file holds, and `--running` runs `ps`.
 
 `scan`, `watch`, `discover` and the MCP server read the first row only.
 
@@ -35,15 +36,17 @@ One more source is read only when you ask for it: `--running` runs `ps`.
 
 ## Seen servers
 
-What `--running` finds is only listed and never passed to the scanner. A
+What `--from-claude-cli` and `--running` find is only listed and never passed to the scanner. A
 server that is also in a config file still follows the rules above.
 
+- **`claude mcp list` may start and contact servers of Claude Code.** MCPAudit runs it in an empty folder so that a project's own `.mcp.json` is not part of it. That is no protection against the servers it does start. After 30 seconds, or after 8 MiB of output, it is stopped together with what it started in its own process group. What it printed until then is used, and the report says that it was stopped.
 - `--running` can only find processes whose command line mentions MCP. A server that does not is missed.
 - A process is named only by the package after `npx`, `uvx` or `npm exec`, the module after `python -m`, a script, or the program itself, and only when that name mentions MCP. The nearest telling folder of a script counts too if it mentions MCP itself. No other folder name and no other part of a command line is shown.
 - Other processes that mention MCP, such as `docker run`, are one count. Many may not be servers. Known clients, such as the Claude and Codex programs, are left out of it.
 - A process that a listed one started, directly or not, is part of that one and is not listed again. MCPAudit's own process, and the launchers right above it that run `mcp-audit`, are left out.
 - `host_managed` is `true` when a known client started the process, and `null` when that is not known.
-- At most 500 named servers are listed for `ps`. What goes over that is reported as a count.
+- In `claude mcp list`, a line without a known status, and everything up to the next status, is counted and not named, because an argument can hold a line break. An argument with a copied status in it, such as `- ✓`, is enough to get past this, so a name in this list can be forged by whoever wrote the arguments.
+- At most 500 named servers are listed for each program. What goes over that is reported as a count.
 
 These notes are in `seen_servers` in the report JSON, in HTML and in the terminal. They are no
 findings and change no grade. SARIF does not hold them.
