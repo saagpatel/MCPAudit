@@ -62,8 +62,9 @@ def parse_server_entry(
         url=entry.get("url") or None,
         headers_keys=headers_keys,
     )
-    try:  # Empty fields and a type that is the default say nothing.
-        stated = {field: value for field, value in entry.items() if value} | {"type": transport.value}
+    try:  # Empty fields and a type that is the default say nothing; false and 0 do.
+        stated = {key: value for key, value in entry.items() if value not in (None, "", [], {})}
+        stated["type"] = transport.value
         said = json.dumps(stated, sort_keys=True, default=str)
     except Exception:  # not from JSON: like no other entry
         said = str(id(entry))

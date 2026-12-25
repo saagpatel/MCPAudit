@@ -63,7 +63,7 @@ def parse_mapping(
                 )
     if sniff_format and not found:
         raise ConfigParseError(
-            config_path, client, f"no server map found in {config_path} (unsupported client config format)"
+            config_path, client, "no server map found in it (unsupported client config format)"
         )
     return results
 
