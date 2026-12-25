@@ -79,10 +79,12 @@ def trust(
 
     TARGET is an MCP Registry name (io.github.owner/name), npm:PACKAGE[@VERSION],
     pypi:PACKAGE[==VERSION], or an https:// remote URL. Packages are installed
-    and run in a throwaway container with no host mounts, no credentials and
-    no real network; remote servers are only listed from outside. Writes a
-    verdict card (terminal, JSON, HTML) and a pin of tool names and
-    descriptions for later drift checks.
+    in one throwaway container with normal network access, then run in a second
+    one with no real network. Neither has host mounts or credentials. With
+    --allow-install-scripts, package code runs during the networked install.
+    Remote servers are only listed from outside. Writes a verdict card
+    (terminal, JSON, HTML) and a pin of tool names and descriptions for later
+    drift checks.
 
     Exit codes: 0 no mismatches observed, 1 review or do not install,
     3 incomplete or no container runtime.
