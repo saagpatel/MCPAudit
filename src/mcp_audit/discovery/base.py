@@ -19,12 +19,11 @@ def is_project_config(path: Path) -> bool:
     path = Path(os.path.abspath(path))
     if path.name == ".mcp.json":
         return True
-    if path.name != "mcp.json" or path.parent.name not in (".vscode", ".cursor"):
-        return False
-    try:
-        return path != Path.home() / path.parent.name / "mcp.json"
-    except RuntimeError:  # no home folder resolves, so this is not known to be the user's own file
-        return True
+    return (
+        path.name == "mcp.json"
+        and path.parent.name in (".vscode", ".cursor")
+        and path != Path.home() / path.parent.name / "mcp.json"
+    )
 
 
 class ConfigParseError(Exception):

@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key repeated in a server map or on the way to one, a folder that may not be opened, a
   link that leads nowhere. `--clear`, `--status` and the key commands still work.
 - **`check` can newly exit 2 under `fail_on.config_health`**: a config behind a link that
-  leads nowhere, and locations that cannot be worked out, are now findings.
+  leads nowhere is now a finding.
 
 ### Fixed
 
@@ -32,7 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a discovered config, a server map that is `null`, a Cursor or VS Code file with only
   comments and an empty VS Code `settings.json` count as no servers. A setting repeated
   outside the server maps no longer stops `check_server`.
-- `check` goes on with the other configs when the working directory was deleted.
+- `check`, `checkup`, `inspect` and `watch` say in one sentence what is missing if the home
+  or the working directory cannot be worked out, and exit 1.
+- `check --project` run from the home directory reads `~/.vscode/mcp.json` too.
 
 ## [4.0.0] - 2026-12-25
 

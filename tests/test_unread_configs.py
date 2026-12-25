@@ -5,6 +5,8 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import json5
@@ -13,11 +15,12 @@ from click.testing import CliRunner
 from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_audit import cli
-from mcp_audit.discovery import ConfigParseError, base, discover_all_configs
+from mcp_audit.discovery import _DISCOVERERS, ConfigParseError, base, discover_all_configs
 from mcp_audit.discovery._config import decode_config
 from mcp_audit.models import ClientType
 from mcp_audit.review_discovery import review_sources
 from mcp_audit.server import _build_mcp_server
+from mcp_audit.watcher import _get_watch_paths
 
 
 @pytest.fixture
@@ -33,12 +36,12 @@ def _discover() -> tuple[list[str], list[ConfigParseError]]:
     return [server.name for server in discover_all_configs(None, errors)], errors
 
 
-def _everywhere(project: Path) -> tuple[list[str], list[tuple[str, ClientType, str]]]:
+def _everywhere() -> tuple[list[str], list[tuple[str, ClientType, str]]]:
     """What library discovery reads and reports, after checking that both forms of `check` say the same."""
     names, errors = _discover()
     found = [(error.path, error.client, error.reason) for error in errors]
     for compatible in (True, False):
-        sources = review_sources(include_discovered=True, project=project, scan_compatible=compatible)
+        sources = review_sources(include_discovered=True, scan_compatible=compatible)
         assert [(error.path, error.client, error.reason) for error in sources.errors] == found
         assert [server.name for server in sources.servers] == names
     return names, found
@@ -53,6 +56,7 @@ def _everywhere(project: Path) -> tuple[list[str], list[tuple[str, ClientType, s
         ("folder link to itself", "a link on its path leads nowhere: "),
         ("folder", "config path is not a regular file"),
         ("bytes", "unreadable config file: UnicodeDecodeError"),
+        ("old line ends", "invalid JSON: ValueError in line 2"),
         ("locked file", "unreadable config file: PermissionError"),
         ("locked folder", "unreadable config file: PermissionError"),
     ],
@@ -72,46 +76,85 @@ def test_an_unread_config_is_reported_once_and_everywhere_alike(home: Path, kind
         config.symlink_to(config if "itself" in kind else home / "unplugged")
     elif kind == "folder":
         config.mkdir()
+    elif kind == "old line ends":
+        config.write_bytes(b"{\r!")
     elif kind in ("bytes", "locked file", "locked folder"):
         config.write_bytes(b"\xff\xfe{}")
     locked = {"locked file": config, "locked folder": folder}.get(kind)
     if locked:
         locked.chmod(0)
     try:
-        assert _everywhere(home) == (["kept"], [(str(config), ClientType.VSCODE, said)])
+        assert _everywhere() == (["kept"], [(str(config), ClientType.VSCODE, said)])
     finally:
         if locked:
             locked.chmod(0o700)
 
 
 @pytest.mark.parametrize("place", ["cwd", "home"])
-def test_lost_locations_are_reported(home: Path, monkeypatch: pytest.MonkeyPatch, place: str) -> None:
+def test_discover_reports_lost_places(home: Path, monkeypatch: pytest.MonkeyPatch, place: str) -> None:
     error = FileNotFoundError if place == "cwd" else RuntimeError
     monkeypatch.setattr(Path, place, lambda: (_ for _ in ()).throw(error()))
-    names, found = _everywhere(home)
-    assert not names and {said for _, _, said in found} == {f"cannot resolve config paths: {error.__name__}"}
-    lost = {ClientType.CLAUDE_CODE, ClientType.VSCODE} if place == "cwd" else set(ClientType)
-    assert {client for _, client, _ in found} == lost and len(found) == len(lost)
-    (home / "p" / ".cursor").mkdir(parents=True)
-    (home / "p" / ".cursor" / "mcp.json").write_text('{"mcpServers": {"near": {"command": "x"}}}')
-    sources = review_sources(include_discovered=True, project=home / "p")
-    assert [(server.name, server.scope) for server in sources.servers] == [("near", "project")]
+    names, errors = _discover()
+    assert not names and {e.reason for e in errors} == {f"cannot resolve config paths: {error.__name__}"}
+    lost = [ClientType.CLAUDE_CODE, ClientType.VSCODE] if place == "cwd" else list(ClientType)
+    assert sorted(e.client for e in errors) == sorted(lost)
 
 
-@pytest.mark.parametrize("form", [[], ["--scan-compatible-sources"]])
-def test_check_goes_on_in_a_deleted_folder(
-    home: Path, monkeypatch: pytest.MonkeyPatch, form: list[str]
+LOSE = {
+    "home": "import os, pwd; os.environ.pop('HOME'); pwd.getpwuid = {}.__getitem__",
+    "working": "import os; os.rmdir(os.getcwd())",
+}
+FORMS = "check|check --include-discovered --scan-compatible-sources|checkup|inspect|watch".split("|")
+
+
+@pytest.mark.parametrize("place", LOSE)
+@pytest.mark.parametrize("command", FORMS)
+def test_nothing_is_read_or_written_without_both_places(home: Path, place: str, command: str) -> None:
+    config = home / ".claude.json"
+    before = config.read_bytes()
+    (home / "gone").mkdir()
+    code = LOSE[place] + "\nfrom mcp_audit.cli import main; main()"
+    option = "--json" if command == "watch" else "--output-json"
+    args = [sys.executable, "-c", code, *command.split(), option, str(config)]
+    result = subprocess.run(args, cwd=home / "gone", capture_output=True, text=True)
+    assert result.returncode == 1 and result.stderr.startswith(f"Error: The {place} directory")
+    assert result.stderr.count("\n") == 1 and not result.stdout and config.read_bytes() == before
+
+
+@pytest.mark.parametrize("project", ["cwd", "home", "option", "option from home", "option linked to home"])
+def test_every_file_that_4_0_0_read_or_protected_still_is(
+    home: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch, project: str
 ) -> None:
-    for folder in (".cursor", "deleted"):
-        (home / folder).mkdir()
-    (home / ".cursor" / "mcp.json").write_text('{"mcpServers": {"near": {"command": "x"}}}')
-    monkeypatch.chdir(home / "deleted")
-    (home / "deleted").rmdir()
-    result = CliRunner().invoke(cli.main, ["check", "--include-discovered", *form, "--json"])
-    report = json.loads(result.stdout)
-    assert result.exit_code == 0 and [audit["server"]["name"] for audit in report["audits"]] == ["near"]
-    said = [finding["summary"] for finding in report["config_health_findings"]]
-    assert len(said) == (2 if form else 3) and all("cannot resolve config paths" in text for text in said)
+    folder, linked = (
+        home if project == "home" else tmp_path_factory.mktemp("p") / "project",
+        "linked" in project,
+    )
+    if linked:
+        folder.symlink_to(home)
+    folder.mkdir(exist_ok=True)
+    if project != "option from home":
+        monkeypatch.chdir(tmp_path_factory.mktemp("elsewhere") if "option" in project else folder)
+    users = [path for client in _DISCOVERERS.values() for path in client().config_paths()]
+    users = [path for path in users if path.is_relative_to(home) and path.name != ".mcp.json"]
+    ours = [folder / name for name in (".mcp.json", ".vscode/mcp.json", ".cursor/mcp.json")]
+    files = list(dict.fromkeys(path.resolve() for path in [*ours, *users]))
+    for number, path in enumerate(files):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"mcpServers": {f"s{number}": {"command": "x"}}}))
+    option = ["--project", str(folder)] if "option" in project else []
+    selected = folder if option else None
+    names = {server.name for server in review_sources(None, True, selected).servers}
+    # What is only reached through a link is protected, but not read.
+    assert names == {f"s{number}" for number in range(int(linked), len(files))}
+    for path in files:
+        before = path.read_bytes()
+        args = ["check", "--include-discovered", *option, "--output-json", str(path)]
+        assert CliRunner().invoke(cli.main, args).exit_code == 2 and path.read_bytes() == before
+    if not option:
+        assert {path.resolve() for path in _get_watch_paths()} >= {*files} - {ours[2].resolve()}
+    (home / ".vscode" / "mcp.json").write_text("{broken")
+    broken = {error.path for error in review_sources(None, True, selected).errors}
+    assert str(home / ".vscode" / "mcp.json") in broken
 
 
 @pytest.mark.parametrize("linked", ["file", "folder"])
@@ -183,7 +226,7 @@ async def test_a_config_that_says_no_servers_is_no_problem_anywhere(home: Path, 
     for folder in (".cursor", ".vscode") if "null" not in text else (".vscode",):
         (home / folder).mkdir()
         (home / folder / "mcp.json").write_text(text)
-    assert _everywhere(home) == (["kept"], [])
+    assert _everywhere() == (["kept"], [])
     await _build_mcp_server().call_tool("check_server", {"name": "kept"})
 
 
