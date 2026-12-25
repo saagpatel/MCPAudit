@@ -141,12 +141,13 @@ def test_mcp_trust_packet_is_discoverable_and_safe() -> None:
     packet = MCP_TRUST_PACKET.read_text()
 
     assert "docs/MCP-TRUST-PACKET.md" in readme
-    assert "uvx --from fastmcp-builder==0.3.3 mcpforge init" in packet
-    assert "uvx --from mcp-audits==2.2.0 mcp-audit scan" in packet
+    assert "uvx --from fastmcp-builder==0.3.4 mcpforge init" in packet
+    assert "uvx --from mcp-audits==3.0.0 mcp-audit check" in packet
     assert "examples/ci/forge-then-audit.yml" in packet
     assert "It has been smoke-checked" in packet
-    assert "--config-only" in packet
-    assert "--skip-connect" in packet
+    assert "mcp-audit check" in packet
+    assert "connects to nothing" in packet
+    assert "scan" not in packet.split("```bash")[1]
     assert "--redact" in packet
     assert "maintainers/FIELD-REPORTS.md#minimal-public-example" in packet
     assert "`remote_endpoint` config-health finding" in packet
