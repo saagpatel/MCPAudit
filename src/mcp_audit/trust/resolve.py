@@ -110,6 +110,9 @@ def validate_package(package: PackageRef) -> None:
         raise TargetError(
             f"Package identifier {package.identifier!r} is not a plain {package.registry_type} name."
         )
+    # Docker ends a name at the first "=", so such a name could set another variable.
+    if any("=" in var.name or not var.name.isprintable() for var in package.env):
+        raise TargetError("The package declares an environment variable with a malformed name.")
     if package.version is not None and not _VERSION.fullmatch(package.version):
         raise TargetError(f"Package version {package.version!r} is not an exact version.")
 

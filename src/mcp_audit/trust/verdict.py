@@ -77,7 +77,7 @@ def mismatches(resolution: Resolution, observation: Observation, drift: list[Mis
                 rule="TBC-INSTALL-SCRIPTS",
                 summary="Declares npm install scripts ("
                 + ", ".join(resolution.package.install_scripts)
-                + "); they were not run here, so their effects are unobserved.",
+                + "). They run only with --allow-install-scripts, and their effects are not recorded.",
             )
         )
     tools = {t.name: t for t in observation.tools}

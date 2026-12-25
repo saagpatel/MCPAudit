@@ -12,7 +12,7 @@ import anyio
 from mcp_audit.models import ToolInfo
 from mcp_audit.trust.models import Check, Observation, PackageRef, Phase, Resolution, TrustPin, VerdictCard
 from mcp_audit.trust.resolve import SYNTHETIC_VALUE, Resolver
-from mcp_audit.trust.sandbox import Sandbox, SandboxConfig, SandboxError
+from mcp_audit.trust.sandbox import PROXY_NAMES, Sandbox, SandboxConfig, SandboxError
 from mcp_audit.trust.session import ExercisePlan, observe_remote, observe_stdio
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 
@@ -55,11 +55,14 @@ class TrustResult:
 
 
 def synthetic_env(package: PackageRef) -> dict[str, str]:
-    """Required variables get inert placeholders; optional ones stay unset so defaults apply."""
+    """Required variables get inert placeholders; optional ones stay unset so defaults apply.
+
+    Proxy variables stay empty in every container, also when a package declares them.
+    """
     return {
         var.name: f"{SYNTHETIC_VALUE}-not-a-secret" if var.secret else SYNTHETIC_VALUE
         for var in package.env
-        if var.required
+        if var.required and var.name not in PROXY_NAMES
     }
 
 
@@ -69,6 +72,8 @@ async def observe_container(
     observation = Observation(mode="container", status="failed", network_policy=SINKHOLE_POLICY)
     env = synthetic_env(package)
     observation.synthetic_env = sorted(env)
+    if proxies := sorted(var.name for var in package.env if var.required and var.name in PROXY_NAMES):
+        observation.limits.append(f"Required proxy variables were left empty: {', '.join(proxies)}.")
     tools: list[ToolInfo] = []
     command: list[str] | None = None
     install = (
@@ -99,7 +104,7 @@ async def observe_container(
             await sandbox.start_sink()
         except SandboxError as exc:
             observation.error = str(exc)
-            observation.limits = [install]
+            observation.limits.insert(0, install)
             return observation, tools, command
 
         async def attest() -> None:
