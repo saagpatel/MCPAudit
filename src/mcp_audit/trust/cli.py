@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -30,6 +31,7 @@ from mcp_audit.trust.sandbox import (
     SandboxConfig,
 )
 from mcp_audit.trust.session import ExercisePlan
+from mcp_audit.trust.shown import shown, without_logs
 from mcp_audit.trust.verdict import key_of
 
 EXIT_CODES = {"no_mismatches_observed": 0, "review": 1, "do_not_install": 1, "incomplete": 3}
@@ -119,7 +121,11 @@ def trust(
         try:
             previous = TrustPin.model_validate_json(pin_path.read_text(encoding="utf-8"))
         except (OSError, ValidationError, ValueError) as exc:
-            raise click.BadParameter(f"Not a trust pin ({type(exc).__name__}).", param_hint="--pin") from None
+            raise click.BadParameter(
+                f"Not a trust pin of the current format ({type(exc).__name__}). "
+                "Run once without --pin to make a new one.",
+                param_hint="--pin",
+            ) from None
     options = TrustOptions(
         sandbox=SandboxConfig(
             binary=runtime,
@@ -133,17 +139,24 @@ def trust(
     )
     resolver = Resolver(default_fetcher(registry_url), registry_url)
     try:
-        result = anyio.run(run_trust, target, resolver, options)
+        # Also while the event loop closes; warnings of libraries can hold what the server sent.
+        with without_logs(), warnings.catch_warnings(action="ignore"):
+            result = anyio.run(run_trust, target, resolver, options)
     except RuntimeUnavailable as exc:
         click.echo(f"Error: {exc}", err=True)
         click.echo("Nothing was installed or started. Start a container runtime and rerun.", err=True)
+        raise SystemExit(3) from None
+    except Exception as exc:  # noqa: BLE001 - a traceback would repeat text from outside
+        click.echo(
+            f"Error: The check stopped unexpectedly ({type(exc).__name__}); no card was made.", err=True
+        )
         raise SystemExit(3) from None
     card = result.card
     # The folder depends on the target alone, so the next run finds it again.
     readable = canonical_name(checked)
     if checked.kind == "url":
         readable = urlsplit(readable).hostname or ""
-    folder = f"{key_of(readable)}-{card.target.target_sha256[:16]}"
+    folder = f"{key_of(shown(readable))}-{card.target.target_sha256[:16]}"
     directory = out_dir or Path("mcp-audit-trust") / folder
     payload = card.model_dump_json(by_alias=True, indent=2)
     written: list[Path] = []

@@ -20,8 +20,8 @@ from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from mcp_audit.redaction import redact_text
 from mcp_audit.trust.models import Check, CheckStatus, EnvVar, PackageRef, RemoteRef, Resolution, TargetKind
+from mcp_audit.trust.shown import shown
 
 DEFAULT_REGISTRY_URL = "https://registry.modelcontextprotocol.io"
 NPM_URL = "https://registry.npmjs.org"
@@ -224,7 +224,7 @@ def _str(value: object) -> str | None:
 def _prose(value: object, limit: int = 600) -> str | None:
     """Published free text, redacted and bounded before it reaches a card."""
     text = _str(value)
-    return redact_text(text)[:limit] if text else None
+    return shown(text)[:limit] if text else None
 
 
 def _dict(value: object) -> dict[str, Any]:

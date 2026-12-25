@@ -81,7 +81,7 @@ async def observe_container(
         "with install scripts and source builds "
         + ("enabled." if options.sandbox.allow_install_scripts else "disabled.")
     )
-    async with Sandbox(options.sandbox) as sandbox:
+    async with Sandbox(options.sandbox, observation.limits.append) as sandbox:
         observation.runtime = sandbox.runtime
         try:
             prepared = await sandbox.prepare(package)
@@ -112,7 +112,7 @@ async def observe_container(
 
         params = sandbox.server_parameters(prepared, package.arguments, env)
         tools = await observe_stdio(params, sandbox.snapshot, options.plan, observation, attest)
-        observation.limits = [install, *CONTAINER_LIMITS, *observation.limits]
+        observation.limits[:0] = [install, *CONTAINER_LIMITS]
         try:
             await sandbox.stop_server()
             record = await sandbox.snapshot()
