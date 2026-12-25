@@ -18,8 +18,8 @@ from tests.sources_helpers import make_home
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     h = tmp_path / "home"
-    make_home(h)
     monkeypatch.setenv("HOME", str(h))
+    make_home(h)
     monkeypatch.chdir(tmp_path)
     return h
 
