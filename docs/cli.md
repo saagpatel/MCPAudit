@@ -53,6 +53,10 @@ adds a tool to the read-only exercise. Exit codes: 0 no mismatches observed,
 1 review or do not install, 3 incomplete or no container runtime. It reads no
 client configuration. See [Trust Before Connect](guides/trust-before-connect.md).
 
+`trust-diff TARGET OLD NEW` (experimental) compares two versions the same way and
+`trust local:PATH` checks a Python project folder. See
+[trust-diff and local folders](guides/trust-diff.md).
+
 ## Helpful errors
 
 Before recovery details, a missing explicit config produced a short error:

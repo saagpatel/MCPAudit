@@ -14,6 +14,7 @@
 - [Adjusting permission findings](guides/suppressing.md)
 - [Sandbox](guides/sandbox.md)
 - [Trust Before Connect: check a server before installing it](guides/trust-before-connect.md)
+- [What the update changed: trust-diff and local folders](guides/trust-diff.md)
 - [Shareable checkup card](guides/checkup.md)
 - [Known issues](known-issues.md)
 - [Output contract](OUTPUT-CONTRACT.md)

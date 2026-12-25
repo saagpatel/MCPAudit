@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Experimental: `mcp-audit trust-diff TARGET OLD NEW` runs two versions of a server in the
+  sealed `trust` container, repeats each, and reports only new hosts, new file writes and
+  changed tools seen in every new run and in no old run. `--list FILE` writes one page for
+  many servers; a server that needs an account or real keys is not run and gets a grey row.
+  A clean result is not proof of safety.
+- Experimental: `mcp-audit trust local:PATH` checks a Python project folder. The folder is
+  copied (never mounted) without secret-looking files, `.git` and `.venv`, and is checked
+  to be unchanged afterwards.
+
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
   install it. `TARGET` is an MCP Registry name, an npm or PyPI package, or a
   remote URL. It resolves `server.json` and checks its namespace and package
