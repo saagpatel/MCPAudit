@@ -9,7 +9,7 @@ from hashlib import sha256
 from urllib.parse import urlsplit
 
 from mcp_audit import __version__
-from mcp_audit.models import ToolInfo
+from mcp_audit.models import ToolAnnotations, ToolInfo
 from mcp_audit.redaction import redact_text
 from mcp_audit.trust.models import (
     Mismatch,
@@ -31,7 +31,6 @@ _LOCAL_CLAIM = re.compile(
     r"\b(local(?:ly)?|offline|no network|on-device|never (?:sends|leaves)|private)\b", re.I
 )
 _NAMESPACE_CHECKS = {"namespace.repository", "namespace.remote_host", "namespace.package_ownership"}
-_KEY = re.compile(r"[^A-Za-z0-9_-]+")
 
 
 def utc_now() -> str:
@@ -50,9 +49,9 @@ def hosts(events: list[NetworkEvent]) -> list[str]:
             continue
         if event.kind == "dns" and event.host in connected:
             continue
-        host = event.sni or event.http_host or event.host or event.ip
-        if host:
-            seen[f"{host}:{event.port}" if event.kind == "tcp" and event.port else f"{host} (lookup)"] = None
+        # An attempt without a usable name is still an attempt.
+        host = event.sni or event.http_host or event.host or event.ip or "unknown"
+        seen[f"{host}:{event.port or 0}" if event.kind == "tcp" else f"{host} (lookup)"] = None
     return list(seen)
 
 
@@ -214,37 +213,36 @@ def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, st
     )
 
 
-def server_key(resolution: Resolution) -> str:
-    base = resolution.server_name or (resolution.package.identifier if resolution.package else "") or "server"
-    return key_of(base)
-
-
-def key_of(name: str) -> str:
-    """The last part of a name that is already shown, fit for a key or a folder."""
-    return _KEY.sub("-", name.rsplit("/", 1)[-1])[:64].strip("-") or "server"
-
-
-_RULE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+_RULE_NAME = re.compile(r"[A-Za-z0-9_-]+")
 _NO_RULE = "No rule suggested"
 
 
 def suggestions(
     resolution: Resolution, observation: Observation, found: list[Mismatch], command: list[str] | None
 ) -> list[Suggestion]:
-    key = server_key(resolution)
-    if observation.mode == "outside" and observation.status == "skipped":
+    key = resolution.client_key
+    if observation.refused:
         # What this command refused to contact is not suggested either.
         resolution = resolution.model_copy(update={"remote": None})
     result = [_launch(resolution, key, command)]
+    if observation.refused:
+        body = "The address was refused, so no rule rests on what was seen before."
+        return [*result, Suggestion(title=_NO_RULE, format="text", body=body)]
     if not observation.tools_listed:
         # "No attempts seen" would read as good news about a server that never ran.
         body = "Nothing was observed that a rule could rest on: the server did not run, or its tools "
-        return [*result, Suggestion(title=_NO_RULE, format="text", body=body + "were not listed.")]
-    # Another name could be a pattern, as * is.
-    plain = [tool for tool in observation.tools if _RULE_NAME.fullmatch(tool.name)]
+        return [*result, Suggestion(title=_NO_RULE, format="text", body=body + "were not soundly listed.")]
+    # Another name could be a pattern, as * is, or stand for a second tool: a client can turn a.b into a_b.
+    plain: list[ToolSummary] = []
+    odd: list[str] = []
+    for tool in observation.tools:
+        if _RULE_NAME.fullmatch(tool.name):
+            plain.append(tool)
+        else:
+            odd.append(tool.name)
     if observation.tools:
         result.append(_permissions(key, observation, found, plain))
-    if odd := [tool.name for tool in observation.tools if tool not in plain]:
+    if odd:
         body = "These tool names are not plain, so no permission covers them:\n" + "\n".join(odd)
         result.append(Suggestion(title=_NO_RULE, format="text", body=body))
     result.append(_egress(resolution, observation))
@@ -377,6 +375,9 @@ def _schema_hash(schema: object) -> str:
     return sha256(json.dumps(schema, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
+_PINNED_APART = {"name", "description", "input_schema", "annotations"}
+
+
 def build_pin(resolution: Resolution, observation: Observation, tools: list[ToolInfo]) -> TrustPin:
     pinned = [
         PinnedTool(
@@ -384,24 +385,25 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
             description=redact_text(tool.description or "") or None,
             description_sha256=sha256((tool.description or "").encode()).hexdigest(),
             input_schema_sha256=_schema_hash(tool.input_schema or {}),
+            other_sha256=_schema_hash([hints.title, tool.model_dump(mode="json", exclude=_PINNED_APART)]),
             annotations={
-                "readOnlyHint": tool.annotations.read_only_hint if tool.annotations else None,
-                "destructiveHint": tool.annotations.destructive_hint if tool.annotations else None,
-                "openWorldHint": tool.annotations.open_world_hint if tool.annotations else None,
+                "readOnlyHint": hints.read_only_hint,
+                "destructiveHint": hints.destructive_hint,
+                "idempotentHint": hints.idempotent_hint,
+                "openWorldHint": hints.open_world_hint,
             },
         )
         for tool in sorted(tools, key=lambda t: t.name)
+        for hints in [tool.annotations or ToolAnnotations()]
     ]
     surface = sha256(
-        json.dumps(
-            [[t.name, t.description_sha256, t.input_schema_sha256, t.annotations] for t in pinned],
-            sort_keys=True,
-        ).encode()
+        json.dumps([t.model_dump(exclude={"description"}) for t in pinned], sort_keys=True).encode()
     ).hexdigest()
     package = resolution.package
     return TrustPin(
         created_at=utc_now(),
         target=resolution.input,
+        target_sha256=resolution.target_sha256,
         server_name=resolution.server_name,
         package=f"{package.registry_type}:{package.identifier}" if package else None,
         version=package.version if package else resolution.server_version,
@@ -413,15 +415,12 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
 
 def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
     """Drift between an earlier pin and this run's surface."""
-    before_id = previous.server_name or previous.package
-    after_id = current.server_name or current.package
-    if before_id != after_id:
+    if previous.target_sha256 != current.target_sha256:
         return [
             Mismatch(
                 severity="info",
                 rule="TBC-PIN-OTHER-SERVER",
-                summary=f"The --pin file is for {before_id or 'an unnamed server'}, "
-                f"not {after_id or 'this one'}; drift was not compared.",
+                summary="The --pin file is for another target; drift was not compared.",
             )
         ]
     if previous.surface_sha256 == current.surface_sha256:
@@ -445,6 +444,7 @@ def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
                 ("description", old.description_sha256 != new.description_sha256),
                 ("input schema", old.input_schema_sha256 != new.input_schema_sha256),
                 ("annotations", old.annotations != new.annotations),
+                ("title, output schema or other fields", old.other_sha256 != new.other_sha256),
             )
             if differs
         ]

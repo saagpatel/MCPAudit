@@ -23,7 +23,7 @@ from mcp_audit import __version__
 from mcp_audit.analyzer import PermissionAnalyzer
 from mcp_audit.http_transport import BoundedHttpClient, create_mcp_http_client
 from mcp_audit.injection import InjectionDetector
-from mcp_audit.models import PermissionCategory, ProtocolObservation, ToolAnnotations, ToolInfo
+from mcp_audit.models import PermissionCategory, ProtocolObservation, ToolInfo
 from mcp_audit.protocol import ProtocolCapture, observe_session, observe_transport
 from mcp_audit.redaction import redact_text
 from mcp_audit.stdio_transport import bounded_stdio_client
@@ -67,23 +67,13 @@ class ExercisePlan:
     safe_tools: frozenset[str] = field(default_factory=frozenset)
 
 
+class ListedTool(ToolInfo):
+    execution: dict[str, object] | None = None
+
+
 def convert_tool(tool: SdkTool) -> ToolInfo:
-    annotations = None
-    if tool.annotations is not None:
-        annotations = ToolAnnotations(
-            title=tool.annotations.title,
-            read_only_hint=tool.annotations.read_only_hint,
-            destructive_hint=tool.annotations.destructive_hint,
-            idempotent_hint=tool.annotations.idempotent_hint,
-            open_world_hint=tool.annotations.open_world_hint,
-        )
-    return ToolInfo(
-        name=tool.name,
-        description=tool.description,
-        input_schema=dict(tool.input_schema),
-        annotations=annotations,
-        title=tool.title,
-    )
+    """With every field that the SDK reads, so that a pin can compare them all."""
+    return ListedTool.model_validate(tool.model_dump(mode="json"))
 
 
 def summarize_tool(tool: ToolInfo) -> ToolSummary:
@@ -198,12 +188,15 @@ def _synth_string(schema: dict[str, object], name: str) -> str:
     return text
 
 
-async def _list_all(fetch: Callable[..., Awaitable[Any]], attr: str) -> list[Any]:
+async def _list_all(
+    fetch: Callable[..., Awaitable[Any]], attr: str, arrived: Callable[[list[Any]], None] = lambda _: None
+) -> list[Any]:
     items: list[Any] = []
     cursor: str | None = None
     for _ in range(MAX_PAGES):
         page = await fetch(cursor=cursor)
         items.extend(getattr(page, attr))
+        arrived(getattr(page, attr))
         cursor = page.next_cursor
         if not cursor:
             return items
@@ -216,11 +209,18 @@ async def _inspect(client: Client, observation: Observation, tools: list[ToolInf
     observation.protocol_version = session.negotiated_version
     observation.protocol_era = session.era
     observation.server_info = session.server_info
-    listed = [convert_tool(t) for t in await _list_all(client.list_tools, "tools")]
+    listed: list[ToolInfo] = []
+
+    def arrived(page: list[Any]) -> None:
+        # Evidence at once, whatever follows. Calls, rules and pins wait until the list is sound.
+        infos = [convert_tool(tool) for tool in page]
+        listed.extend(infos)
+        observation.tools.extend(summarize_tool(info) for info in infos)
+
+    await _list_all(client.list_tools, "tools", arrived)
     if len({tool.name for tool in listed}) < len(listed):
-        observation.limits.append("The server lists a tool name twice, so nothing it lists was used.")
+        observation.limits.append("The server lists a tool name twice, so no tool was called.")
         raise DuplicateToolName
-    observation.tools = [summarize_tool(t) for t in listed]
     tools.extend(listed)
     observation.tools_listed = True
     capabilities = client.server_capabilities
@@ -229,11 +229,13 @@ async def _inspect(client: Client, observation: Observation, tools: list[ToolInf
             prompts = await _list_all(client.list_prompts, "prompts")
             observation.prompts = sorted(redact_text(p.name) for p in prompts)
         except Exception as exc:  # noqa: BLE001 - a failed optional listing is recorded, not fatal
+            observation.status = "partial"
             observation.limits.append(f"Prompt listing failed ({type(exc).__name__}).")
     if capabilities.resources is not None:
         try:
             observation.resources = len(await _list_all(client.list_resources, "resources"))
         except Exception as exc:  # noqa: BLE001 - recorded as a coverage gap
+            observation.status = "partial"
             observation.limits.append(f"Resource listing failed ({type(exc).__name__}).")
 
 
@@ -268,7 +270,7 @@ async def observe_stdio(
                     await _record(observation, Phase(name="startup"), snapshot, plan.settle_seconds)
                     await _exercise(client, tools, plan, observation, snapshot)
             unchecked = [p.name for p in observation.phases if not p.rewrites_checked]
-            observation.status = "partial" if unchecked else "complete"
+            observation.status = "partial" if unchecked or observation.status == "partial" else "complete"
             if unchecked:
                 observation.limits.append(
                     "Rewrite checks were incomplete during "
@@ -341,8 +343,9 @@ async def observe_remote(
     """
     capture = ProtocolCapture(ProtocolObservation())
     tools: list[ToolInfo] = []
-    transport = PublicOnlyTransport() if public_only else None
+    transport: PublicOnlyTransport | None = None
     try:
+        transport = PublicOnlyTransport() if public_only else None
         with anyio.fail_after(plan.startup_timeout):
             async with (
                 (
@@ -356,7 +359,7 @@ async def observe_remote(
                 ) as client,
             ):
                 await _inspect(client, observation, tools)
-        observation.status = "complete"
+        observation.status = "partial" if observation.status == "partial" else "complete"
     except Exception as exc:  # noqa: BLE001 - recorded on the card
         leaves = _leaves(exc)
         codes = sorted({str(code) for e in leaves if isinstance(code := _status_code(e), int)})
@@ -375,8 +378,7 @@ async def observe_remote(
     for summary in observation.tools:
         summary.skip_reason = "remote server: tools are not called from outside"
     if transport is not None and transport.backend.refused:
-        # As if the refusal had come before connecting, also when an earlier connection was allowed.
-        observation.status, observation.error = "skipped", NOT_PUBLIC
-        observation.tools, observation.tools_listed = [], False
-        return []
+        # Also when an earlier connection was allowed. The tools seen by then stay as evidence.
+        observation.status = "partial" if observation.tools_listed else "skipped"
+        observation.error, observation.refused = NOT_PUBLIC, True
     return tools

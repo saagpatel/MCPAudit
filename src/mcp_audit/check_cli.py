@@ -20,6 +20,7 @@ from mcp_audit.checkup import generate_card, load_previous, sticker
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import ClientType, ScanWarning
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
+from mcp_audit.redaction import one_line_error, one_line_path
 from mcp_audit.report import ReportGenerator
 from mcp_audit.review_discovery import review_sources, server_identity
 from mcp_audit.terminal_summary import summary_console
@@ -65,12 +66,27 @@ def _recovery_error(
     written: tuple[Path, ...] = (),
     exit_code: int = 1,
 ) -> _RecoveryError:
-    written_state = ", ".join(str(path) for path in written) if written else "none"
+    written_state = ", ".join(map(one_line_path, written)) if written else "none"
     return _RecoveryError(
         f"What failed: {failed}\nWhere: {where}\nRecovery: {recovery}\n"
         f"Scanned: {'yes' if scanned else 'no'}\nWritten: {written_state}\nExit code: {exit_code}",
         exit_code=exit_code,
     )
+
+
+def _validate_destinations(
+    outputs: list[tuple[str, Path | None]], inputs: list[Path], *, scanned: bool
+) -> None:
+    try:
+        validate_artifact_paths(outputs, inputs)
+    except click.BadParameter as exc:
+        raise _recovery_error(
+            strip_controls(exc.format_message()),
+            "artifact destination validation",
+            "choose verifiable destinations separate from inputs and other artifacts",
+            scanned=scanned,
+            exit_code=2,
+        ) from None
 
 
 def _source_options(command: Callable[P, T]) -> Callable[P, T]:
@@ -392,7 +408,7 @@ def check(
             override_applier = OverrideApplier(
                 load_override_config(ignore_path) if ignore_path is not None else OverrideConfig()
             )
-        except (OSError, ValueError, yaml.YAMLError) as exc:
+        except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
             raise _recovery_error(
                 f"cannot load finding overrides ({type(exc).__name__})",
                 "finding override file",
@@ -447,7 +463,9 @@ def check(
             from mcp_audit.pinning import DEFAULT_PIN_PATH
 
             pin_file = DEFAULT_PIN_PATH
-        inputs = [Path(path) for path, status in sources.paths if status != "absent"]
+        # Also places without a config: one can be created there while the scan runs.
+        inputs = [Path(path) for path, _ in sources.paths]
+        outputs = [("--output-json", output_json), ("--sarif", sarif), ("--html", html), ("--card", card)]
         if ignore_path is not None:
             inputs.append(ignore_path)
         if policy is not None:
@@ -456,19 +474,7 @@ def check(
             inputs.append(pin_file)
         if previous is not None:
             inputs.append(previous)
-        try:
-            validate_artifact_paths(
-                [("--output-json", output_json), ("--sarif", sarif), ("--html", html), ("--card", card)],
-                inputs,
-            )
-        except click.BadParameter as exc:
-            raise _recovery_error(
-                strip_controls(exc.format_message()),
-                "artifact destination validation",
-                "choose verifiable destinations separate from inputs and other artifacts",
-                scanned=False,
-                exit_code=2,
-            ) from None
+        _validate_destinations(outputs, inputs, scanned=False)
         servers = sources.servers
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
@@ -477,7 +483,9 @@ def check(
                     "Selection must match exactly one server with no config diagnostics. Use inspect."
                 )
             servers = selected
-            out.print(terminal_safe(f"Connecting to {server_id} from {servers[0].config_path}."))
+            out.print(
+                terminal_safe(f"Connecting to {server_id} from {one_line_path(servers[0].config_path)}.")
+            )
         elif connect_all:
             out.print("Connecting to the reviewed fleet; project servers require --connect-project-configs.")
         if connecting:
@@ -588,6 +596,8 @@ def check(
                 for warning in safe_report.warnings:
                     out.print(terminal_safe(warning.message))
                 _print_sources(out, sources.paths)
+        # The scan can take minutes, so look again right before writing.
+        _validate_destinations(outputs, inputs, scanned=True)
         if output_json:
             stage = "--output-json destination"
             with tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+", encoding="ascii") as staged:
@@ -608,25 +618,26 @@ def check(
             stage = "--html destination"
             from mcp_audit.htmlreport import HtmlReportGenerator
 
-            html.write_text(HtmlReportGenerator().generate(out_report, show_host=show_host), encoding="utf-8")
+            # Encode first: a text that cannot be encoded must not empty an existing report.
+            html.write_bytes(HtmlReportGenerator().generate(out_report, show_host=show_host).encode())
             written.append(html)
         if card is not None:
             stage = "--card destination"
-            card.write_text(generate_card(report, names=names, previous=previous_report), encoding="utf-8")
+            card.write_bytes(generate_card(report, names=names, previous=previous_report).encode())
             written.append(card)
             stage = "terminal rendering"
             out.print(terminal_safe(sticker(report)))
         stage = "output summary"
         for path in (output_json, sarif, html, card):
             if path is not None:
-                out.print(terminal_safe(f"Wrote {path}"))
+                out.print(terminal_safe(f"Wrote {one_line_path(path)}"))
         if json_stdout:
             click.echo(payload)
         if report.policy_result is not None and not report.policy_result.passed:
             raise click.exceptions.Exit(2)
     except (OSError, ValueError) as exc:
         raise _recovery_error(
-            strip_controls(str(exc)),
+            one_line_error(exc, config),
             stage,
             "check the named input or output path, then rerun mcp-audit check",
             scanned=scanned,
@@ -704,7 +715,7 @@ def inspect(
         sources = review_sources(config, include_discovered, project, clients)
     except (OSError, ValueError) as exc:
         raise _recovery_error(
-            strip_controls(str(exc)),
+            one_line_error(exc, config),
             "config discovery and parsing",
             "check the selected config path, then rerun mcp-audit inspect",
             scanned=False,
@@ -748,7 +759,7 @@ def inspect(
                 "choose a writable --output-json FILE path and rerun mcp-audit inspect",
                 scanned=True,
             ) from None
-        out.print(terminal_safe(f"Wrote {output_json}"))
+        out.print(terminal_safe(f"Wrote {one_line_path(output_json)}"))
     if json_stdout:
         click.echo(payload)
         return

@@ -253,6 +253,7 @@ def resolution() -> Resolution:
         input=NAME,
         kind="registry",
         server_name=NAME,
+        client_key="notes",
         description="Keeps notes locally.",
         package=PackageRef(registry_type="npm", identifier="@example-owner/notes-mcp", version="1.2.3"),
     )
@@ -603,7 +604,7 @@ def test_skipped_observation_is_incomplete() -> None:
 def test_launch_entry_uses_placeholders_not_synthetic_values() -> None:
     res = Resolver(FakeFetch(registry_routes(server_json())), REGISTRY).resolve(NAME)
     card = build_card(res, Observation(mode="none", status="skipped"), [], None)
-    entry = json.loads(card.suggestions[0].body)["mcpServers"]["notes"]
+    entry = json.loads(card.suggestions[0].body)["mcpServers"][res.client_key]
     assert entry["args"] == ["-y", "@example-owner/notes-mcp@1.2.3", "--root", "<set-me>"]
     assert entry["env"] == {"NOTES_TOKEN": "<set-me>"}
 
@@ -932,7 +933,7 @@ async def test_unparsable_attestation_does_not_fail_the_session(monkeypatch: pyt
 def test_pin_from_another_server_is_not_compared() -> None:
     tools = [ToolInfo(name="list_notes", description="List.", input_schema={"type": "object"})]
     mine = build_pin(resolution(), observation([]), tools)
-    other = mine.model_copy(update={"server_name": "io.github.someone/else", "surface_sha256": "x"})
+    other = mine.model_copy(update={"target_sha256": "x", "surface_sha256": "x"})
     drift = compare_pin(other, mine)
     assert [(m.rule, m.severity) for m in drift] == [("TBC-PIN-OTHER-SERVER", "info")]
 
