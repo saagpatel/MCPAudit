@@ -448,7 +448,13 @@ async def test_watch_reverifies_on_every_rescan(
     async def connect(self: object, target: object) -> ServerAudit:
         return ServerAudit(server=config, connection_status="connected", tools=listed_tools)
 
-    async def changes(*paths: str) -> AsyncIterator[set[tuple[int, str]]]:
+    watched = signed_store.path.parent / "config.json"
+    watched.write_text("{}")
+
+    async def changes(*paths: str, **_: object) -> AsyncIterator[set[tuple[int, str]]]:
+        if len(captured) == 2:
+            return
+        watched.write_text('{"mcpServers": {}}')
         data = yaml.safe_load(signed_store.path.read_text())
         data["servers"]["fixture"]["tools"]["list_items"]["snapshot"]["title"] += "x"
         signed_store.path.write_text(yaml.safe_dump(data))
@@ -470,7 +476,7 @@ async def test_watch_reverifies_on_every_rescan(
     monkeypatch.setattr(
         watcher,
         "_get_watch_paths",
-        lambda clients=None, extra_config=None: [signed_store.path.parent / "config.json"],
+        lambda clients=None, extra_config=None: [watched],
     )
     monkeypatch.setattr(ReportGenerator, "render_terminal", render)
     await watcher._watch_loop(None, None, False, None, 10, False, None, None)

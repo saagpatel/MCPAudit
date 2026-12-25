@@ -19,6 +19,7 @@ import os
 import platform
 import shlex
 import socket
+import stat
 import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
@@ -60,7 +61,7 @@ from mcp_audit.models import (
 )
 from mcp_audit.observe import observation_supported, observed_annotation_findings
 from mcp_audit.overrides import OverrideApplier, OverrideConfig
-from mcp_audit.redaction import redact_data, redact_text, redact_url
+from mcp_audit.redaction import one_line, one_line_path, redact_data, redact_text, redact_url
 from mcp_audit.schema_rules import scan_tool_schema
 from mcp_audit.scorer import RiskScorer
 from mcp_audit.stdio_transport import DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_SURFACE_BYTES
@@ -1324,15 +1325,18 @@ def _parse_extra_config(path: Path, parse_errors: list[ConfigParseError] | None 
     a typo degrade into a clean zero-finding report — the worst failure mode
     for a security scanner feeding a downstream gate. Delegates to
     :func:`mcp_audit.api.parse_config` so file-based and in-memory scans honor
-    identical config-format handling and error semantics.
+    identical config-format handling and error semantics. The message is one
+    line and repeats no password from the path.
     """
     from mcp_audit.api import parse_config
 
     try:
-        if not path.exists():
-            raise ValueError(f"Config file not found: {path}")
-        if not path.is_file():
-            raise ValueError(f"Config path is not a regular file: {path}")
+        try:
+            info = path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            raise ValueError("Config file not found") from None
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Config path is not a regular file")
         servers = parse_config(
             path.read_text(encoding="utf-8-sig"), source=str(path), parse_errors=parse_errors
         )
@@ -1340,8 +1344,10 @@ def _parse_extra_config(path: Path, parse_errors: list[ConfigParseError] | None 
             server.config_source = "explicit file; parsed as Claude-style config"
         return servers
     except OSError as exc:
-        raise ValueError(f"Failed to read {path}: {redact_text(str(exc))}") from exc
+        raise ValueError(
+            f"Failed to read {one_line_path(path)}: {exc.strerror or type(exc).__name__}"
+        ) from exc
     except UnicodeError as exc:
-        raise ValueError(f"Failed to read {path}: invalid UTF-8 encoding") from exc
+        raise ValueError(f"Failed to read {one_line_path(path)}: invalid UTF-8 encoding") from exc
     except ValueError as exc:
-        raise ValueError(f"Failed to parse {path}: {redact_text(str(exc))}") from exc
+        raise ValueError(f"Failed to parse {one_line_path(path)}: {one_line(str(exc))}") from exc
