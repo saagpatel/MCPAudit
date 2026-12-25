@@ -37,10 +37,10 @@ def duplicate_server_config_counts(servers: list[ServerConfig]) -> dict[str, int
 def _conflicting_scope_server_names(servers: list[ServerConfig]) -> dict[str, list[str]]:
     scopes_by_name: dict[str, set[str]] = {}
     for server in servers:
-        scope = "global" if server.project_path is None else f"project:{report_project(server.project_path)}"
+        scope = "global" if server.project_path is None else f"project:{server.project_path}"
         scopes_by_name.setdefault(server.name, set()).add(scope)
     return {
-        name: sorted(scopes)
+        name: [f"project:{report_project(s[8:])}" if s != "global" else s for s in sorted(scopes)]
         for name, scopes in scopes_by_name.items()
         if "global" in scopes and any(scope.startswith("project:") for scope in scopes)
     }

@@ -610,7 +610,9 @@ def check(
             from mcp_audit.sarif import SarifGenerator
 
             sarif.write_text(
-                json.dumps(SarifGenerator().generate(out_report, profile=sarif_profile), indent=2),
+                json.dumps(
+                    SarifGenerator().generate(out_report, profile=sarif_profile, scanned=report), indent=2
+                ),
                 encoding="utf-8",
             )
             written.append(sarif)
