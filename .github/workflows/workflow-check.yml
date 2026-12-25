@@ -1,12 +1,12 @@
 name: Workflow check
 
-# Reads the workflow files when one changes: unlocked actions, leftover tokens, missing limits, unsafe input.
+# Reads the workflow files and the root action file when one changes: unlocked actions, leftover tokens, missing limits, unsafe input.
 on:
   pull_request:
-    paths: [".github/**"]
+    paths: [".github/**", "action.yml"]
   push:
     branches: [main]
-    paths: [".github/**"]
+    paths: [".github/**", "action.yml"]
 
 permissions:
   contents: read
@@ -27,4 +27,4 @@ jobs:
         with:
           version: "0.13.9"
           enable-cache: false
-      - run: uvx zizmor@1.33.1 --offline --min-severity medium .github/workflows
+      - run: uvx zizmor@1.33.1 --offline --min-severity medium .github/workflows action.yml
