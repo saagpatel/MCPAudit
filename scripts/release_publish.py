@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import email.message
+import functools
 import hashlib
 import http.client
 import json
@@ -29,15 +30,15 @@ JsonFetch = Callable[[str], object]
 # readback starts no new request later than this after its first one.
 READBACK_BUDGET_SECONDS = 300.0
 READBACK_DELAY_SECONDS = 10.0
-REQUEST_TIMEOUT_SECONDS = 30
+READBACK_TIMEOUT_SECONDS = 30.0
 
 
-def fetch_json(url: str) -> object:
+def fetch_json(url: str, *, timeout: float = 60.0) -> object:
     headers = {"Accept": "application/json"}
     if url.startswith("https://api.github.com/"):
         headers["Authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
     request = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -231,8 +232,8 @@ def _not_yet_visible(raw: object, hashes: dict[str, str], *, distribution: str, 
     return True
 
 
-# No connection, one that broke off inside the answer, or an answer that is not JSON.
-READ_FAILURES = (OSError, http.client.HTTPException, json.JSONDecodeError)
+# No connection, one that broke off inside the answer, or an answer that is no text or no JSON.
+READ_FAILURES = (OSError, http.client.HTTPException, ValueError)
 
 
 def _may_pass(exc: Exception) -> bool:
@@ -240,12 +241,15 @@ def _may_pass(exc: Exception) -> bool:
     return not isinstance(exc, urllib.error.HTTPError) or exc.code == 429 or exc.code >= 500
 
 
+_fetch_for_readback = functools.partial(fetch_json, timeout=READBACK_TIMEOUT_SECONDS)
+
+
 def readback(
     version: str,
     through: str | None,
     files: dict[str, str],
     *,
-    fetch: JsonFetch = fetch_json,
+    fetch: JsonFetch = _fetch_for_readback,
     budget: float = 0.0,
     delay: float = 1.0,
     sleep: Callable[[float], None] = time.sleep,
@@ -256,17 +260,23 @@ def readback(
         hashes = {name: files[name] for name in release.distribution_names(version, item.name)}
         deadline = clock() + budget
         while True:
+            raw, failure = None, None
             try:
                 raw = pypi_response(item.name, version, fetch=fetch)
             except READ_FAILURES as exc:
-                if clock() + delay > deadline or not _may_pass(exc):
+                if not _may_pass(exc):
                     raise
+                failure = exc
             else:
-                if clock() + delay > deadline or not _not_yet_visible(
-                    raw, hashes, distribution=item.name, version=version
-                ):
+                if not _not_yet_visible(raw, hashes, distribution=item.name, version=version):
                     break
-            sleep(delay)
+            if clock() + delay <= deadline:
+                sleep(delay)
+                if clock() <= deadline:  # A sleep can return late.
+                    continue
+            if failure is not None:
+                raise failure
+            break
         release.verify_pypi(raw, version=version, hashes=hashes, distribution=item.name)
         responses[item.name] = raw
     return responses
@@ -372,7 +382,7 @@ def main() -> int:
                 args.response_json.write_text(json.dumps(responses))
             else:
                 rehearse(args.candidate, args.destination, args.version, files)
-    except (*READ_FAILURES, ValueError, KeyError, release.VerificationError) as exc:
+    except (*READ_FAILURES, KeyError, release.VerificationError) as exc:
         print(f"publication preparation failed: {exc}", file=sys.stderr)
         return 1
     return 0
