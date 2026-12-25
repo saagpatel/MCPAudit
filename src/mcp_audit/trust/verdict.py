@@ -304,9 +304,10 @@ def settle(observation: Observation) -> None:
     unchecked = [p.name for p in observation.phases if not p.rewrites_checked and p.name != "shutdown"]
     if unchecked:
         missing.append(f"Rewritten files could not all be checked during: {', '.join(unchecked)}.")
-    missing += dict.fromkeys(gap for phase in observation.phases for gap in phase.gaps)
+    missing += (gap for phase in observation.phases for gap in phase.gaps)
     if over := [phase.name for phase in observation.phases if phase.file_changes_truncated]:
         missing.append(f"More files changed than can be recorded during: {', '.join(over)}.")
+    missing[:] = dict.fromkeys(missing)  # Each reason once.
     if missing:
         observation.network_policy = None  # It says that the recorder worked.
         observation.status = "partial" if observation.status == "complete" else observation.status

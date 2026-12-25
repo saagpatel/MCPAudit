@@ -353,6 +353,8 @@ def sink_log_gap(output: str) -> str:
         or not all(_is(value, int) for value in lost.values())
     ):
         return "can miss attempts: the system's count of what it dropped could not be read"
+    if waiting:  # The recorder writes the details of every connection before its end.
+        return "has an attempt without its details"
     if any(lost.values()):
         # An overflow is counted as a drop, too.
         tcp = max(lost["ListenOverflows"], lost["ListenDrops"])
@@ -834,19 +836,14 @@ class Sandbox:
         if output is None:
             gaps.append(f"{_NO_WRITES} (docker diff).")
             return [], False, 0
-        lines = output.splitlines()
-        sound = [line for line in lines if re.match(r"[ACD] /", line)]
-        if odd := len(lines) - len(sound):
-            gaps.append(f"{_NO_WRITES} completely: {odd} line(s) of the list can't be read.")
-        output = "\n".join(sound)
+        if odd := sum(1 for line in output.splitlines() if not re.match(r"[ACD] /", line)):
+            # A name with a line break makes every border uncertain, so no entry counts.
+            gaps.append(f"{_NO_WRITES}: {odd} line(s) of the list can't be read.")
+            return [], False, 0
         current = {c.path: c for c in parse_diff(output)}
-        # From a list with holes nothing can be called deleted.
-        present = diff_paths(output) | (self._seen.changes.keys() if odd else set())
+        present = diff_paths(output)
         existing = sorted(path for path, c in current.items() if c.change != "deleted")
-        try:
-            stats = await self._stat(existing) if existing else {}
-        except SandboxError:
-            stats = None
+        stats = await self._stat(existing) if existing else {}
         complete = stats is not None and all(path in stats for path in existing)
         new: list[FileChange] = []
         rewritten: list[FileChange] = []
@@ -945,20 +942,12 @@ class Sandbox:
             return None
         stats: dict[str, str] = {}
         for start in range(0, len(paths), STAT_BATCH):
-            result = await self.docker(
-                "exec",
-                *_NO_PROXY_ENV,
-                "--user",
-                SERVER_USER,
-                self.server_id,
-                "stat",
-                "--printf",
-                "%F\\t%s\\t%y\\t%n\\n",
-                "--",
-                *paths[start : start + STAT_BATCH],
-                check=False,
-                timeout=30,
-            )
+            asked = ("stat", "--printf", "%F\\t%s\\t%y\\t%n\\n", "--", *paths[start : start + STAT_BATCH])
+            command = ("exec", *_NO_PROXY_ENV, "--user", SERVER_USER, self.server_id, *asked)
+            try:
+                result = await self.docker(*command, check=False, timeout=30)
+            except SandboxError:  # What the batches before have measured stays.
+                return stats or None
             batch = parse_stat(result.stdout.decode("utf-8", "replace"))
             if result.returncode != 0 and not batch:
                 return stats or None

@@ -335,6 +335,8 @@ async def observe_stdio(
             if not observation.phases:
                 try:
                     await _record(observation, Phase(name="startup", error=observation.error), snapshot, 0)
+                except Unrecorded:
+                    pass  # The gaps are on the phase.
                 except Exception as record_error:  # noqa: BLE001 - the session error already explains it
                     known = isinstance(record_error, SandboxError)
                     reason = str(record_error) if known else type(record_error).__name__

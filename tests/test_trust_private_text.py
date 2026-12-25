@@ -598,6 +598,10 @@ LOGS = {
         SINK_LOG[2].replace('"seq": 3', '"seq": 5'),
         SINK_LOG[3].replace('"seq": 4', '"seq": 6').replace('"count": 4', '"count": 6'),
     ],
+    "log with an open connection": [
+        *SINK_LOG[:2],
+        SINK_LOG[3].replace('"seq": 4', '"seq": 3').replace('"count": 4', '"count": 3'),
+    ],
     "log with an orphan": [
         SINK_LOG[0],
         *(line.replace('"seq": 3', '"seq": 2') for line in SINK_LOG[2:3]),
@@ -626,6 +630,7 @@ REASON |= {"log with dropped UDP": "0 TCP and 4720 UDP", "log with dropped TCP":
 REASON |= dict.fromkeys(("log without a count", "log with a wrapped count"), "it dropped could not be read")
 REASON |= {"log with a queue": "still waiting", "log with an orphan": "details without their attempt"}
 REASON |= {"log with a connection twice": "a connection twice"}
+REASON |= {"log with an open connection": "an attempt without its details"}
 REASON |= {
     "exit before the list": "ended by itself with code 3",
     "no start": "not be started (exit code 127)",
@@ -1024,15 +1029,16 @@ async def test_a_failed_check_blames_no_tool(monkeypatch: pytest.MonkeyPatch) ->
     assert [record.rewrites_checked for record in records] == [True, False, False]
 
 
-@pytest.mark.parametrize("unread", ["link", "log", "recorder", "diff"])
+@pytest.mark.parametrize("unread", ["link", "log", "recorder", "diff", "line"])
 async def test_what_cannot_be_read_drops_nothing_that_was_seen(
     monkeypatch: pytest.MonkeyPatch, unread: str
 ) -> None:
     async def unknown(*_: Any) -> None: ...
 
     monkeypatch.setattr(Sandbox, "_is_link", unknown)
+    cut = "notes\n" if unread == "line" else ""  # The second half of a name with a line break.
     answers = {
-        "diff": [(int(unread == "diff"), "A /scratch/.cache\nA /var/tmp/report\n")],
+        "diff": [(int(unread == "diff"), f"A /scratch/.cache\n{cut}A /var/tmp/report\n")],
         "exec": [(1, "")],
         "logs": [(int(unread == "log"), "\n".join(SINK_LOG[:3]))],
         "inspect": [(0, "false" if unread == "recorder" else "true")],
@@ -1048,12 +1054,15 @@ async def test_what_cannot_be_read_drops_nothing_that_was_seen(
     card = build_card(_resolved(), _observed(phases=[phase]), [], None)
     rules = {found.rule for found in card.mismatches}
     assert ("TBC-WRITE-OUTSIDE-HOME" in rules, "TBC-UNPROMPTED-NET" in rules) == (
-        unread != "diff",
+        unread not in ("diff", "line"),
         unread != "log",
     )
     assert card.observation.missing == record.gaps != []
     # What was not read is still open for the next snapshot.
-    assert (sandbox._seen.changes == {}, sandbox._seen.last_seq == 0) == (unread == "diff", unread == "log")
+    assert (sandbox._seen.changes == {}, sandbox._seen.last_seq == 0) == (
+        unread in ("diff", "line"),
+        unread == "log",
+    )
 
 
 def test_a_server_that_tidies_up_keeps_its_good_card() -> None:
