@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
     from mcp_audit.overrides import OverrideApplier
+    from mcp_audit.pinning import StalePinStatus
     from mcp_audit.pkgverify import ArtifactCapture, ArtifactVerifier, PackageVerifier
 
 import anyio
@@ -236,11 +238,17 @@ def pin_command(
 
     try:
         if clear_server:
+            # The form in which --stale shows a name also reaches one that nobody can type.
             pinned = store.pinned_servers()
-            if clear_server not in pinned:
-                # The form in which --stale shows a name also reaches one that nobody can type.
-                clear_server = next((name for name in pinned if ascii(name) == clear_server), clear_server)
-            store.remove_server(clear_server)
+            shown = [name for name in pinned if ascii(name) == clear_server]
+            if shown and clear_server in pinned:
+                raise click.ClickException(
+                    f"Two pins match: {clear_server!a} and {shown[0]!a}, as --stale shows them. No pins were "
+                    "changed. Give the first in that whole form, or the second without its quotes."
+                )
+            clear_server = shown[0] if shown else clear_server
+            if not store.remove_server(clear_server):
+                raise click.ClickException(f"No pin matches {clear_server!a}. No pins were changed.")
             console.print(terminal_safe(f"Removed pins for server {clear_server!a}."), style="green")
             return
 
@@ -765,11 +773,15 @@ async def _scan_for_pins(
 
 def _refused_name(name: str) -> str | None:
     """Why `pin` does not take this name. One it takes can be typed, shown and stored unchanged."""
-    if name.isprintable() and 0 < len(name.encode()) <= _MAX_NAME_BYTES:
+    from mcp_audit.pinning import comes_back_unchanged
+
+    # Control characters, line and paragraph separators, and halves of a character.
+    refused = any(unicodedata.category(char) in ("Cc", "Zl", "Zp", "Cs") for char in name)
+    if not refused and 0 < len(name.encode()) <= _MAX_NAME_BYTES and comes_back_unchanged(name):
         return None
     return (
-        f"Skipped {name[:80]!a}: a pinned name has 1 to {_MAX_NAME_BYTES} bytes and only printable "
-        "characters. Rename the server in its config first."
+        f"Skipped {name[:80]!a}: a pinned name has 1 to {_MAX_NAME_BYTES} bytes, no control characters or "
+        "line breaks, and comes back unchanged from the pin file. Rename the server in its config first."
     )
 
 
@@ -1124,6 +1136,16 @@ def _configured_pin_server_names(extra_config: str | None, config_only: bool) ->
     return {server.name for server in servers} | rejected
 
 
+def _echo_stale(stale: list[StalePinStatus]) -> None:
+    """Each name complete and on a line of its own: a wrapped or cut one can be taken for another pin."""
+    for status in stale:
+        click.echo(ascii(status.server_name))
+        last_pin = _datetime_or_unknown(status.newest_pinned_at)
+        click.echo(
+            f"    {status.tool_count} tool(s), last pin {last_pin}, age {_pin_age(status.newest_pinned_at)}"
+        )
+
+
 def _render_pin_stale(
     store: object, json_status: bool, extra_config: str | None = None, config_only: bool = False
 ) -> None:
@@ -1168,25 +1190,7 @@ def _render_pin_stale(
         console.print("[green]No stale server baselines found.[/green]")
         return
 
-    from rich.table import Table
-
-    table = Table(show_header=True)
-    table.add_column("Server", style="cyan")
-    table.add_column("Tools", justify="right")
-    table.add_column("Last pin")
-    table.add_column("Age")
-    table.add_column("Suggested action")
-
-    for status in stale:
-        table.add_row(
-            terminal_safe(ascii(status.server_name)),
-            terminal_safe(str(status.tool_count)),
-            terminal_safe(_datetime_or_unknown(status.newest_pinned_at)),
-            terminal_safe(_pin_age(status.newest_pinned_at)),
-            terminal_safe(status.remediation),
-        )
-
-    console.print(table)
+    _echo_stale(stale)
     console.print("[yellow]Review only; no pins were changed.[/yellow]")
     click.echo(
         "Remove one with `mcp-audit pin --clear NAME`. A name that is hard to type also works as shown "
@@ -1206,11 +1210,12 @@ def _render_pin_clear_stale(
     assert isinstance(store, PS)
     discovered_names = _configured_pin_server_names(extra_config, config_only)
     stale = store.stale_baselines(discovered_names)
-    removed_names = [status.server_name for status in stale] if apply_clear else []
-
-    if apply_clear:
-        for server_name in removed_names:
-            store.remove_server(server_name)
+    removed_names: list[str] = []
+    for status in stale if apply_clear else []:
+        if store.remove_server(status.server_name, listed_as=status):
+            removed_names.append(status.server_name)
+        else:
+            click.echo(f"Left out {status.server_name!a}: its pin changed after it was listed.", err=True)
 
     if json_status:
         import json
@@ -1246,23 +1251,7 @@ def _render_pin_clear_stale(
         console.print("[green]No stale server baselines found.[/green]")
         return
 
-    from rich.table import Table
-
-    table = Table(show_header=True)
-    table.add_column("Server", style="cyan")
-    table.add_column("Tools", justify="right")
-    table.add_column("Last pin")
-    table.add_column("Age")
-
-    for status in stale:
-        table.add_row(
-            terminal_safe(ascii(status.server_name)),
-            terminal_safe(str(status.tool_count)),
-            terminal_safe(_datetime_or_unknown(status.newest_pinned_at)),
-            terminal_safe(_pin_age(status.newest_pinned_at)),
-        )
-
-    console.print(table)
+    _echo_stale(stale)
 
     if not apply_clear:
         console.print("[yellow]Review complete; no pins were changed. Rerun with --apply to clear.[/yellow]")

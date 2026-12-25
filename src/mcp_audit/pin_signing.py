@@ -511,10 +511,10 @@ def record_signature_requirement(
         _write_json(trusted_keys_path, data)
 
 
-def forget_server(server_name: str, trusted_keys_path: Path = DEFAULT_TRUSTED_KEYS_PATH) -> None:
-    """Drop a server's signing expectation and rollback history after an explicit clear."""
+def forget_server(server_name: str, trusted_keys_path: Path = DEFAULT_TRUSTED_KEYS_PATH) -> bool:
+    """Drop a server's signing expectation and rollback history after an explicit clear. False if none."""
     if _read_trust_json(trusted_keys_path) is None:
-        return
+        return False
     with _trusted_store_lock(trusted_keys_path):
         data = _read_trust_data(trusted_keys_path)
         servers = data.get("servers")
@@ -523,6 +523,8 @@ def forget_server(server_name: str, trusted_keys_path: Path = DEFAULT_TRUSTED_KE
         if server_name in servers:
             del servers[server_name]
             _write_json(trusted_keys_path, data)
+            return True
+    return False
 
 
 def _create_keypair(key_dir: Path) -> GeneratedKey:

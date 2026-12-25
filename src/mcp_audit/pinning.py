@@ -137,6 +137,18 @@ class _NoAliasSafeDumper(yaml.SafeDumper):
 _NoAliasSafeDumper.add_representer(str, _NoAliasSafeDumper.represent_str)
 
 
+def _dump(data: dict[str, Any]) -> str:
+    return yaml.dump(data, Dumper=_NoAliasSafeDumper, default_flow_style=False, allow_unicode=True)
+
+
+def comes_back_unchanged(name: str) -> bool:
+    """Whether a pin file can hold this server name exactly."""
+    try:
+        return bool(yaml.load(_dump({name: None}), Loader=_NoAliasSafeLoader) == {name: None})  # noqa: S506
+    except yaml.YAMLError:
+        return False
+
+
 def _describe_parse_error(exc: Exception) -> str:
     """Sanitized, secret-safe description of a pin file parse failure.
 
@@ -1107,8 +1119,10 @@ class PinStore:
 
         return findings
 
-    def remove_server(self, server_name: str) -> None:
-        """Remove all pins for a server and forget its signing expectation.
+    def remove_server(self, server_name: str, *, listed_as: StalePinStatus | None = None) -> bool:
+        """Remove all pins for a server and forget its signing expectation. False if there was neither.
+
+        With ``listed_as`` a pin that changed since it was listed is left alone; the result is False.
 
         An explicit clear is the authorized recovery path for a signed baseline
         that was deleted or damaged. The separate expectation is dropped only
@@ -1119,6 +1133,8 @@ class PinStore:
 
         with _file_lock(self._path):
             self._data = self._load(strict=True)
+            if listed_as is not None and listed_as not in self.stale_baselines(set()):
+                return False
             self._check_manifest_writable(removing=server_name)
             servers: dict[str, Any] = self._data.get("servers", {})
             removed = servers.pop(server_name, None)
@@ -1134,7 +1150,8 @@ class PinStore:
             if removed is not None or listed:
                 self._write()
             self._reset_verification()
-            forget_server(server_name, self._trusted_keys_path)
+            expected = forget_server(server_name, self._trusted_keys_path)
+            return removed is not None or listed or expected
 
     def pinned_servers(self) -> list[str]:
         """Return list of server names that have pins."""
@@ -1377,14 +1394,7 @@ class PinStore:
         """Write pin data atomically (tmp file → rename)."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_suffix(".yaml.tmp")
-        tmp.write_text(
-            yaml.dump(
-                self._data,
-                Dumper=_NoAliasSafeDumper,
-                default_flow_style=False,
-                allow_unicode=True,
-            )
-        )
+        tmp.write_text(_dump(self._data), encoding="utf-8")
         tmp.rename(self._path)
 
     def _parse_datetime(self, value: object) -> datetime | None:

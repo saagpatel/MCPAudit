@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ from click.testing import CliRunner
 
 from mcp_audit import cli, pin_signing
 from mcp_audit.connector import ServerConnector
+from mcp_audit.discovery import discover_all_configs
 from mcp_audit.models import ServerAudit, ServerConfig, ToolInfo
 from mcp_audit.pinning import PinStore
 
@@ -63,10 +65,10 @@ def _alone(home: Path, *args: str) -> tuple[int, str]:
         "a\udcff",
         "a\u0085b",
         "a\u2028b",
-        "a\u00a0b",
         "a\nb",
         "a" * 1001,
         "\U0001f600" * 251,
+        "\U0010ffff" * 110,
     ],
     ids=ascii,
 )
@@ -95,7 +97,16 @@ def test_a_name_that_cannot_be_kept_exactly_is_skipped(home: Path, name: str) ->
         "<<",
         "~",
     ]
-    + ["a: b # c", 'it\'s "x" \\x85', "[bold]x[/bold]"],
+    + ["a: b # c", 'it\'s "x" \\x85', "[bold]x[/bold]"]
+    + [
+        "a\u00a0b",
+        "a\u3000b",
+        "a\u200cb",
+        "\U0001f468\u200d\U0001f4bb",
+        "\ufeffa",
+        "a\u202eb",
+        "\U0010ffff" * 250,
+    ],
     ids=ascii,
 )
 def test_a_name_that_is_taken_comes_back_unchanged(home: Path, name: str) -> None:
@@ -151,10 +162,69 @@ def test_the_list_clear_and_apply_agree_on_the_exact_name(home: Path) -> None:
     assert sorted(_store(home).pinned_servers()) == ["ab", "kept"]
 
 
-def test_the_exact_name_goes_before_the_shown_form(home: Path) -> None:
+def test_a_text_that_matches_two_pins_or_none_removes_nothing(home: Path) -> None:
     _store(home).pin_server("'kept'", [ToolInfo(name="t")])
-    assert _pin(home, "--clear", "'kept'")[0] == 0
+    before = (home / "pins.yaml").read_bytes()
+    code, out = _pin(home, "--clear", "'kept'")
+    assert code == 1 and "Two pins match: \"'kept'\" and 'kept'" in out
+    code, out = _pin(home, "--clear", "'github-enterpr...")
+    assert code == 1 and "No pin matches" in out and "Removed" not in out
+    assert (home / "pins.yaml").read_bytes() == before
+    assert _pin(home, "--clear", ascii("'kept'"))[0] == 0
     assert _store(home).pinned_servers() == ["kept"]
+    assert _pin(home, "--clear", "kept")[0] == 0 and not _store(home).pinned_servers()
+
+
+@pytest.mark.parametrize("action", ["--stale", "--clear-stale"])
+def test_every_name_is_shown_complete_on_its_own_line(
+    home: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    monkeypatch.setenv("COLUMNS", "40")
+    names = [
+        "deploy helper  production",
+        "github-enterprise-prod",
+        "github-enterprise-test",
+        "\u5929\u6c17" * 40,
+    ]
+    for name in ("deploy helper production", *names):
+        _store(home).pin_server(name, [ToolInfo(name="t")])
+    _config(home, "kept", "deploy helper production")
+    args = ["pin", action, "--pin-file", str(home / "pins.yaml")]
+    lines = CliRunner().invoke(cli.main, args).stdout.splitlines()
+    assert [line for line in lines if line.startswith("'")] == [ascii(name) for name in names]
+    for name in names:
+        assert _pin(home, "--clear", ascii(name))[0] == 0
+    assert set(_store(home).pinned_servers()) == {"kept", "deploy helper production"}
+
+
+def test_a_pin_made_anew_after_the_list_stays(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("again", "gone"):
+        _store(home).pin_server(name, [ToolInfo(name="t")])
+    _config(home, "kept")
+
+    def read(*args: object, **kwargs: object) -> list[ServerConfig]:
+        _store(home).pin_server("again", [ToolInfo(name="t")])
+        return discover_all_configs(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("mcp_audit.pin_cli.discover_all_configs", read)
+    result = CliRunner().invoke(
+        cli.main, ["pin", "--clear-stale", "--apply", "--json", "--pin-file", str(home / "pins.yaml")]
+    )
+    assert result.exit_code == 0 and json.loads(result.stdout)["removed_servers"] == ["gone"]
+    assert "Left out 'again'" in result.stderr
+    assert sorted(_store(home).pinned_servers()) == ["again", "kept"]
+
+
+def test_the_pin_file_is_utf_8_in_every_locale(home: Path) -> None:
+    code = (
+        "import sys; from pathlib import Path; from mcp_audit.models import ToolInfo; "
+        "from mcp_audit.pinning import PinStore; "
+        "PinStore(Path(sys.argv[1]), trusted_keys_path=Path(sys.argv[1] + '.keys'), unsigned=True)"
+        ".pin_server(chr(233), [ToolInfo(name='t')])"
+    )
+    latin = os.environ | {"LC_ALL": "en_US.ISO8859-1", "PYTHONUTF8": "0"}
+    subprocess.run([sys.executable, "-c", code, str(home / "latin.yaml")], env=latin, check=True)
+    assert PinStore(home / "latin.yaml").pinned_servers() == ["\u00e9"]
 
 
 @pytest.mark.parametrize("command", ["x", "says-it-twice"])
