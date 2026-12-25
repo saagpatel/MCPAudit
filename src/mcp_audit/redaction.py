@@ -1382,7 +1382,19 @@ def _swallowed_delimiter_edits(
             yield min(anchors), token_ends[index], _REDACTED
 
 
-_SINGLE_SLASH_URL = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]{1,30}):/(?=[^/\n])")
+# Tried only where such a stretch of letters starts, so the search stays linear.
+_SINGLE_SLASH = re.compile(r"(?<![A-Za-z0-9+.-])([A-Za-z0-9+.-]+):/(?=[^/])")
+_SCHEME = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]+\Z")
+
+
+def _restore_slashes(line: str) -> str:
+    """Give ``https:/`` its second slash back where a user, query or fragment follows."""
+    last = max(map(line.rfind, "@?#"))
+
+    def restored(url: re.Match[str]) -> str:
+        return f"{url[0]}/" if url.end() < last and _SCHEME.search(line, *url.span(1)) else url[0]
+
+    return _SINGLE_SLASH.sub(restored, line)
 
 
 def redact_text(value: str) -> str:
@@ -1397,14 +1409,14 @@ def one_line(text: str) -> str:
     ``Path`` turns ``https://`` into ``https:/``, which would hide the user, query
     or fragment of a URL from the redaction.
     """
-    last = max(map(text.rfind, "@?#"))
-    text = _SINGLE_SLASH_URL.sub(lambda url: f"{url[1]}://" if url.end() < last else url[0], text)
+    text = "\n".join(map(_restore_slashes, text.split("\n")))
     return "".join(
         char if char.isprintable() else char.encode("unicode_escape").decode() for char in redact_text(text)
     )
 
 
 _COLON = re.compile(":|%3a", re.IGNORECASE)
+_WINDOWS_ANCHOR = re.compile(r"[A-Za-z]:(?=[\\/])|\\\\")
 
 
 def one_line_path(path: str | Path) -> str:
@@ -1418,14 +1430,20 @@ def one_line_path(path: str | Path) -> str:
 
 
 def report_path(path: str | Path) -> str:
-    """A path for a report: exact, but without a login such as ``user:password@`` in a folder name."""
-    parts = str(path).split("/")
+    """A path for a report: exact, but without a login such as ``user:password@`` in a folder name.
+
+    A Windows path is recognized by its start, because another system can read its report.
+    """
+    text = str(path)
+    windows = _WINDOWS_ANCHOR.match(text)
+    anchor = windows[0] if windows else ""
+    parts = re.split(r"([\\/])" if windows else "(/)", text[len(anchor) :])
     for index, part in enumerate(parts):
-        before, at, after = part.rpartition("@")
-        colon = _COLON.search(before, len(os.path.splitdrive(before)[0]))
-        if at and colon and colon.end() < len(before):
+        before, _, after = part.rpartition("@")
+        colon = _COLON.search(before)
+        if colon and colon[0] != before:
             parts[index] = f"{_REDACTED}@{after}"
-    return "/".join(parts)
+    return anchor + "".join(parts)
 
 
 def one_line_error(exc: Exception, *paths: Path | None) -> str:

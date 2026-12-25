@@ -20,6 +20,7 @@ OUTPUTS = [
     "inspect --include-discovered",
     "inspect --include-discovered --json --output-json 1",
     "inspect --config .mcp.json",
+    f"inspect --config {'s' * 40}://host/x?key=made-up-password",
     "check --include-discovered --details",
     "check --include-discovered --json --output-json 1 --sarif 2 --html 3",
     "check --include-discovered --verbose --sarif 1 --sarif-profile extended",
@@ -39,6 +40,7 @@ OUTPUTS = [
     [
         ("me:made-up'password@host", False),
         ("me%3Amade-up'password@host", False),
+        ("login:@host", False),
         ("a@b", True),
         ("10:30/a@b", True),
         ("build:debug/packages/@scope", True),
@@ -49,20 +51,18 @@ def test_only_a_login_is_left_out_of_a_shown_config_path(
 ) -> None:
     async def awatch(*_: str, **__: object) -> AsyncIterator[object]:
         if not seen:
-            seen.append(
-                config.write_text(json.dumps({**SERVER, "projects": {str(place): SERVER, long_key: SERVER}}))
-            )
+            seen.append(config.write_text(json.dumps({**SERVER, "projects": {str(place): SERVER, **others}})))
             yield set()
 
     seen: list[int] = []
     place = tmp_path / folder
-    long_key = f"/{'d/' * 600}{folder}"
+    others = {f"/{'d/' * 600}{folder}": SERVER, f"C:\\work\\{folder}": SERVER}
     (place / ".vscode").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(place))
     monkeypatch.chdir(place)
     monkeypatch.setitem(sys.modules, "watchfiles", SimpleNamespace(awatch=awatch))
     config = place / ".claude.json"
-    config.write_text(json.dumps({**SERVER, "projects": {long_key: SERVER}}))
+    config.write_text(json.dumps({**SERVER, "projects": others}))
     (place / ".mcp.json").write_text(json.dumps(SERVER))
     (place / ".vscode" / "mcp.json").write_text("{broken")
     (place / "empty.json").write_text("{}")
@@ -78,9 +78,12 @@ def test_only_a_login_is_left_out_of_a_shown_config_path(
     text = "".join(shown).replace("\n", "")
     # The change lines of watch follow the stricter rule for messages.
     assert ("<redacted>@" in text) <= (not exact or command.startswith("watch"))
-    if "--config ." not in command and "empty" not in command:
+    if "--config" not in command or "{place}" in command:
         name = ".mcp.json" if "{place}" in command else ".vscode/mcp.json"
         assert f"{tmp_path}/{folder if exact else '<redacted>@host'}/{name}" in text
+    if command == "serve":
+        windows = "C:\\work\\" + (folder if exact else "<redacted>@host")
+        assert windows in [audit["server"]["project_path"] for audit in json.loads(text)["audits"]]
     refused = CliRunner().invoke(main, ["check", "--include-discovered", "--output-json", ".mcp.json"])
     assert refused.exit_code == 2 and json.loads((place / ".mcp.json").read_text()) == SERVER
 
