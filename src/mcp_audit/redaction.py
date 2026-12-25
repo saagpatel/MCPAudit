@@ -1413,6 +1413,12 @@ def one_line_path(path: str | Path) -> str:
     return one_line(text)
 
 
+def report_path(path: str | Path) -> str:
+    """A config path for a report: exact, unless it can hold a login such as ``user:password@``."""
+    text = str(path)
+    return one_line_path(text) if ":" in os.path.splitdrive(text.rpartition("@")[0])[1] else text
+
+
 def one_line_error(exc: Exception, *paths: Path | None) -> str:
     """The text of an exception for one message line; its own path and ``paths`` lose a login."""
     text = str(exc)

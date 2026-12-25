@@ -20,7 +20,7 @@ from mcp_audit.checkup import generate_card, load_previous, sticker
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import ClientType, ScanWarning
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
-from mcp_audit.redaction import one_line_error, one_line_path
+from mcp_audit.redaction import one_line_error, one_line_path, report_path
 from mcp_audit.report import ReportGenerator
 from mcp_audit.review_discovery import review_sources, server_identity
 from mcp_audit.terminal_summary import summary_console
@@ -209,7 +209,7 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
 
 def _print_sources(out: Console, paths: list[tuple[str, str]]) -> None:
     for path, status in paths:
-        out.print(terminal_safe(f"{status}: {path}"))
+        out.print(terminal_safe(f"{status}: {report_path(path)}"))
     out.print("Unsupported source: Codex (no adapter). No recursive search or config includes.")
     out.print("Project and workstation entries are listed separately; no client precedence is inferred.")
 
@@ -731,7 +731,7 @@ def inspect(
                 }
                 for server in sources.servers
             ],
-            "sources": [{"path": path, "status": status} for path, status in sources.paths],
+            "sources": [{"path": report_path(path), "status": status} for path, status in sources.paths],
             "diagnostics": len(sources.errors),
         },
         indent=2,

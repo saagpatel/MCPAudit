@@ -86,6 +86,8 @@ def test_parse_config_accepts_both_string_and_dict() -> None:
     from_str = parse_config(json.dumps(_REMOTE_CONFIG))
     assert len(from_dict) == len(from_str) == 1
     assert from_dict[0].name == from_str[0].name == "weather"
+    odd = {"s": {"command": "x", "extension": {1: 2, "timeout": 3}}}
+    assert parse_config({"mcpServers": odd})[0].name == "s"
 
 
 def test_parse_config_rejects_non_object_input() -> None:

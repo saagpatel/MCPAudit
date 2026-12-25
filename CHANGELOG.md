@@ -41,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   config cannot be read, one behind a link to a disk that isn't connected included. It
   also keeps the baseline of a rejected entry. A missing config still cannot be noticed.
 - Discovery and `check` report a config that cannot be read once and in the same words,
-  such as `unreadable config file: PermissionError`. Plain `check` said `unreadable config`.
+  such as `unreadable config file: PermissionError`, without a login that is part of its path.
 - In a discovered config, a server map that is `null`, a Cursor or VS Code file with only
   comments and an empty VS Code `settings.json` count as no servers.
 - `check --project` run from the home directory reads `~/.vscode/mcp.json` too.

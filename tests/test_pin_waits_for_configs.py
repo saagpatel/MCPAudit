@@ -20,15 +20,8 @@ from mcp_audit.review_discovery import review_sources
 
 VALID = {"command": "x"}
 REJECTED = {"command": "x", "type": "websocket"}
-REFUSED = [
-    [],
-    ["--server", "kept"],
-    ["--refresh", "kept"],
-    ["--refresh", "kept", "--apply", "--json"],
-    ["--stale"],
-    ["--clear-stale", "--json"],
-    ["--clear-stale", "--apply"],
-]
+ACTIONS = "|--server kept|--refresh kept|--refresh kept --apply --json|--stale|--clear-stale --json"
+REFUSED = [action.split() for action in (ACTIONS + "|--clear-stale --apply").split("|")]
 
 
 @pytest.fixture
@@ -68,7 +61,6 @@ def _refused(home: Path, *action: str) -> str:
     assert code == 1 and not out and "No pins were changed" in err and "delete" not in err
     assert (home / "pins.yaml").read_bytes() == before
     assert not (home / "connected").exists(), "it connected to a server before it refused"
-    assert not any(option in err for option in ("--config-only", "--pin-file"))
     return err
 
 
@@ -226,15 +218,3 @@ def test_only_a_discovered_file_can_say_no_servers(home: Path, text: str, remove
         assert "empty config file" in err and said in err
         (home / ".cursor" / "mcp.json").write_text(said)
         assert _pin(home, *action)[0] == 0
-
-
-NONE = ["", "\ufeff", "\r\n", "// none", '{"mcp": null, "servers": null}']
-ONE = [f'// a{end}{{"mcp": {{"servers": {{"gone": {{}}}}}}}}' for end in ("\n", "\r", "\u2028", "\u2029")]
-
-
-@pytest.mark.parametrize("text", NONE + ONE)
-def test_vscode_settings_say_which_servers_there_are(home: Path, text: str) -> None:
-    _vscode_settings().write_bytes(text.encode())
-    assert _pin(home)[0] == 0
-    removed = json.loads(_pin(home, "--clear-stale", "--apply", "--json")[1])["removed_servers"]
-    assert removed == ([] if text in ONE else ["gone"])

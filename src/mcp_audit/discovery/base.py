@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from mcp_audit.models import ClientType, ServerConfig
-from mcp_audit.redaction import one_line_path
+from mcp_audit.redaction import one_line_path, report_path
 from mcp_audit.terminal_text import TerminalSafeLogFilter
 
 logger = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ class ConfigParseError(Exception):
         finding_type: str = "config_parse_failure",
         server_name: str | None = None,
     ) -> None:
-        self.path = path
+        self.path = path = report_path(path)  # to be shown, not opened
         self.client = client
         self.reason = reason
         self.finding_type = finding_type
@@ -60,10 +60,7 @@ def record_issue(issue: ConfigParseError, parse_errors: list[ConfigParseError] |
 
 
 def present(path: Path) -> bool:
-    """Whether something is there. A location that may not be looked at counts as present.
-
-    Reading it then records why it cannot be read. Links that lead in a circle lead nowhere.
-    """
+    """Whether something is there, or may not be looked at: reading it then records why."""
     try:
         path.stat()
     except OSError as exc:
@@ -77,10 +74,7 @@ def _broken_link(path: Path) -> Path | None:
 
 
 def unread_reason(path: Path) -> str | None:
-    """Why a config that was not found may still be one, or None if there is plainly nothing.
-
-    A link counts even if its target is there by now: the servers on it were still not read.
-    """
+    """Why a config that was not found may still be one (a link even if it works by now), or None."""
     if os.path.islink(path):
         return "it is a link whose target was not found"
     if link := _broken_link(path):

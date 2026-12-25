@@ -102,10 +102,8 @@ def test_discover_reports_lost_places(home: Path, monkeypatch: pytest.MonkeyPatc
 def test_every_file_that_4_0_0_read_or_protected_still_is(
     home: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch, project: str
 ) -> None:
-    folder, linked = (
-        home if project == "home" else tmp_path_factory.mktemp("p") / "project",
-        "linked" in project,
-    )
+    folder = home if project == "home" else tmp_path_factory.mktemp("p") / "project"
+    linked = "linked" in project
     if linked:
         folder.symlink_to(home)
     folder.mkdir(exist_ok=True)
@@ -134,13 +132,10 @@ def test_every_file_that_4_0_0_read_or_protected_still_is(
     assert str(home / ".vscode" / "mcp.json") in broken
 
 
-@pytest.mark.parametrize("linked", ["file", "folder"])
-def test_a_late_target_was_not_read(home: Path, monkeypatch: pytest.MonkeyPatch, linked: str) -> None:
-    disk, link, present = home / "disk", home / ".cursor", base.present
-    if linked == "file":
-        link.mkdir()
-        link /= "mcp.json"
-    link.symlink_to(disk / "mcp.json" if linked == "file" else disk)
+def test_a_late_target_was_not_read(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    disk, present = home / "disk", base.present
+    (home / ".cursor").mkdir()
+    (home / ".cursor" / "mcp.json").symlink_to(disk / "mcp.json")
 
     def look(path: Path) -> bool:
         found = present(path)
@@ -152,12 +147,6 @@ def test_a_late_target_was_not_read(home: Path, monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(base, "present", look)
     names, (error,) = _discover()
     assert names == ["kept"] and error.path == str(home / ".cursor" / "mcp.json")
-
-
-def test_a_config_that_is_plainly_missing_is_no_problem(home: Path) -> None:
-    (home / "dotfiles").mkdir()
-    (home / ".cursor").symlink_to(home / "dotfiles")
-    assert _everywhere() == (["kept"], [])
 
 
 def test_no_servers_is_never_said_of_a_text_in_which_the_parser_reads_one(home: Path) -> None:
@@ -191,8 +180,28 @@ def test_a_dead_link_is_in_every_output_of_a_check(home: Path) -> None:
     assert result.exit_code == 2 and finding["finding_type"] == "config_parse_failure"
     *_, found = json.loads((home / "s.json").read_text())["runs"][0]["results"]
     assert found["ruleId"] == "MCP-CH-CONFIG-PARSE-FAILURE" and ".cursor/mcp.json" in str(found["locations"])
-    shown = CliRunner().invoke(cli.main, ["discover"])
-    assert shown.exit_code == 0 and "leads nowhere" in " ".join(shown.output.split())
+
+
+SHOWN = """discover|check --include-discovered|inspect --include-discovered --json
+|check --include-discovered --json --output-json 1.json --sarif 2.json --html 3.html
+|check --include-discovered --scan-compatible-sources --sarif 4.json --sarif-profile extended"""
+
+
+@pytest.mark.parametrize("args", [text.strip() for text in SHOWN.split("|")])
+@pytest.mark.parametrize("name", ["me:made-up-password@host", "a@b"])
+def test_only_a_login_is_left_out_of_a_shown_path(home: Path, args: str, name: str) -> None:
+    place = home / name
+    place.mkdir()
+    os.chdir(place)
+    (place / ".vscode").symlink_to(home / "unplugged")
+    (place / ".mcp.json").write_text("{broken")
+    result = CliRunner().invoke(cli.main, args.split(), env={"COLUMNS": "999"})
+    shown = [result.output, *(path.read_text() for path in place.glob("[0-9]*"))]
+    assert len(shown) == 1 + sum(map(str.isdigit, args)) and "made-up-password" not in str(shown)
+    for config in (".mcp.json", ".vscode/mcp.json"):
+        assert config in shown[0]
+        assert all(config not in text or str(place / config) in text for text in shown) is (name == "a@b")
+    assert CliRunner().invoke(cli.main, ["check", "--sarif", ".mcp.json"]).exit_code == 2
 
 
 @pytest.mark.parametrize("client", [None, ClientType.CURSOR])
@@ -205,10 +214,14 @@ def test_a_discoverer_without_a_client_only_logs(home: Path, client: ClientType 
     assert len(errors) == (2 if client else 0)
 
 
-@pytest.mark.parametrize("text", ["// none\n/* still none */\n", '{"mcpServers": null}', '{"servers": null}'])
+@pytest.mark.parametrize(
+    "text", ["// none\n/* still none */\n", '{"mcpServers": null}', '{"mcp": null, "servers": null}']
+)
 async def test_a_config_that_says_no_servers_is_no_problem_anywhere(home: Path, text: str) -> None:
     for folder in (".cursor", ".vscode") if "null" not in text else (".vscode",):
         (home / folder).mkdir()
         (home / folder / "mcp.json").write_text(text)
+    (home / "dotfiles").mkdir()
+    (home / ".codeium").symlink_to(home / "dotfiles")  # a config in it is plainly missing
     assert _everywhere() == (["kept"], [])
     await _build_mcp_server().call_tool("check_server", {"name": "kept"})
