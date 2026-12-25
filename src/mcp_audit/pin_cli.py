@@ -31,7 +31,7 @@ from mcp_audit.models import (
     ServerAudit,
     ServerConfig,
 )
-from mcp_audit.redaction import redact_text
+from mcp_audit.redaction import one_line_path, redact_text
 from mcp_audit.report import error_console
 from mcp_audit.terminal_text import strip_controls, terminal_safe
 
@@ -682,8 +682,7 @@ def _refuse_unread(problems: list[str]) -> None:
         text = "\n  ".join(terminal_safe(redact_text(problem)).plain for problem in problems)
         raise click.ClickException(
             "Not every config was read in full, so it is not known which servers there are. "
-            f"No pins were changed.\n  {text}\n"
-            f"Repair this first.{advice}"
+            f"No pins were changed.\n  {text}\nRepair this first.{advice}"
         )
 
 
@@ -703,13 +702,13 @@ def _read_configs(
             problems.append(str(exc))
     # The name of a rejected entry is known, so it takes out only that name.
     problems += [
-        f"{e.path}: {e.reason}"
+        f"{one_line_path(e.path)}: {e.reason}"
         for e in errors
         if e.finding_type != "malformed_server_entry" and may_hide_servers(e.finding_type, e.reason)
     ]
     _refuse_unread(problems)
-    names = {error.server_name for error in errors if error.finding_type == "malformed_server_entry"}
-    return servers, errors, {name for name in names if name is not None}
+    rejected = [e.server_name for e in errors if e.finding_type == "malformed_server_entry"]
+    return servers, errors, {name for name in rejected if name is not None}
 
 
 def _select_for_pins(

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from mcp_audit.models import ClientType, ServerConfig
+from mcp_audit.redaction import one_line_path
 from mcp_audit.terminal_text import TerminalSafeLogFilter
 
 logger = logging.getLogger(__name__)
@@ -83,9 +84,9 @@ def unread_reason(path: Path) -> str | None:
     if os.path.islink(path):
         return "it is a link whose target was not found"
     if link := _broken_link(path):
-        return f"a link on its path leads nowhere: {link}"
+        return f"a link on its path leads nowhere: {one_line_path(link)}"
     if not (nearest := next(p for p in path.parents if os.path.lexists(p))).is_dir():
-        return f"there is no folder at {nearest}"
+        return f"there is no folder at {one_line_path(nearest)}"
     return "it appeared while the configs were being read" if present(path) else None
 
 

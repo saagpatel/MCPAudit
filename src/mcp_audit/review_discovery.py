@@ -14,6 +14,7 @@ from mcp_audit.discovery._entry import parse_server_map
 from mcp_audit.discovery.base import ConfigParseError, present, unread_reason
 from mcp_audit.discovery.claude_code import parse_mapping
 from mcp_audit.models import ClientType, ScanWarning, ServerConfig
+from mcp_audit.redaction import one_line_path
 
 MAX_CONFIG_BYTES = 1_048_576
 MAX_DEPTH = 64
@@ -36,7 +37,7 @@ class _SourceLimitError(ValueError):
 def _skipped(path: Path, reason: str) -> ScanWarning:
     return ScanWarning(
         code="review_source_skipped",
-        message=f"Review source skipped: {path}: {reason}. "
+        message=f"Review source skipped: {one_line_path(path)}: {reason}. "
         "Review the source limits; this source was not audited.",
         check="config_health",
     )
@@ -191,12 +192,12 @@ def review_sources(
     """
     sources = ReviewSources()
     project = Path(os.path.abspath(project or Path.cwd()))
-    # Only the first of two equal paths is the project's; run from home, the other is the user's own.
-    moved = {Path.cwd() / name: project / name for name in (".mcp.json", ".vscode/mcp.json")}
     candidates: list[tuple[Path, ClientType, bool]] = []
     if config is not None:
         candidates.append((config, ClientType.CLAUDE_CODE, True))
     if config is None or include_discovered:
+        # Only the first of two equal paths is the project's; run from home, the other is the user's own.
+        moved = {Path.cwd() / name: project / name for name in (".mcp.json", ".vscode/mcp.json")}
         selected_clients = clients or tuple(_DISCOVERERS)
         for client, discoverer in _DISCOVERERS.items():
             if client not in selected_clients:
@@ -217,7 +218,8 @@ def review_sources(
             unread = unread_reason(path)
             if unread:
                 sources.errors.append(ConfigParseError(str(path), client, unread))
-                sources.warnings.append(_skipped(path, unread))
+                if unread.startswith(("it is a link", "a link")):  # links are one of review's limits
+                    sources.warnings.append(_skipped(path, unread))
             sources.paths.append((str(path), f"skipped: {unread}" if unread else "absent"))
             continue
         try:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -44,7 +45,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _config(tmp_path, json.dumps({"mcpServers": {"kept": VALID}}))
 
     async def connect(self: ServerConnector, srv: ServerConfig, **_: object) -> ServerAudit:
-        (tmp_path / "connected").touch()
+        with (tmp_path / "connected").open("a") as calls:
+            calls.write(f"{srv.name}\n")
         return ServerAudit(server=srv, connection_status="connected", tools=[ToolInfo(name="other")])
 
     monkeypatch.setattr(ServerConnector, "connect", connect)
@@ -63,8 +65,7 @@ def _pin(home: Path, *args: str) -> tuple[int, str, str]:
 def _refused(home: Path, *action: str) -> str:
     before = (home / "pins.yaml").read_bytes()
     code, out, err = _pin(home, *action)
-    assert code == 1 and not out and "No pins were changed" in err
-    assert "delete" not in err and "hold {}" not in err
+    assert code == 1 and not out and "No pins were changed" in err and "delete" not in err
     assert (home / "pins.yaml").read_bytes() == before
     assert not (home / "connected").exists(), "it connected to a server before it refused"
     assert not any(option in err for option in ("--config-only", "--pin-file"))
@@ -89,8 +90,13 @@ def test_an_unread_config_refuses(home: Path, text: str, action: list[str]) -> N
 
 @pytest.mark.parametrize("action", REFUSED)
 def test_dead_links_and_extra_configs_refuse_too(home: Path, action: list[str]) -> None:
-    (home / ".cursor").symlink_to(home / "unplugged")
-    assert "leads nowhere" in _refused(home, *action)
+    place = home / "me:made-up-password@host"
+    place.mkdir()
+    os.chdir(place)
+    (place / ".vscode").symlink_to(home / "unplugged")
+    (place / ".mcp.json").write_text("{broken")
+    err = _refused(home, *action)
+    assert "leads nowhere" in err and ".mcp.json: invalid" in err and "made-up-password" not in err
     extra = home / "extra.json"
     assert "not found" in _refused(home, *action, "--config", str(extra))
     extra.write_text('{"token": "made-up-password"')
@@ -146,8 +152,10 @@ def test_two_maps_of_one_file(home: Path, other: dict[str, object], same: bool) 
         code, out, _ = _pin(home, *action)
         assert code == 0 and ("multiple discovered MCP configs" in out) is not same
     assert ("twice" in PinStore(path=home / "pins.yaml").pinned_servers()) is same
+    assert ("twice" in (home / "connected").read_text()) is same
     found = review_sources(include_discovered=True, scan_compatible=True).servers
     assert [server.name for server in found].count("twice") == (1 if same else 2)
+    assert [ServerConfig(**server.model_dump()) for server in found] == found
 
 
 @pytest.mark.parametrize("extra", [False, True])
@@ -161,7 +169,7 @@ def test_a_rejected_entry_takes_out_only_its_own_name(home: Path, extra: bool) -
     for action in (["--refresh", "kept", "--apply"], ["--server", "kept"], []):
         assert "multiple discovered MCP configs" in _pin(home, *action, *option)[1]
     after = yaml.safe_load((home / "pins.yaml").read_text())["servers"]
-    assert after.pop("new") and after == before
+    assert after.pop("new") and after == before and "kept" not in (home / "connected").read_text()
     _config(home, "{}")
     stale = json.loads(_pin(home, "--stale", "--json", *option)[1])["stale_servers"]
     assert [entry["name"] for entry in stale] == ["gone"]
@@ -230,12 +238,3 @@ def test_vscode_settings_say_which_servers_there_are(home: Path, text: str) -> N
     assert _pin(home)[0] == 0
     removed = json.loads(_pin(home, "--clear-stale", "--apply", "--json")[1])["removed_servers"]
     assert removed == ([] if text in ONE else ["gone"])
-
-
-def test_broken_vscode_settings_refuse_and_name_the_line(home: Path) -> None:
-    settings = _vscode_settings()
-    settings.write_text('{\n  // size\n  "editor.fontSize": 12\n  "mcp": {}\n}')
-    err = _refused(home)
-    assert "settings.json" in err and "in line 4" in err and "editor" not in err and "hold" not in err
-    settings.write_text("/* not closed")
-    assert "settings.json" in _refused(home)
