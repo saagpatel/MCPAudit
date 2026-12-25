@@ -115,7 +115,7 @@ Understanding what MCPAudit does and does not do is important for evaluating its
 - Bare `mcp-audit` and `check` review configs statically. Legacy `scan` never connects; it refuses connecting forms with exit 2. `check --connect --server CLIENT:SCOPE:NAME` connects to the one server you name, also when it comes from a project config: naming it is the permission. `check --connect-all` connects to workstation servers, and to project servers only with `--connect-project-configs`. `pin` and `watch` connect to workstation servers by default (`watch --skip-connect` does not). `serve` lookup tools connect only when a call says `connect=true`
 - For stdio servers, starts the configured server command with timeout guards; for HTTP/SSE servers, opens a client connection to the configured URL
 - Scores permission risk and flags potential prompt injection patterns in tool, prompt, and resource text
-- Detects schema drift across capability declarations with `mcp-audit pin` and `check --pin-check`
+- Detects changed tool schemas: `mcp-audit pin` saves a baseline, and `check --connect --server CLIENT:SCOPE:NAME --pin-check` compares the server with it. Without a connection there is nothing to compare, and the pin check does not run
 - Supports `--skip-connect` for config-only review when you do not want MCPAudit to spawn or connect to audited servers
 
 ### What MCPAudit does not do

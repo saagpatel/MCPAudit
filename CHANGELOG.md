@@ -71,7 +71,7 @@ before. Report fields, exit codes and `schema_version` do not change.
   connected. Look at `pin --stale` first, or delete one baseline by name with
   `pin --clear NAME`.
 - `connection_status` can be `partial` since 2.9.0. A consumer that needs a complete
-  reading should accept only `connected`; `summary.servers_connected` also counts partial
+  reading should accept only `connected`; `servers_connected` also counts partial
   servers. Static runs report `skipped`.
 
 ### Added
