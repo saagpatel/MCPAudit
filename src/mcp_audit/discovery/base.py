@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from mcp_audit.models import ClientType, ServerConfig
-from mcp_audit.redaction import one_line_path, report_path
+from mcp_audit.redaction import report_path
 from mcp_audit.terminal_text import TerminalSafeLogFilter
 
 logger = logging.getLogger(__name__)
@@ -44,12 +44,12 @@ class ConfigParseError(Exception):
         finding_type: str = "config_parse_failure",
         server_name: str | None = None,
     ) -> None:
-        self.path = path = report_path(path)  # to be shown, not opened
+        self.path = path
         self.client = client
         self.reason = reason
         self.finding_type = finding_type
         self.server_name = server_name
-        super().__init__(f"could not parse {client.value} config {path}: {reason}")
+        super().__init__(f"could not parse {client.value} config {report_path(path)}: {reason}")
 
 
 def record_issue(issue: ConfigParseError, parse_errors: list[ConfigParseError] | None) -> None:
@@ -78,9 +78,9 @@ def unread_reason(path: Path) -> str | None:
     if os.path.islink(path):
         return "it is a link whose target was not found"
     if link := _broken_link(path):
-        return f"a link on its path leads nowhere: {one_line_path(link)}"
+        return f"a link on its path leads nowhere: {report_path(link)}"
     if not (nearest := next(p for p in path.parents if os.path.lexists(p))).is_dir():
-        return f"there is no folder at {one_line_path(nearest)}"
+        return f"there is no folder at {report_path(nearest)}"
     return "it appeared while the configs were being read" if present(path) else None
 
 

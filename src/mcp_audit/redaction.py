@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Iterator
@@ -1403,11 +1404,16 @@ def one_line(text: str) -> str:
     )
 
 
+def _has_login(path: str) -> bool:
+    """Whether a path can hold a login such as ``user:password@``, also with an encoded colon."""
+    before = os.path.splitdrive(path.rpartition("@")[0])[1].lower()
+    return ":" in before or "%3a" in before
+
+
 def one_line_path(path: str | Path) -> str:
     """A path argument for one message line, without what can be a login before its last @."""
     text = str(path)
-    login = ":" in os.path.splitdrive(text.rpartition("@")[0])[1]
-    if "@" in text and (login or not os.path.lexists(text)):
+    if "@" in text and (_has_login(text) or not os.path.lexists(text)):
         scheme = "https://" if text.startswith("https:/") else ""
         text = f"{scheme}{_REDACTED}@{text.rpartition('@')[2]}"
     return one_line(text)
@@ -1416,7 +1422,19 @@ def one_line_path(path: str | Path) -> str:
 def report_path(path: str | Path) -> str:
     """A config path for a report: exact, unless it can hold a login such as ``user:password@``."""
     text = str(path)
-    return one_line_path(text) if ":" in os.path.splitdrive(text.rpartition("@")[0])[1] else text
+    return one_line_path(text) if _has_login(text) else text
+
+
+def paths_to_hide(paths: Iterable[str]) -> dict[str, str]:
+    """Each path that can hold a login, also as a suggested command quotes it, and how it is shown."""
+    found = sorted(set(filter(_has_login, paths)), key=len, reverse=True)
+    return {raw: report_path(path) for path in found for raw in (path, shlex.quote(path)[1:-1])}
+
+
+def hide_paths(text: str, hidden: dict[str, str]) -> str:
+    for raw, shown in hidden.items():
+        text = text.replace(raw, shown)
+    return text
 
 
 def one_line_error(exc: Exception, *paths: Path | None) -> str:
@@ -1724,6 +1742,16 @@ def redact_data(value: Any) -> Any:
     return redact_argv(value) if isinstance(value, list) else _redact_json(value)
 
 
+def _config_paths(model: BaseModel) -> Iterator[str]:
+    from mcp_audit.models import AuditReport
+
+    if isinstance(model, AuditReport):
+        for finding in model.config_health_findings:
+            yield from finding.config_paths
+        for audit in model.audits:
+            yield from (audit.server.config_path, audit.server.project_path or "")
+
+
 def redact_model(model: BaseModel, *, _typed: bool = False) -> dict[str, object]:
     """One structural pass over a typed report, preserving declared field names."""
     from mcp_audit.models import (
@@ -1739,13 +1767,19 @@ def redact_model(model: BaseModel, *, _typed: bool = False) -> dict[str, object]
     if _typed and isinstance(model, AuditReport):
         model.ensure_review_summary()
 
+    # Reports get paths without logins here; the scanned model keeps the real ones.
+    hidden = paths_to_hide(_config_paths(model))
+
+    def clean(text: str) -> str:
+        return _redact_text(hide_paths(text, hidden))
+
     @lru_cache(maxsize=4096)
     def cached_argv(args: tuple[str, ...]) -> tuple[object, ...]:
         return tuple(redact_argv(list(args)))
 
     def walk(source: object, data: object) -> object:
         if isinstance(data, str):
-            return cached(data) if len(data) <= 1024 else _redact_text(data)
+            return cached(data) if len(data) <= 1024 else clean(data)
         if _typed and type(data) is RiskScore:
             # Validated risk dimensions are scalars; none can carry display text.
             assert isinstance(data, RiskScore)
@@ -1774,7 +1808,7 @@ def redact_model(model: BaseModel, *, _typed: bool = False) -> dict[str, object]
                     elif key == "config_pointer":
                         data[key] = _redact_config_pointer(item)
                     else:
-                        data[key] = cached(item) if len(item) <= 1024 else _redact_text(item)
+                        data[key] = cached(item) if len(item) <= 1024 else clean(item)
                     continue
                 if isinstance(item, list) and not item:
                     if _typed:
@@ -1820,7 +1854,7 @@ def redact_model(model: BaseModel, *, _typed: bool = False) -> dict[str, object]
 
     # Repeated schema words and evidence are common in large fleets. The cache
     # belongs to this operation, so raw credential-bearing text is not retained.
-    cached = lru_cache(maxsize=4096)(_redact_text)
+    cached = lru_cache(maxsize=4096)(clean)
     token = _REPORT_REDACTOR.set(cached)
     try:
         data = walk(model, model if _typed else model.model_dump(mode="json"))

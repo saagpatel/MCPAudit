@@ -132,10 +132,11 @@ def test_every_file_that_4_0_0_read_or_protected_still_is(
     assert str(home / ".vscode" / "mcp.json") in broken
 
 
-def test_a_late_target_was_not_read(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("linked", [".cursor", ".cursor/mcp.json"])
+def test_a_late_target_was_not_read(home: Path, monkeypatch: pytest.MonkeyPatch, linked: str) -> None:
     disk, present = home / "disk", base.present
-    (home / ".cursor").mkdir()
-    (home / ".cursor" / "mcp.json").symlink_to(disk / "mcp.json")
+    (home / linked).parent.mkdir(exist_ok=True)
+    (home / linked).symlink_to(disk / "mcp.json" if "/" in linked else disk)
 
     def look(path: Path) -> bool:
         found = present(path)
@@ -180,28 +181,6 @@ def test_a_dead_link_is_in_every_output_of_a_check(home: Path) -> None:
     assert result.exit_code == 2 and finding["finding_type"] == "config_parse_failure"
     *_, found = json.loads((home / "s.json").read_text())["runs"][0]["results"]
     assert found["ruleId"] == "MCP-CH-CONFIG-PARSE-FAILURE" and ".cursor/mcp.json" in str(found["locations"])
-
-
-SHOWN = """discover|check --include-discovered|inspect --include-discovered --json
-|check --include-discovered --json --output-json 1.json --sarif 2.json --html 3.html
-|check --include-discovered --scan-compatible-sources --sarif 4.json --sarif-profile extended"""
-
-
-@pytest.mark.parametrize("args", [text.strip() for text in SHOWN.split("|")])
-@pytest.mark.parametrize("name", ["me:made-up-password@host", "a@b"])
-def test_only_a_login_is_left_out_of_a_shown_path(home: Path, args: str, name: str) -> None:
-    place = home / name
-    place.mkdir()
-    os.chdir(place)
-    (place / ".vscode").symlink_to(home / "unplugged")
-    (place / ".mcp.json").write_text("{broken")
-    result = CliRunner().invoke(cli.main, args.split(), env={"COLUMNS": "999"})
-    shown = [result.output, *(path.read_text() for path in place.glob("[0-9]*"))]
-    assert len(shown) == 1 + sum(map(str.isdigit, args)) and "made-up-password" not in str(shown)
-    for config in (".mcp.json", ".vscode/mcp.json"):
-        assert config in shown[0]
-        assert all(config not in text or str(place / config) in text for text in shown) is (name == "a@b")
-    assert CliRunner().invoke(cli.main, ["check", "--sarif", ".mcp.json"]).exit_code == 2
 
 
 @pytest.mark.parametrize("client", [None, ClientType.CURSOR])

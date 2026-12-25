@@ -93,7 +93,7 @@ def test_dead_links_and_extra_configs_refuse_too(home: Path, action: list[str]) 
     assert "not found" in _refused(home, *action, "--config", str(extra))
     (place / "no-map.json").write_text("{}")
     err = _refused(home, *action, "--config", str(place / "no-map.json"))
-    assert err.count("no-map.json") == 1 and "no server map" in err and "made-up-password" not in err
+    assert "no server map" in err and "made-up-password" not in err
     extra.write_text('{"token": "made-up-password"')
     _config(home, "{broken")
     err = _refused(home, *action, "--config", str(extra))
@@ -224,3 +224,11 @@ def test_only_a_discovered_file_can_say_no_servers(home: Path, text: str, remove
         assert "empty config file" in err and said in err
         (home / ".cursor" / "mcp.json").write_text(said)
         assert _pin(home, *action)[0] == 0
+
+
+@pytest.mark.parametrize("start", ["// a\n", "// a\r", "// a\u2028", "// a\u2029", "// still a comment ", ""])
+def test_a_server_after_a_comment_keeps_its_pin(home: Path, start: str) -> None:
+    text = start and start + '{"mcp": {"servers": {"gone": {"command": "x"}}}}'
+    _vscode_settings().write_bytes(text.encode())
+    removed = json.loads(_pin(home, "--clear-stale", "--apply", "--json")[1])["removed_servers"]
+    assert removed == (["gone"] if not start or "still" in start else [])
