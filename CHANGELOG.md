@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declared off is never started. `scan`, `watch` and the MCP server are unchanged.
   New JSON fields on `inspect` servers: `always_on`, `profile`, `enabled`.
   The "Unsupported source: Codex" line is gone.
+- `inspect` and `check` take `--from-claude-cli` (runs `claude mcp list` in an empty folder, so
+  Claude Code does not start user, plugin or managed stdio servers) and `--running` (reads the
+  process table with `ps`). What they find is listed as "seen" servers. Seen servers have no
+  launch config, are never passed to the scanner and are never connected to. Command lines are
+  redacted before anything is printed. `run_scan` now refuses anything that is not a `ServerConfig`.
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
   install it. `TARGET` is an MCP Registry name, an npm or PyPI package, or a
   remote URL. It resolves `server.json` and checks its namespace and package

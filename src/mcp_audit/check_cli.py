@@ -22,6 +22,7 @@ from mcp_audit.models import ClientType, ScanWarning
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
 from mcp_audit.report import ReportGenerator
 from mcp_audit.review_discovery import review_sources, server_identity
+from mcp_audit.sightings import SightingResult, collect_sightings
 from mcp_audit.terminal_summary import summary_console
 from mcp_audit.terminal_text import strip_controls, terminal_safe
 
@@ -93,6 +94,17 @@ def _source_options(command: Callable[P, T]) -> Callable[P, T]:
             type=click.Choice(_CLIENT_CHOICES),
             callback=_parse_client_options,
             help="Limit discovery to this client; repeat to select more than one.",
+        ),
+        click.option(
+            "--from-claude-cli",
+            is_flag=True,
+            help="Also list servers from `claude mcp list` (runs that program in an empty folder). "
+            "List only: never connected.",
+        ),
+        click.option(
+            "--running",
+            is_flag=True,
+            help="Also list MCP servers found in the process table (runs ps). List only: never connected.",
         ),
         click.option("--details", is_flag=True, help="Show full findings and source coverage."),
     ):
@@ -195,6 +207,21 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
     return command
 
 
+def _print_sightings(out: Console, result: SightingResult) -> None:
+    """List sightings. They are never passed to a scan, so they are never connected."""
+    for error in result.errors:
+        out.print(terminal_safe(f"Warning: {error}"))
+    for item in result.sightings:
+        managed = (
+            "" if item.host_managed is None else (" | host-managed" if item.host_managed else " | standalone")
+        )
+        out.print(
+            terminal_safe(f"seen ({item.origin}): {item.name} | {item.transport} | {item.launch}{managed}")
+        )
+    if result.sightings:
+        out.print("Seen servers are listed only; they are never connected to.")
+
+
 def _print_sources(out: Console, paths: list[tuple[str, str]]) -> None:
     for path, status in paths:
         out.print(terminal_safe(f"{status}: {path}"))
@@ -264,6 +291,8 @@ def check(
     include_discovered: bool,
     project: Path | None,
     clients: tuple[ClientType, ...],
+    from_claude_cli: bool,
+    running: bool,
     details: bool,
     connect: bool,
     connect_all: bool,
@@ -408,6 +437,7 @@ def check(
         sources = review_sources(
             config, include_discovered, project, clients, scan_compatible=scan_compatible_sources
         )
+        sightings = collect_sightings(from_claude_cli=from_claude_cli, running=running)
         previous_report = load_previous(previous)
         policy_config = None
         if policy:
@@ -475,6 +505,7 @@ def check(
                 exit_code=2,
             ) from None
         servers = sources.servers
+        _print_sightings(out, sightings)
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
             if len(selected) != 1 or sources.errors:
@@ -661,6 +692,8 @@ def checkup(
     include_discovered: bool,
     project: Path | None,
     clients: tuple[ClientType, ...],
+    from_claude_cli: bool,
+    running: bool,
     details: bool,
     card: Path,
     names: bool,
@@ -678,6 +711,8 @@ def checkup(
         include_discovered=include_discovered,
         project=project,
         clients=clients,
+        from_claude_cli=from_claude_cli,
+        running=running,
         details=details,
         card=card,
         names=names,
@@ -701,6 +736,8 @@ def inspect(
     include_discovered: bool,
     project: Path | None,
     clients: tuple[ClientType, ...],
+    from_claude_cli: bool,
+    running: bool,
     details: bool,
     json_stdout: bool,
     output_json: Path | None,
@@ -708,6 +745,7 @@ def inspect(
     """List server identities, sources and discovery coverage without connecting."""
     try:
         sources = review_sources(config, include_discovered, project, clients)
+        sightings = collect_sightings(from_claude_cli=from_claude_cli, running=running)
     except (OSError, ValueError) as exc:
         raise _recovery_error(
             strip_controls(str(exc)),
@@ -731,6 +769,14 @@ def inspect(
             ],
             "sources": [{"path": path, "status": status} for path, status in sources.paths],
             "diagnostics": len(sources.errors),
+            **(
+                {
+                    "sightings": [item.model_dump(mode="json") for item in sightings.sightings],
+                    "sighting_errors": sightings.errors,
+                }
+                if from_claude_cli or running
+                else {}
+            ),
         },
         indent=2,
     )
@@ -783,6 +829,7 @@ def inspect(
                     f"{', '.join(server.env_keys + server.headers_keys) or 'none'}"
                 )
             )
+    _print_sightings(out, sightings)
     _print_sources(out, sources.paths)
 
 
