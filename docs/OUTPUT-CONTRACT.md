@@ -1598,6 +1598,9 @@ The report top level also includes:
     injection, was refused, failed or stopped incompletely at the provider,
     omitted a tool, or returned malformed output; no model findings were
     admitted),
+    `config_not_audited` (`serve` tools that return a list or findings: a client
+    config that could not be read, an entry that was rejected, or a repeated key,
+    so servers are missing from the result),
     `option_ignored` (an option passed without the check that consumes it),
     `static_result` (a `serve` lookup tool other than `get_provenance_findings` ran
     without `connect=true`, so no
