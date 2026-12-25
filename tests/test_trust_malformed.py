@@ -7,15 +7,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from click.testing import CliRunner, Result
+from click.testing import CliRunner
 
 from mcp_audit.trust import run
 from mcp_audit.trust.cli import trust
-from mcp_audit.trust.models import Observation, PackageRef
+from mcp_audit.trust.models import PackageRef
 from mcp_audit.trust.resolve import Resolver, TargetError, checked_url, parse_target
 from mcp_audit.trust.run import TrustOptions
 from mcp_audit.trust.sandbox import SandboxConfig
-from mcp_audit.trust.verdict import build_card
 from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch, registry_routes, server_json
 
 SECRET = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz123456"
@@ -31,69 +30,13 @@ def test_a_rejected_target_is_not_repeated(monkeypatch: pytest.MonkeyPatch, form
     assert result.exit_code == 2 and SECRET not in result.output
 
 
-def _invoke(monkeypatch: pytest.MonkeyPatch, fetch: Any, *arguments: str) -> Result:
-    monkeypatch.setattr("mcp_audit.trust.cli.default_fetcher", lambda _: fetch)
-    return CliRunner().invoke(trust, [*arguments, "--registry-url", REGISTRY])
-
-
 @pytest.mark.parametrize(
     "target", ["https://mcp.example.invalid/\udcffabc", "https://mcp.example.invalid/a\udcff"]
 )
 def test_a_target_with_an_invalid_byte_is_refused(monkeypatch: pytest.MonkeyPatch, target: str) -> None:
     monkeypatch.setattr("mcp_audit.trust.cli.run_trust", lambda *_: pytest.fail("contacted"))
-    result = _invoke(monkeypatch, FakeFetch({}), target)
+    result = CliRunner().invoke(trust, [target])
     assert result.exit_code == 2 and "not valid Unicode" in result.output
-
-
-async def test_a_malformed_published_address_is_never_contacted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("socket.getaddrinfo", lambda *_, **__: pytest.fail("looked up"))
-    monkeypatch.setattr(run, "observe_remote", lambda *_, **__: pytest.fail("contacted"))
-    server = server_json()
-    del server["packages"]
-    for url in (
-        "https://mcp.example\ud800.test/mcp",
-        f"https://user:{SECRET}/mcp",
-        "https://[bad",
-        "https:///mcp",
-        "//host.example/mcp",
-        "ftp://host.example/mcp",
-        "https://host.example:0/mcp",
-        f"https://{'a' * 64}.example/mcp",
-        "https://bad host.example/mcp",
-        "https://a..b/mcp",
-        "https://a\t.example/mcp",
-        "http://host.example/mcp",
-        "https://host.example/mcp?key=x",
-    ):
-        server["remotes"] = [{"type": "streamable-http", "url": url}]
-        resolver = Resolver(FakeFetch(registry_routes(server)), REGISTRY)
-        result = await run.run_trust(NAME, resolver, TrustOptions())
-        reason = "not valid Unicode" if "\ud800" in url else "malformed"
-        assert result.card.verdict == "incomplete" and reason in result.card.target.checks[-1].summary
-        assert SECRET not in result.card.model_dump_json()
-        assert "allow " not in json.dumps([s.body for s in result.card.suggestions])
-
-
-@pytest.mark.parametrize("form", [[], ["--json"]])
-@pytest.mark.parametrize(("verdict", "code"), [("no_mismatches_observed", 3), ("do_not_install", 1)])
-def test_a_folder_that_cannot_be_written_does_not_lose_the_verdict(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, form: list[str], verdict: str, code: int
-) -> None:
-    resolution = Resolver(FakeFetch(registry_routes(server_json())), REGISTRY).resolve(NAME)
-    card = build_card(resolution, Observation(mode="none", status="skipped"), [], None)
-
-    async def known(*_: Any) -> run.TrustResult:
-        return run.TrustResult(card=card.model_copy(update={"verdict": verdict}), pin=None)
-
-    monkeypatch.setattr("mcp_audit.trust.cli.run_trust", known)
-    (tmp_path / "file").write_text("")
-    result = _invoke(monkeypatch, FakeFetch({}), NAME, "--out", str(tmp_path / "file/out"), *form)
-    assert result.exit_code == code
-    assert "Not every file could be written (NotADirectoryError)" in result.stderr
-    if form:
-        assert json.loads(result.stdout)["verdict"] == verdict
-    else:
-        assert verdict.replace("_", " ").upper() in result.stdout.upper().replace("_", " ")
 
 
 PACKAGE = {"type": "positional", "value": "x"}
@@ -163,19 +106,29 @@ async def test_one_malformed_package_stops_the_whole_entry(
     await _assert_nothing_is_used(monkeypatch, server)
 
 
-REMOTES = [{"type": 7}, {"type": ""}, {"url": 7}, {"url": ""}, {"url": None}, {"url": "invalid"}]
-REMOTES += [{"url": "https://u:p@host.example/mcp"}, {"url": "https://h.example:0/{a}"}]
+REMOTES = [{"type": 7}, {"type": ""}, {"url": 7}, {"url": ""}, {"url": None}]
+ADDRESSES = [
+    "invalid",
+    "https://u:p@h.example/mcp",
+    "https://h.example:0/{a}",
+    "https://[bad",
+    "https:///mcp",
+]
+ADDRESSES += ["//h.example/mcp", "ftp://h.example/mcp", "http://h.example/mcp", "https://h.example/mcp?key=x"]
+ADDRESSES += [
+    "https://bad host.example/",
+    "https://a..b/",
+    "https://a\t.example/",
+    f"https://{'a' * 64}.example/",
+]
+REMOTES += [{"url": address} for address in (*ADDRESSES, f"https://user:{SECRET}/mcp")]
 
 
 @pytest.mark.parametrize(
     ("change", "where"),
-    [({"remotes": [REMOTE, REMOTE | odd]}, "(remotes.1") for odd in REMOTES]
-    + [({"packages": [{k: v for k, v in SOUND.items() if k != "transport"}]}, "(packages.0.transport: ")]
-    + [
-        ({"packages": None}, "(top level: "),
-        ({"repository": 7}, "(repository: "),
-        ({"name": SECRET}, "(name: "),
-    ],
+    [({"remotes": [REMOTE, REMOTE | odd]}, "(server.remotes.1") for odd in REMOTES]
+    + [({"packages": [{"registryType": "npm", "identifier": "x"}]}, "(server.packages.0.transport: ")]
+    + [({"repository": 7}, "(server.repository: "), ({"name": SECRET}, "(server.name: ")],
     ids=str,
 )
 async def test_any_other_malformed_part_stops_the_entry_and_is_named(
@@ -251,28 +204,14 @@ def test_a_version_that_is_not_exact_is_refused(target: str) -> None:
 
 
 @pytest.mark.parametrize("answer", [500, 404, {"name": "@example-owner/notes-mcp", "version": "latest"}])
-@pytest.mark.parametrize("nested", [True, False])
 async def test_unreadable_package_data_clears_the_package(
-    monkeypatch: pytest.MonkeyPatch, answer: Any, nested: bool
+    monkeypatch: pytest.MonkeyPatch, answer: Any
 ) -> None:
     monkeypatch.setattr(run, "observe_container", lambda *_: pytest.fail("installed"))
     routes = registry_routes(server_json())
-    if nested:
-        answer = {}
-        for _ in range(200_000):
-            answer = {"a": answer}
     routes["https://registry.npmjs.org/@example-owner/notes-mcp/"] = answer
     result = await run.run_trust(NAME, Resolver(FakeFetch(routes), REGISTRY), TrustOptions())
     assert result.card.target.package is None and result.card.verdict in {"incomplete", "do_not_install"}
-
-
-def test_a_malformed_entry_also_stops_a_typed_package() -> None:
-    server = server_json()
-    server["packages"][0]["version"] = SECRET
-    resolution = Resolver(FakeFetch(registry_routes(server)), REGISTRY).resolve(
-        "npm:@example-owner/notes-mcp@1.2.3"
-    )
-    assert resolution.package is None and SECRET not in resolution.model_dump_json()
 
 
 def test_real_addresses_are_accepted() -> None:
@@ -293,6 +232,7 @@ def test_real_addresses_are_accepted() -> None:
         ({"version": "1.0.0\ud800"}, "metadata could not be read"),
         ({"bin": {"a\ud800": "x"}}, "metadata could not be read"),
         ({"version": SECRET}, "no exact version"),
+        ({"version": "1.0.0+build.5"}, "docker run failed"),
     ],
 )
 async def test_malformed_installed_metadata_still_gives_a_card(
@@ -330,7 +270,10 @@ def test_a_malformed_pypi_marker_is_not_looked_up(text: str) -> None:
     ("form", "owned"),
     [(form, True) for form in ("`{}`", "**{}**", "[//]: # ({})", "<p>{}</p>", '"{}"', "<!--{}-->", "{}.")]
     + [("mcp-name: com.example/other {}", True), ("{} mcp-name: com.example/other", True)]
-    + [(form, False) for form in ("{}/extra", "{}-2", "{}.x", "{}\u00e9", "none")],
+    + [
+        (form, False)
+        for form in ("{}/extra", "{}-2", "{}.x", "{}\u00e9", "{}%2Fx", "{}@x", "{}~x", "{}\\_x", "x")
+    ],
 )
 def test_the_expected_name_counts_as_any_one_whole_marker(form: str, owned: bool) -> None:
     server = server_json(packages=[SOUND | {"registryType": "pypi", "version": "latest"}])
@@ -340,19 +283,34 @@ def test_the_expected_name_counts_as_any_one_whole_marker(form: str, owned: bool
     assert resolution.checks[-1].status == ("pass" if owned else "fail")
 
 
-async def test_an_address_with_a_malformed_entry_is_not_contacted(monkeypatch: pytest.MonkeyPatch) -> None:
+DEEP: dict[str, Any] = {}
+for _ in range(200_000):
+    DEEP = {"a": DEEP}
+URL = "https://mcp.example.com/mcp"
+OFFICIAL = "io.modelcontextprotocol.registry/official"
+PAGES = [{"servers": None}, {"servers": 7}, {"servers": [7]}, {"servers": [], "metadata": {"nextCursor": 7}}]
+META = [None, 7, {OFFICIAL: None}, *({OFFICIAL: {"status": odd}} for odd in (7, None, "odd"))]
+
+
+@pytest.mark.parametrize("target", [NAME, "npm:@example-owner/notes-mcp@1.2.3", URL])
+@pytest.mark.parametrize(
+    ("part", "value"),
+    [("answer", value) for value in (500, "x", [], {}, DEEP, {"server": None}, *PAGES)]
+    + [("title", value) for value in (7, None, "\ud800", DEEP)]
+    + [("packages", None), ("name", None), *(("_meta", value) for value in META)],
+)
+async def test_an_answer_that_is_not_sound_ends_the_run(
+    monkeypatch: pytest.MonkeyPatch, target: str, part: str, value: Any
+) -> None:
+    monkeypatch.setattr(run, "observe_container", lambda *_: pytest.fail("installed"))
     monkeypatch.setattr(run, "observe_remote", lambda *_, **__: pytest.fail("contacted"))
-    server = {"name": "com.example/x", "remotes": [{"url": "https://mcp.example.com/mcp"}], "packages": [7]}
-    fetch = FakeFetch({f"{REGISTRY}/v0.1/servers?": {"servers": [{"server": server}]}})
-    result = await run.run_trust("https://mcp.example.com/mcp", Resolver(fetch, REGISTRY), TrustOptions())
-    assert result.card.verdict == "incomplete" and result.card.target.remote is None
-
-
-def test_a_malformed_registry_answer_to_a_search_is_not_a_no() -> None:
-    for answer in ([], {"servers": 7}, {"servers": [], "metadata": {"nextCursor": 7}}):
-        fetch = FakeFetch({f"{REGISTRY}/v0.1/servers?": answer})
-        resolution = Resolver(fetch, REGISTRY).resolve("https://mcp.example.com/mcp")
-        assert resolution.checks[-1].status == "unknown" and resolution.registry_listed is None
+    server = {"name": "com.example/x", "remotes": [{"url": URL}]} if target == URL else server_json()
+    entry = {"server": server, "_meta": value} if part == "_meta" else {"server": server | {part: value}}
+    answer = value if part == "answer" else {"servers": [entry]} if target == URL else entry
+    fetch = FakeFetch({f"{REGISTRY}/": answer} | registry_routes(server_json()))
+    card = (await run.run_trust(target, Resolver(fetch, REGISTRY), TrustOptions())).card
+    assert card.verdict == "incomplete" and card.target.checks[-1].id == "metadata.malformed"
+    assert card.target.package is None and card.target.remote is None
 
 
 async def test_a_refusal_while_connecting_suppresses_suggestions(monkeypatch: pytest.MonkeyPatch) -> None:

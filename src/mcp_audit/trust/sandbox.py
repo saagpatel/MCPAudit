@@ -405,6 +405,8 @@ class Sandbox:
         meta = _meta(result.stdout.decode("utf-8", "replace"))
         command = choose_command(package, meta)
         version = meta.get("version")
+        if package.registry_type == "npm" and isinstance(version, str):
+            version = version.partition("+")[0]  # npm leaves build metadata out of its versions.
         if not isinstance(version, str) or not is_exact_version(package.registry_type, version):
             raise SandboxError("The installed package reports no exact version.")
         await self.docker(

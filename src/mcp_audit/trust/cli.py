@@ -138,31 +138,22 @@ def trust(
         raise SystemExit(3) from None
     card = result.card
     directory = out_dir or Path("mcp-audit-trust") / server_key(card.target)
+    directory.mkdir(parents=True, exist_ok=True)
     payload = card.model_dump_json(by_alias=True, indent=2)
-    written: list[Path] = []
-    failure = None
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        files = {directory / "card.json": payload + "\n", directory / "card.html": html(card)}
-        if result.pin is not None:
-            pin_file = directory / "pin.json"
-            if pin_path is not None and pin_file.resolve() == pin_path.resolve():
-                # Never move the baseline: a drifted surface must not become the next anchor.
-                pin_file = directory / "pin.new.json"
-            files[pin_file] = result.pin.model_dump_json(by_alias=True, indent=2) + "\n"
-        for path, text in files.items():
-            path.write_text(text, encoding="utf-8")
-            written.append(path)
-    except OSError as exc:
-        failure = (
-            f"Error: Not every file could be written ({type(exc).__name__}). Choose a folder with --out."
-        )
+    (directory / "card.json").write_text(payload + "\n", encoding="utf-8")
+    (directory / "card.html").write_text(html(card), encoding="utf-8")
+    written = [directory / "card.json", directory / "card.html"]
+    if result.pin is not None:
+        pin_file = directory / "pin.json"
+        if pin_path is not None and pin_file.resolve() == pin_path.resolve():
+            # Never move the baseline: a drifted surface must not become the next anchor.
+            pin_file = directory / "pin.new.json"
+        pin_file.write_text(result.pin.model_dump_json(by_alias=True, indent=2) + "\n", encoding="utf-8")
+        written.append(pin_file)
     if as_json:
         click.echo(json.dumps(json.loads(payload), indent=2))
     else:
         click.echo(terminal(card))
         click.echo("")
-        click.echo("Written: " + (", ".join(str(path) for path in written) or "nothing"))
-    if failure:
-        click.echo(failure, err=True)
-    raise SystemExit(EXIT_CODES[card.verdict] or (3 if failure else 0))
+        click.echo("Written: " + ", ".join(str(path) for path in written))
+    raise SystemExit(EXIT_CODES[card.verdict])

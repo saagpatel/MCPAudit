@@ -47,7 +47,9 @@ _EXACT = {
 _BASE_URLS = {"npm": NPM_URL, "pypi": PYPI_URL}
 _STATUS_CHECK: dict[str, CheckStatus] = {"active": "pass", "deprecated": "warn", "deleted": "fail"}
 # A whole name: what follows is no part of a name, apart from the end of a sentence or comment.
-_PYPI_MARKER = re.compile(r"mcp-name:\s*([A-Za-z0-9.-]+/[A-Za-z0-9._-]*?[A-Za-z0-9_-])(?=-->|\.*(?![\w./-]))")
+_PYPI_MARKER = re.compile(
+    r"mcp-name:\s*([A-Za-z0-9.-]+/[A-Za-z0-9._-]*?[A-Za-z0-9_-])(?=-->|\.*(?![\w./%@~\\-]))"
+)
 _HOST = re.compile(r"(?:[^\x00-\x7f]|[A-Za-z0-9_.:%-])+")
 _PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 
@@ -56,7 +58,13 @@ class TargetError(ValueError):
     """A target or published value is refused. The message never repeats it: it could hold a secret."""
 
 
+class Malformed(Exception):
+    """An answer is not sound; the text never repeats it. Only `Resolver.resolve` catches this."""
+
+
 class FetchError(Exception):
+    """No answer came, or HTTP 404: the thing asked for is not there."""
+
     def __init__(self, url: str, status: int | None, reason: str) -> None:
         super().__init__(f"{reason} ({url})")
         self.url, self.status, self.reason = url, status, reason
@@ -164,7 +172,7 @@ class _AllowlistRedirects(urllib.request.HTTPRedirectHandler):
     ) -> urllib.request.Request | None:
         parts = urlsplit(newurl)
         if parts.scheme != "https" or parts.hostname not in self.hosts:
-            raise FetchError(newurl, code, "redirect left the allowed metadata hosts")
+            raise Malformed("An answer redirects to a host that is not allowed.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -184,14 +192,16 @@ def https_fetcher(allowed_hosts: frozenset[str]) -> Fetcher:
                 raw = response.read(MAX_METADATA_BYTES + 1)
         except urllib.error.HTTPError as exc:
             raise FetchError(url, exc.code, f"HTTP {exc.code}") from None
-        except (http.client.HTTPException, OSError, ValueError) as exc:
+        except (http.client.HTTPException, OSError) as exc:
             raise FetchError(url, None, type(exc).__name__) from None
+        except ValueError:
+            raise Malformed("An answer redirects to a malformed address.") from None
         if len(raw) > MAX_METADATA_BYTES:
-            raise FetchError(url, None, "response exceeded the metadata size cap")
+            raise Malformed("An answer exceeded the metadata size cap.")
         try:
             return json.loads(raw.decode("utf-8"))
         except (ValueError, RecursionError):
-            raise FetchError(url, None, "response was not JSON") from None
+            raise Malformed("An answer was not JSON.") from None
 
     return fetch
 
@@ -299,16 +309,50 @@ class _Repository(_Published):
     url: str = ""
 
 
-class _Entry(_Published):
+class _Named(_Published):
+    name: Annotated[str, Field(pattern=_SERVER_NAME.pattern)]
+
+
+class _Entry(_Named):
     """A whole registry entry, checked before any part of it is chosen, looked up or shown."""
 
-    name: Annotated[str, Field(pattern=_SERVER_NAME.pattern)] | None = None
     title: str = ""
     description: str = ""
     version: _Text | None = None
     repository: _Repository = _Repository()
     packages: list[_Package] = []
     remotes: list[_Remote] = []
+
+
+class _Official(_Published):
+    status: Literal["active", "deprecated", "deleted"] | None = None
+    isLatest: bool = True
+
+
+class _Meta(_Published):
+    official: _Official = Field(default=_Official(), alias="io.modelcontextprotocol.registry/official")
+
+
+class _Answer(_Published):
+    """The registry's answer about one server."""
+
+    server: _Entry
+    meta: _Meta = Field(default=_Meta(), alias="_meta")
+
+
+class _Hit(_Published):
+    server: _Named
+
+
+class _More(_Published):
+    nextCursor: str = ""
+
+
+class _Page(_Published):
+    """A search result. Of a stranger's entry only the name has to be sound."""
+
+    servers: list[_Hit]
+    metadata: _More = _More()
 
 
 class _Release(BaseModel):
@@ -325,17 +369,17 @@ class _Release(BaseModel):
     project_urls: dict[str, str] | None = None
 
 
-def _problem(model: type[BaseModel], data: object) -> str | None:
-    """Where and why data does not fit, in our own words; None if it fits."""
+def _check(model: type[BaseModel], data: object, what: str) -> None:
+    """Raise Malformed, with where and why in our own words, unless all of the data fits."""
     try:
         model.model_validate(data)
     except ValidationError as exc:
         first = exc.errors()[0]
         reason = str(first["ctx"]["error"]) if first["type"] == "value_error" else "Unexpected type or value."
-        # The keys below a field of a release come from outside; an entry has only our field names.
+        # The keys below a field of a release come from outside; the rest has only our field names.
         where = first["loc"][:1] if model is _Release else first["loc"]
-        return f"{'.'.join(map(str, where)) or 'top level'}: {reason.rstrip('.')}"
-    return None
+        at = ".".join(map(str, where)) or "top level"
+        raise Malformed(f"{what} is malformed, so none of it is used ({at}: {reason.rstrip('.')}).") from None
 
 
 class Resolver:
@@ -345,8 +389,12 @@ class Resolver:
             try:
                 value = fetch(url)
                 json.dumps(value, ensure_ascii=False).encode()
+            except FetchError as exc:
+                if exc.status in {None, 404}:
+                    raise
+                raise Malformed(f"A registry answered with HTTP {exc.status}.") from None
             except (RecursionError, UnicodeEncodeError):
-                raise FetchError(url, None, "response was nested too deeply or not valid Unicode") from None
+                raise Malformed("An answer was nested too deeply or not valid Unicode.") from None
             return value
 
         self.fetch: Fetcher = fetch_whole
@@ -355,6 +403,15 @@ class Resolver:
     def resolve(self, raw: str) -> Resolution:
         target = parse_target(raw)
         resolution = Resolution(input=raw, kind=target.kind)
+        try:
+            self._resolve(resolution, target)
+        except Malformed as exc:
+            # With nothing left to run or contact, the card is incomplete at best.
+            resolution.checks.append(Check(id="metadata.malformed", status="unknown", summary=str(exc)))
+            resolution.package = resolution.remote = None
+        return resolution
+
+    def _resolve(self, resolution: Resolution, target: Target) -> None:
         if target.kind == "registry":
             resolution.server_name = target.name
             entry = self._registry_entry(resolution, target.name, target.version)
@@ -366,7 +423,6 @@ class Resolver:
         else:
             resolution.remote = RemoteRef(type="streamable-http", url=target.name)
             self._from_url(resolution, target.name)
-        return resolution
 
     # Registry ------------------------------------------------------------------
 
@@ -400,29 +456,18 @@ class Resolver:
                     )
                 )
             return None
-        server = payload["server"] if isinstance(payload, dict) and "server" in payload else payload
-        if not self._whole(resolution, server):
-            return None
+        _check(_Answer, payload, "The registry's answer")
+        server = payload["server"]
+        if server["name"] != name:
+            raise Malformed(f"Asked the registry for {name}, but it answered for another name.")
         if version not in {None, "latest", server.get("version")}:
-            _malformed(resolution, "The registry answered for another version than the one asked for.")
-            return None
-        if server.get("name") != name:
-            # Metadata for another name describes another server, so none of it is applied.
-            summary = f"Asked the registry for {name}, but it answered for another name."
-            resolution.checks.append(Check(id="registry.name", status="fail", summary=summary))
-            return None
+            raise Malformed("The registry answered for another version than the one asked for.")
         resolution.registry_listed = True
         resolution.checks.append(
             Check(id="registry.listed", status="pass", summary=f"Listed in the MCP Registry as {name}.")
         )
         _status_checks(resolution, payload, check_latest=version is None)
         return cast(dict[str, Any], server)
-
-    def _whole(self, resolution: Resolution, server: object) -> bool:
-        problem = _problem(_Entry, server)
-        if problem is not None:
-            _malformed(resolution, f"The registry entry is malformed, so none of it is used ({problem}).")
-        return problem is None
 
     def _apply_server_json(self, resolution: Resolution, server: dict[str, Any]) -> None:
         name = _str(server.get("name"))
@@ -505,8 +550,6 @@ class Resolver:
             Check(id="registry.identity", status="pass", summary=f"Package declares registry name {marker}.")
         )
         entry = self._registry_entry(resolution, marker, None, claimed=True)
-        if resolution.package is None:
-            return
         if entry is not None:
             self._apply_server_json(resolution, entry)
         resolution.server_name = resolution.server_name or marker
@@ -515,50 +558,28 @@ class Resolver:
         self, resolution: Resolution, kind: str, name: str, version: str | None
     ) -> dict[str, Any] | None:
         """The metadata of the one release asked for; None, with a check, for anything else."""
-        data = (self._npm_version if kind == "npm" else self._pypi_info)(resolution, name, version)
-        if data is None:
+        # PyPI knows no latest; without a version it names one.
+        exact = version if version != "latest" else None
+        if kind == "npm":
+            url = f"{NPM_URL}/{quote(name, safe='@/')}/{exact or 'latest'}"
+        else:
+            url = f"{PYPI_URL}/pypi/{name}/{f'{exact}/' if exact else ''}json"
+        try:
+            answer = self.fetch(url)
+        except FetchError as exc:
+            status: CheckStatus = "fail" if exc.status == 404 else "unknown"
+            summary = f"{kind} {name} {version or 'latest'}: {exc.reason}."
+            resolution.checks.append(Check(id="package.exists", status=status, summary=summary))
             return None
-        problem = _problem(_Release, data)
-        if problem is None and not _same_package(kind, data["name"], name):
-            problem = "it is about another package"
-        elif problem is None and not is_exact_version(kind, data["version"]):
-            problem = "it names no exact version"
-        elif problem is None and version not in {None, "latest", data["version"]}:
-            problem = "it is about another version, or spells it differently"
-        if problem is not None:
-            _malformed(resolution, f"The package registry's answer is not used ({problem}).")
-            return None
+        data = _dict(answer) if kind == "npm" else _dict(_dict(answer).get("info"))
+        _check(_Release, data, "The package registry's answer")
+        if not _same_package(kind, data["name"], name):
+            raise Malformed("The package registry answered for another package.")
+        if not is_exact_version(kind, data["version"]):
+            raise Malformed("The package registry's answer names no exact version.")
+        if exact not in {None, data["version"]}:
+            raise Malformed("The package registry answered for another version, or spells it differently.")
         return data
-
-    def _npm_version(self, resolution: Resolution, name: str, version: str | None) -> dict[str, Any] | None:
-        url = f"{NPM_URL}/{quote(name, safe='@/')}/{quote(version or 'latest', safe='')}"
-        try:
-            return _dict(self.fetch(url))
-        except FetchError as exc:
-            resolution.checks.append(
-                Check(
-                    id="package.exists",
-                    status="fail" if exc.status == 404 else "unknown",
-                    summary=f"npm {name}@{version or 'latest'}: {exc.reason}.",
-                )
-            )
-            return None
-
-    def _pypi_info(self, resolution: Resolution, name: str, version: str | None) -> dict[str, Any] | None:
-        path = quote(name, safe="")
-        if version not in {None, "latest"}:  # PyPI knows no latest; without a version it names one.
-            path += f"/{version}"
-        try:
-            return _dict(_dict(self.fetch(f"{PYPI_URL}/pypi/{path}/json")).get("info"))
-        except FetchError as exc:
-            resolution.checks.append(
-                Check(
-                    id="package.exists",
-                    status="fail" if exc.status == 404 else "unknown",
-                    summary=f"PyPI {name} {version or 'latest'}: {exc.reason}.",
-                )
-            )
-            return None
 
     def _check_package(self, resolution: Resolution) -> None:
         """Confirm the listed package exists and points back at the registry name."""
@@ -642,7 +663,7 @@ class Resolver:
         wanted = _normal_url(url)
         outsiders = 0
         entries: list[Any] = []
-        cursor: Any = None
+        cursor: str | None = None
         for _ in range(SEARCH_PAGES):
             query = f"search={quote(namespace, safe='')}&limit=100&version=latest"
             search = f"{self.registry_url}/v0.1/servers?{query}"
@@ -650,8 +671,6 @@ class Resolver:
                 search += f"&cursor={quote(cursor, safe='')}"
             try:
                 payload = self.fetch(search)
-                if not isinstance(payload, dict) or not isinstance(payload.get("servers") or [], list):
-                    raise FetchError(search, None, "response had an unexpected form")
             except FetchError as exc:
                 resolution.checks.append(
                     Check(
@@ -661,22 +680,24 @@ class Resolver:
                     )
                 )
                 return
-            entries.extend(_list(payload.get("servers")))
+            _check(_Page, payload, "The registry's search result")
+            entries.extend(payload["servers"])
             cursor = _dict(payload.get("metadata")).get("nextCursor")
-            if not cursor or not isinstance(cursor, str):
+            if not cursor:
                 break
         for entry in entries:
-            server = _dict(_dict(entry).get("server"))
+            server = entry["server"]
+            # Anyone can list any URL; only an entry whose verified namespace owns the
+            # host speaks for it, and such an entry has to be sound.
+            own = namespace_covers(server["name"], host)
+            if own:
+                _check(_Answer, entry, "The registry's entry for this host")
             remotes = [r for r in (_remote(raw) for raw in _list(server.get("remotes"))) if r is not None]
-            if wanted is None or not any(_normal_url(r.url) == wanted for r in remotes):
+            if not any(_normal_url(r.url) == wanted for r in remotes):
                 continue
-            if not namespace_covers(_str(server.get("name")) or "", host):
-                # Anyone can list any URL; only an entry whose verified namespace owns the
-                # host speaks for it.
+            if not own:
                 outsiders += 1
                 continue
-            if not self._whole(resolution, server):
-                return
             resolution.registry_listed = True
             resolution.checks.append(
                 Check(
@@ -685,7 +706,7 @@ class Resolver:
                     summary=f"Registry entry {server.get('name')} lists this remote.",
                 )
             )
-            _status_checks(resolution, _dict(entry), check_latest=False)
+            _status_checks(resolution, entry, check_latest=False)
             self._apply_server_json(resolution, server)
             # Enrich with registry metadata, but always connect to the URL the user gave.
             listed = next(r for r in remotes if _normal_url(r.url) == wanted)
@@ -720,8 +741,7 @@ def namespace_covers(name: str, host: str) -> bool:
 def _status_checks(resolution: Resolution, entry: dict[str, Any], *, check_latest: bool) -> None:
     """The official registry status, the same whichever way the entry was found."""
     meta = _dict(_dict(entry.get("_meta")).get("io.modelcontextprotocol.registry/official"))
-    status = _str(meta.get("status")) or "unknown"
-    status = status if status in _STATUS_CHECK else "unknown"
+    status = meta.get("status", "unknown")
     resolution.registry_status = status
     resolution.checks.append(
         Check(
@@ -744,12 +764,6 @@ def _same_package(kind: str, left: str, right: str) -> bool:
 
 def is_exact_version(kind: str, version: str | None) -> bool:
     return version is not None and _EXACT[kind].fullmatch(version) is not None
-
-
-def _malformed(resolution: Resolution, summary: str) -> None:
-    """Nothing published is run after this, so the card is incomplete instead of a guess."""
-    resolution.checks.append(Check(id="metadata.malformed", status="unknown", summary=summary))
-    resolution.package = resolution.remote = None
 
 
 def _markers(kind: str, data: dict[str, Any]) -> set[str]:
