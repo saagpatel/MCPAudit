@@ -18,7 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`check` can newly exit 2 under `fail_on.config_health`**: a config behind a link that
   leads nowhere is now a finding, and so are, with `--scan-compatible-sources`, two
   different entries of one name in one VS Code file. `pin` and `check_server` refuse it.
-- `pin --config ""`, such as from an unset shell variable, exits 2; it counted as not given.
+- **`pin --clear NAME` exits 1 if no pin matches**; it printed "Removed" and exited 0.
+- `pin --stale` and `--clear-stale` print each name complete, in quotes and on a line of its
+  own instead of in a table, with the command that clears it, unless the name cannot be shown
+  on one line. `--json` keeps its fields. A login in the path of the pin file is not shown.
+- `pin` with an empty `--config`, `--server`, `--clear` or `--refresh`, such as from an unset
+  shell variable, exits 2; it counted as not given.
 
 ### Changed
 
@@ -44,6 +49,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such as `unreadable config file: PermissionError`. Plain `check` said `unreadable config`.
 - In a discovered config, a server map that is `null`, a Cursor or VS Code file with only
   comments and an empty VS Code `settings.json` count as no servers.
+- `pin --clear-stale --apply` leaves a pin that changes while that command runs. It makes its
+  own list: an earlier run without `--apply` is not compared. This needs file locking, which
+  is not there on Windows.
+- `check`, `checkup`, `inspect` and `watch` say in one sentence what is missing if the home
+  or the working directory cannot be worked out, and exit 1. With an empty `HOME`, which
+  meant `/`, a report could be written over a client config, and `pin --clear-stale --apply`
+  took every pin for stale; `pin` stops as well unless `--config-only` is given. `check`
+  needs the home even with `--config-only`, to protect the client configs in it. If no home
+  can be found at all, `pin` cannot start either, `--config-only` included.
 - `check --project` run from the home directory reads `~/.vscode/mcp.json` too.
 - `watch` notices configs that are replaced, removed, added or restored while it runs.
 - `watch` writes the JSON and the SARIF report independently and names each one that failed.

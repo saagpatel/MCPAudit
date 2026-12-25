@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
     from mcp_audit.overrides import OverrideApplier
+    from mcp_audit.pinning import PinStore, StalePinStatus
     from mcp_audit.pkgverify import ArtifactCapture, ArtifactVerifier, PackageVerifier
 
 import anyio
@@ -171,6 +172,8 @@ def pin_command(
     """Pin tool schemas for drift detection on subsequent scans."""
     if extra_config == "":  # such as an unset shell variable
         raise click.UsageError("--config needs a path. No pins were changed.")
+    if "" in (server_name, clear_server, refresh_server):
+        raise click.UsageError("--server, --clear and --refresh need a name. No pins were changed.")
     if config_only and not extra_config:
         raise click.UsageError("--config-only requires --config.")
 
@@ -190,7 +193,7 @@ def pin_command(
         return
 
     from mcp_audit.pin_signing import PinSigningError
-    from mcp_audit.pinning import DEFAULT_PIN_PATH, PinFileError, PinStore
+    from mcp_audit.pinning import DEFAULT_PIN_PATH, PinFileError, PinNameError, PinStore
 
     store_path = Path(pin_file) if pin_file else DEFAULT_PIN_PATH
     if signing_key is None and not unsigned:
@@ -228,8 +231,8 @@ def pin_command(
 
     try:
         if clear_server:
-            store.remove_server(clear_server)
-            console.print(terminal_safe(f"Removed pins for server '{clear_server}'."), style="green")
+            store.clear(clear_server)
+            console.print(terminal_safe(f"Removed pins for server {clear_server!a}."), style="green")
             return
 
         if status:
@@ -277,6 +280,8 @@ def pin_command(
         # repairable baseline is worse than failing loudly.
         error_console.print(terminal_safe(f"{exc}. Fix or remove the file, then re-run."), style="red")
         raise SystemExit(1) from exc
+    except PinNameError as exc:
+        raise click.ClickException(str(exc)) from exc
     except PinSigningError as exc:
         error_console.print(terminal_safe(str(exc)), style="red")
         raise SystemExit(1) from exc
@@ -528,6 +533,8 @@ async def _run_pin_refresh(
         if legacy
         else None
     )
+    if baseline_note and store.same_options:
+        baseline_note += f" Run every command{store.same_options}."
     if v1_baseline:
         findings = store.new_pin_review(audit.server.name, audit.tools)
     else:
@@ -693,10 +700,13 @@ def _read_configs(
     extra_config: str | None, config_only: bool
 ) -> tuple[list[ServerConfig], list[ConfigParseError], set[str]]:
     """The configured servers, the diagnostics and the names of rejected entries, or a refusal."""
+    from mcp_audit._command_registry import _lost_place
     from mcp_audit.engine import _parse_extra_config
 
     errors: list[ConfigParseError] = []
     problems: list[str] = []
+    if not config_only and (lost := _lost_place()):
+        raise click.ClickException(f"{lost} No pins were changed.")
     servers = [] if config_only else discover_all_configs(None, errors)
     if extra_config:
         try:
@@ -848,13 +858,13 @@ def _render_pin_refresh_review(
     if baseline_note is not None:
         console.print(terminal_safe(baseline_note), style="bold yellow")
     if not (drift_findings or escalation_findings or provenance_findings):
-        if baseline_note == _LEGACY_V1_NOTE:
+        if (baseline_note or "").startswith(_LEGACY_V1_NOTE):
             console.print(
                 "[yellow]The legacy v1 baseline is not compared and the server exposes no tools; "
                 "--apply writes an empty v2 baseline.[/yellow]"
             )
             return
-        if baseline_note == _MIXED_V1_NOTE:
+        if (baseline_note or "").startswith(_MIXED_V1_NOTE):
             console.print(
                 "[yellow]No drift in the compared v2 rows. The retained v1 rows are not compared "
                 "and no served tool matches them; --apply drops them.[/yellow]"
@@ -997,7 +1007,7 @@ def _render_pin_status(store: object, json_status: bool) -> None:
             for warning in store.schema_warnings(status.server_name)
         ]
         payload = {
-            "pin_file": str(store.path),
+            "pin_file": report_path(store.path),
             "server_count": len(statuses),
             "total_tools": total_tools,
             "warnings": warnings,
@@ -1019,7 +1029,7 @@ def _render_pin_status(store: object, json_status: bool) -> None:
     console.print(
         Text.assemble(("Pin baseline:", "bold"), f" {len(statuses)} server(s), {total_tools} tool(s)")
     )
-    console.print(terminal_safe(f"Pin file: {store.path}"), style="dim")
+    console.print(terminal_safe(f"Pin file: {report_path(store.path)}"), style="dim")
 
     if not statuses:
         console.print("[dim]No servers pinned.[/dim]")
@@ -1081,6 +1091,17 @@ def _configured_pin_server_names(extra_config: str | None, config_only: bool) ->
     return {server.name for server in servers} | rejected
 
 
+def _echo_stale(store: PinStore, stale: list[StalePinStatus], *, removed: bool = False) -> None:
+    """Each name and the command that clears it, complete: a cut one can be taken for another pin."""
+    for status in stale:
+        click.echo(ascii(status.server_name))
+        last_pin = _datetime_or_unknown(status.newest_pinned_at)
+        age = _pin_age(status.newest_pinned_at)
+        click.echo(f"    {status.tool_count} tool(s), last pin {last_pin}, age {age}")
+        if not removed:
+            click.echo(f"    {store.clear_command(status.server_name)}")
+
+
 def _render_pin_stale(
     store: object, json_status: bool, extra_config: str | None = None, config_only: bool = False
 ) -> None:
@@ -1094,7 +1115,7 @@ def _render_pin_stale(
         import json
 
         payload = {
-            "pin_file": str(store.path),
+            "pin_file": report_path(store.path),
             "discovered_server_count": len(discovered_names),
             "pinned_server_count": len(store.status()),
             "stale_server_count": len(stale),
@@ -1119,31 +1140,13 @@ def _render_pin_stale(
             ("Stale pin baselines:", "bold"), f" {len(stale)} server(s) not found in current configs"
         )
     )
-    console.print(terminal_safe(f"Pin file: {store.path}"), style="dim")
+    console.print(terminal_safe(f"Pin file: {report_path(store.path)}"), style="dim")
 
     if not stale:
         console.print("[green]No stale server baselines found.[/green]")
         return
 
-    from rich.table import Table
-
-    table = Table(show_header=True)
-    table.add_column("Server", style="cyan")
-    table.add_column("Tools", justify="right")
-    table.add_column("Last pin")
-    table.add_column("Age")
-    table.add_column("Suggested action")
-
-    for status in stale:
-        table.add_row(
-            terminal_safe(status.server_name),
-            terminal_safe(str(status.tool_count)),
-            terminal_safe(_datetime_or_unknown(status.newest_pinned_at)),
-            terminal_safe(_pin_age(status.newest_pinned_at)),
-            terminal_safe(status.remediation),
-        )
-
-    console.print(table)
+    _echo_stale(store, stale)
     console.print("[yellow]Review only; no pins were changed.[/yellow]")
 
 
@@ -1159,19 +1162,21 @@ def _render_pin_clear_stale(
     assert isinstance(store, PS)
     discovered_names = _configured_pin_server_names(extra_config, config_only)
     stale = store.stale_baselines(discovered_names)
-    removed_names = [status.server_name for status in stale] if apply_clear else []
-
-    if apply_clear:
-        for server_name in removed_names:
-            store.remove_server(server_name)
+    pinned_count = len(store.status())
+    removed_names = []
+    for status in stale if apply_clear else []:
+        if store.remove_stale(status):
+            removed_names.append(status.server_name)
+        else:
+            click.echo(f"Left out {status.server_name!a}: its pin changed after it was listed.", err=True)
 
     if json_status:
         import json
 
         payload = {
-            "pin_file": str(store.path),
+            "pin_file": report_path(store.path),
             "discovered_server_count": len(discovered_names),
-            "pinned_server_count": len(store.status()) + len(removed_names),
+            "pinned_server_count": pinned_count,
             "stale_server_count": len(stale),
             "applied": apply_clear,
             "removed_server_count": len(removed_names),
@@ -1193,29 +1198,13 @@ def _render_pin_clear_stale(
         return
 
     console.print(Text.assemble(("Stale pin cleanup review:", "bold"), f" {len(stale)} server(s) not found"))
-    console.print(terminal_safe(f"Pin file: {store.path}"), style="dim")
+    console.print(terminal_safe(f"Pin file: {report_path(store.path)}"), style="dim")
 
     if not stale:
         console.print("[green]No stale server baselines found.[/green]")
         return
 
-    from rich.table import Table
-
-    table = Table(show_header=True)
-    table.add_column("Server", style="cyan")
-    table.add_column("Tools", justify="right")
-    table.add_column("Last pin")
-    table.add_column("Age")
-
-    for status in stale:
-        table.add_row(
-            terminal_safe(status.server_name),
-            terminal_safe(str(status.tool_count)),
-            terminal_safe(_datetime_or_unknown(status.newest_pinned_at)),
-            terminal_safe(_pin_age(status.newest_pinned_at)),
-        )
-
-    console.print(table)
+    _echo_stale(store, stale, removed=apply_clear)
 
     if not apply_clear:
         console.print("[yellow]Review complete; no pins were changed. Rerun with --apply to clear.[/yellow]")
