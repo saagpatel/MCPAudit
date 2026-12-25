@@ -128,6 +128,14 @@ class _NoAliasSafeDumper(yaml.SafeDumper):
     def ignore_aliases(self, data: Any) -> bool:
         return True
 
+    def represent_str(self, data: str) -> yaml.ScalarNode:
+        # Outside double quotes U+0085 is a line break in YAML and comes back as a space.
+        style = '"' if "\x85" in data else None
+        return self.represent_scalar("tag:yaml.org,2002:str", data, style=style)
+
+
+_NoAliasSafeDumper.add_representer(str, _NoAliasSafeDumper.represent_str)
+
 
 def _describe_parse_error(exc: Exception) -> str:
     """Sanitized, secret-safe description of a pin file parse failure.

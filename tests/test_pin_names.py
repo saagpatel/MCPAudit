@@ -132,6 +132,25 @@ def test_an_old_name_is_shown_exactly_and_can_be_removed_as_shown(home: Path, na
     assert sorted(_store(home).pinned_servers()) == ["ab", "kept"]
 
 
+def test_the_list_clear_and_apply_agree_on_the_exact_name(home: Path) -> None:
+    pins, old = home / "pins.yaml", "a\u0085b"
+    # "Z" goes first, so the file is written once more while the old name is still in it.
+    for name in ("ab", old, "Z"):
+        _store(home).pin_server(name, [ToolInfo(name="t")])
+    _config(home, "kept", "ab")
+    before = pins.read_bytes()
+    for action in ("--stale", "--clear-stale"):
+        assert "'a\\x85b'" in _pin(home, action)[1]
+        listed = json.loads(_pin(home, action, "--json")[1])["stale_servers"]
+        assert [entry["name"] for entry in listed] == ["Z", old]
+    assert _pin(home, "--clear", "'a\\x85b'")[0] == 0
+    assert sorted(_store(home).pinned_servers()) == ["Z", "ab", "kept"]
+    pins.write_bytes(before)
+    code, out = _pin(home, "--clear-stale", "--apply", "--json")
+    assert code == 0 and json.loads(out)["removed_servers"] == ["Z", old]
+    assert sorted(_store(home).pinned_servers()) == ["ab", "kept"]
+
+
 def test_the_exact_name_goes_before_the_shown_form(home: Path) -> None:
     _store(home).pin_server("'kept'", [ToolInfo(name="t")])
     assert _pin(home, "--clear", "'kept'")[0] == 0

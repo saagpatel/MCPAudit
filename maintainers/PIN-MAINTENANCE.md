@@ -232,9 +232,9 @@ file of another folder.
 
 `pin` and `pin --refresh` take only names of 1 to 1,000 bytes made of printable characters
 and skip any other server. An older pin can still have another name. `pin --stale` and
-`pin --clear-stale` show every name in quotes, with a code such as `\x80` for each character outside ASCII, so that
-no two names look alike. `--clear` takes the exact name, or that whole quoted form:
-`mcp-audit pin --clear "'a\x80b'"`. `--json` has the exact name.
+`pin --clear-stale` show every name in quotes, with a code such as `\x80` for each
+character outside ASCII, so that no two names look alike. `--clear` takes the exact name,
+or that whole quoted form: `mcp-audit pin --clear "'a\x80b'"`. `--json` has the exact name.
 
 Prefer `--clear` for removed servers and `--refresh` for changed servers. MCPAudit
 keeps bulk stale cleanup dry-run by default because deleting multiple baselines
