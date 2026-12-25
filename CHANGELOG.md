@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   process table with `ps`). What they find is listed as "seen" servers. Seen servers have no
   launch config, are never passed to the scanner and are never connected to. Command lines are
   redacted before anything is printed. `run_scan` now refuses anything that is not a `ServerConfig`.
+- `inspect` and `check` print "Servers by source": one line per server with every source that
+  names it, so a server in Claude Code, Codex and the process table shows once with three sources.
+  A running server that no settings file names is reported as running, not configured. Reports
+  gain `source_inventory` and `running_not_configured` warnings, left out when empty, so older
+  reports load unchanged. See `docs/SOURCES.md`, which also maps shadow-mcp commands to these.
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
   install it. `TARGET` is an MCP Registry name, an npm or PyPI package, or a
   remote URL. It resolves `server.json` and checks its namespace and package

@@ -63,13 +63,13 @@ def _short(text: str) -> str:
     return text if len(text) <= MAX_LAUNCH_CHARS else text[: MAX_LAUNCH_CHARS - 3] + "..."
 
 
-_GENERIC = LAUNCHERS | SHIMS | PACKAGE_RUNNERS | {"run", "unknown", "exec", "start", "serve"}
+GENERIC_TOKENS = LAUNCHERS | SHIMS | PACKAGE_RUNNERS | {"run", "unknown", "exec", "start", "serve"}
 
 
 def _key(argv: list[str], name: str) -> str:
     """Group key from the redacted launch; a bare launcher word would merge unrelated servers."""
     key = signature(argv[0], argv[1:], None)
-    return f"name:{name}" if key.removeprefix("cmd:") in _GENERIC else key
+    return f"name:{name}" if key.removeprefix("cmd:") in GENERIC_TOKENS else key
 
 
 def _split(command_line: str) -> list[str]:

@@ -145,7 +145,8 @@ def test_check_connect_all_never_connects_a_sighting(home: Path, monkeypatch: py
     assert baseline == ["legacy"]
     assert [s.name for s in connected] == baseline
     assert all(isinstance(s, ServerConfig) and s.client == ClientType.CLAUDE_CODE for s in connected)
-    assert "seen (" in result.output
+    names = {entry["name"] for entry in json.loads(result.stdout)["source_inventory"]}
+    assert {"context7", "macos-mcp"} <= names
 
 
 def test_inspect_lists_sightings_without_secrets(home: Path) -> None:
@@ -153,7 +154,7 @@ def test_inspect_lists_sightings_without_secrets(home: Path) -> None:
     text = runner.invoke(cli.main, ["inspect", "--from-claude-cli", "--running", "--details"])
     data = runner.invoke(cli.main, ["inspect", "--from-claude-cli", "--running", "--json"])
     assert text.exit_code == 0 and data.exit_code == 0, text.output + data.output
-    assert "seen (claude_cli): context7" in " ".join(text.output.split())
+    assert "context7: claude_cli" in " ".join(text.output.split())
     payload = json.loads(data.output)
     assert {s["name"] for s in payload["sightings"]} >= {"context7", "personal-ops", "macos-mcp"}
     for secret in SECRETS:

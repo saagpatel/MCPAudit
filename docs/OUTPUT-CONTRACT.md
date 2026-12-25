@@ -2687,6 +2687,14 @@ The Python parser, Node parser, and dashboard summary examples are contract
 tested against compatibility and field-report fixtures so output-consumer
 friction can be turned into small regressions before the beta label.
 
+## Source fields
+
+Servers from Codex, Claude Desktop extensions, `claude mcp list` and the process
+table add fields that old reports lack and that are left out when empty:
+`source_inventory` on the report, `profile` and `enabled` on a server, and
+`always_on`, `profile`, `enabled` and `merged` in `inspect --json`. `ClientType`
+gains `codex` and `claude_extension`. All are additive; see [Sources](SOURCES.md).
+
 ## CI Examples
 
 Write SARIF for GitHub code scanning:
