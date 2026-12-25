@@ -20,6 +20,7 @@ from mcp_audit.trust.sandbox import (
     DEFAULT_SINK_BASE_IMAGE,
     RuntimeUnavailable,
     SandboxConfig,
+    SandboxError,
 )
 from mcp_audit.trust.session import ExercisePlan
 from mcp_audit.trust.verdict import server_key
@@ -80,7 +81,9 @@ def trust_diff(
     and gets a grey row. A clean result is not proof of safety.
 
     TARGET is npm:PACKAGE, pypi:PACKAGE or a registry name, without a version.
-    Exit codes: 0 nothing new, 1 changes or needs-review lines, 3 not compared.
+    Exit codes: 0 nothing new and everything compared, 1 changes or needs-review lines,
+    3 something was not compared (a failed or partial run, a server that was not run,
+    or no container app).
     """
     try:
         if list_file is not None:
@@ -107,29 +110,43 @@ def trust_diff(
     directory = out_dir or Path("mcp-audit-trust-diff")
     directory.mkdir(parents=True, exist_ok=True)
     outcomes: list[PairOutcome] = []
-    saved: list[Path] = []
+    current = [0]
 
     def keep(label: str, index: int, card: VerdictCard) -> None:
         runs = directory / "runs"
         runs.mkdir(exist_ok=True)
-        path = runs / f"{server_key(card.target)}-{label}-{index}.json"
+        path = runs / f"{current[0] + 1:02d}-{server_key(card.target)}-{label}-{index}.json"
         path.write_text(card.model_dump_json(by_alias=True, indent=2) + "\n", encoding="utf-8")
-        saved.append(path)
+
+    stopped: list[str] = []
 
     async def go() -> None:
-        for row in rows:
-            outcomes.append(await compare_pair(*row, resolver, options, repeats, on_card=keep))
+        for number, row in enumerate(rows):
+            current[0] = number
+            try:
+                outcomes.append(await compare_pair(*row, resolver, options, repeats, on_card=keep))
+            except (RuntimeUnavailable, SandboxError) as exc:
+                if not outcomes:
+                    raise
+                stopped.append(str(exc))
+                outcomes.extend(
+                    PairOutcome(r[0], skipped_reason="the container runtime stopped before this row ran.")
+                    for r in rows[number:]
+                )
+                return
 
     try:
         anyio.run(go)
     except TargetError as exc:
         raise click.UsageError(str(exc)) from None
-    except RuntimeUnavailable as exc:
+    except (RuntimeUnavailable, SandboxError) as exc:
         click.echo(f"Error: {exc}", err=True)
-        click.echo("Nothing was installed or started. Start a container runtime and rerun.", err=True)
+        click.echo("Nothing was compared. Start a container runtime and rerun.", err=True)
         raise SystemExit(3) from None
     diffs: list[TrustDiff] = [o.diff for o in outcomes if o.diff is not None]
     skipped = [(o.target, o.skipped_reason or "") for o in outcomes if o.skipped_reason]
+    if stopped:
+        click.echo(f"Error: {stopped[0]}", err=True)
     payload = {
         "schema": "mcp-audit.trust-diff-set/1",
         "diffs": [d.model_dump(by_alias=True) for d in diffs],
@@ -144,8 +161,11 @@ def trust_diff(
             click.echo(diff_render.terminal(diff))
             click.echo("")
         for name, reason in skipped:
-            click.echo(f"Not run: {name}: {reason}")
+            click.echo(f"Not run: {diff_render._t(name)}: {diff_render._t(reason)}")
         click.echo(f"Written: {directory / 'diff.json'}, {directory / 'diff.html'}")
-    if not diffs or any(d.not_compared for d in diffs):
+    if any(d.changes or d.needs_review for d in diffs):
+        raise SystemExit(1)
+    if not diffs or skipped or any(d.not_compared for d in diffs):
+        # Exit 3 whenever something was not compared, so a clean exit never hides a gap.
         raise SystemExit(3)
-    raise SystemExit(1 if any(d.changes or d.needs_review for d in diffs) else 0)
+    raise SystemExit(0)

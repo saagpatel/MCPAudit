@@ -13,7 +13,11 @@ from mcp_audit.trust.models import PackageRef, VerdictCard
 from mcp_audit.trust.resolve import Resolver, TargetError, parse_target
 from mcp_audit.trust.run import TrustOptions, TrustResult, run_trust
 
-_KEYISH = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|AUTH)", re.IGNORECASE)
+_KEYISH = re.compile(
+    r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|AUTH|WEBHOOK|DSN|DATABASE_URL|CONN(ECTION)?_?(STRING|URL))"
+    r"|(^|_)(PAT|BEARER)(_|$)",
+    re.IGNORECASE,
+)
 MAX_LIST = 20
 
 Runner = Callable[[str], Awaitable[TrustResult]]

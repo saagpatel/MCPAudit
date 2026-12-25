@@ -50,8 +50,14 @@ failed or produced no phases, the page says "Not compared" and gives the reason.
 Files written to `--out` (default `./mcp-audit-trust-diff`): `diff.json`,
 `diff.html` and every run card under `runs/`.
 
-Exit codes: 0 nothing new, 1 changes or needs-review lines, 3 not compared or no
-container.
+A run that was partial, failed, or recorded file writes incompletely is never
+compared: the page says "Not compared" with the reason. A call that errored or timed
+out is shown as a line, not counted as having run.
+
+Exit codes: 0 nothing new and everything compared, 1 changes or needs-review lines,
+3 something was not compared (a failed run, a server that was not run, or no
+container app). A list that mixes a clean server with a server that was not run exits
+3, so a clean exit never hides a gap.
 
 ## local:PATH
 
@@ -60,11 +66,15 @@ mcp-audit trust local:./my-server
 ```
 
 Accepts a Python project folder with a `[project]` table in `pyproject.toml` and
-a `[project.scripts]` entry. The folder is **copied, never mounted**:
+either a `[project.scripts]` entry or a top-level `server.py` that defines a FastMCP
+object named `mcp` (the layout mcpforge writes). The folder is **copied, never
+mounted**:
 
-- `.env*`, `.git`, `.venv`, `node_modules`, caches, key and certificate files
-  (`*.pem`, `*.key`, `id_*`, ...), `credentials*` and `secrets*` are left out
-  and never opened.
+- `.env*`, `.git`, `.venv*`, any folder with a `pyvenv.cfg`, `node_modules`, caches,
+  key and certificate files (`*.pem`, `*.key`, `id_*`, ...), and files or folders named
+  like `credentials*`, `secrets*` or `client_secret*` are left out and never opened.
+  Python modules with such names (`secrets.py`) are kept. The card lists what was left
+  out, so a missing file is never a mystery.
 - A symlink that leaves the folder refuses the whole run. Other symlinks are
   not copied.
 - Dependencies come from `pyproject.toml` as plain names with version limits and
@@ -72,5 +82,10 @@ a `[project.scripts]` entry. The folder is **copied, never mounted**:
   only. The project itself is not built. `--allow-install-scripts` allows source
   builds for dependencies.
 - The run itself is the same sealed run as for packages: no network, no mounts.
-- The command compares a hash of the whole folder before and after and exits 3 if
-  it changed.
+- Files are opened relative to directory handles with no-follow flags, so a link
+  swapped in during the copy cannot lead outside the folder.
+- The dependency list goes into the install container first. The project copy goes in
+  only after the install has finished, so no install step can read it.
+- The command compares a hash of the whole folder before and after (files with secret
+  names are compared by size and times, never opened) and exits 3 if it changed. It
+  refuses an `--out` folder inside the project.

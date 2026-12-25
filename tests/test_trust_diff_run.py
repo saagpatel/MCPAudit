@@ -137,7 +137,7 @@ def test_cli_list_writes_one_page_with_a_grey_row(monkeypatch: pytest.MonkeyPatc
     listing.write_text("npm:demo 1 2\nnpm:locked 1 2\n")
     out = tmp_path / "out"
     result = CliRunner().invoke(main, ["trust-diff", "--list", str(listing), "--out", str(out)])
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 1, result.output  # one server changed; the other was not run
     page = (out / "diff.html").read_text()
     assert page.count("<h2>") == 1 and "class=grey" in page and "SERVICE_API_KEY" in page
     assert "not proof of safety" in page
@@ -149,3 +149,63 @@ def test_cli_list_writes_one_page_with_a_grey_row(monkeypatch: pytest.MonkeyPatc
 def test_cli_needs_arguments() -> None:
     result = CliRunner().invoke(main, ["trust-diff", "npm:demo"])
     assert result.exit_code == 2 and "TARGET OLD NEW" in result.output
+
+
+def test_clean_server_plus_a_server_not_run_is_not_a_clean_exit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class Resolver(FakeResolver):
+        def __init__(self, *args: object) -> None:
+            super().__init__()
+
+        def resolve(self, raw: str) -> Resolution:
+            res = super().resolve(raw)
+            if "locked" in raw and res.package:
+                res.package.env = [EnvVar(name="SERVICE_API_KEY", required=True)]
+            return res
+
+    async def same(raw: str, resolver: object, options: object) -> TrustResult:
+        return TrustResult(card=card(raw.rsplit("@", 1)[1]), pin=None)
+
+    monkeypatch.setattr(diff_cli, "Resolver", Resolver)
+    monkeypatch.setattr(diff_run, "run_trust", same)
+    monkeypatch.setattr(diff_cli, "default_fetcher", lambda url: None)
+    listing = tmp_path / "s.txt"
+    listing.write_text("npm:demo 1 2\nnpm:locked 1 2\n")
+    result = CliRunner().invoke(main, ["trust-diff", "--list", str(listing), "--out", str(tmp_path / "o")])
+    assert result.exit_code == 3 and "Not run: npm:locked" in result.output
+
+
+def test_runtime_stopping_mid_list_keeps_finished_rows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from mcp_audit.trust.sandbox import RuntimeUnavailable
+
+    calls: list[str] = []
+
+    async def flaky(raw: str, resolver: object, options: object) -> TrustResult:
+        calls.append(raw)
+        if "second" in raw:
+            raise RuntimeUnavailable("The docker daemon is not reachable.")
+        return TrustResult(card=card(raw.rsplit("@", 1)[1]), pin=None)
+
+    monkeypatch.setattr(diff_cli, "Resolver", lambda *a: FakeResolver())
+    monkeypatch.setattr(diff_run, "run_trust", flaky)
+    monkeypatch.setattr(diff_cli, "default_fetcher", lambda url: None)
+    listing = tmp_path / "s.txt"
+    listing.write_text("npm:first 1 2\nnpm:second 1 2\n")
+    out = tmp_path / "o"
+    result = CliRunner().invoke(main, ["trust-diff", "--list", str(listing), "--out", str(out)])
+    assert result.exit_code == 3
+    data = json.loads((out / "diff.json").read_text())
+    assert len(data["diffs"]) == 1 and data["not_run"][0]["target"] == "npm:second"
+    names = sorted(p.name for p in (out / "runs").iterdir())
+    assert names[0].startswith("01-") and len(names) == 4
+
+
+def test_account_check_sees_more_credential_names() -> None:
+    names = ["DATABASE_URL", "SLACK_WEBHOOK_URL", "GITHUB_PAT", "DATA_DIR"]
+    package = PackageRef(
+        registry_type="npm", identifier="x", env=[EnvVar(name=n, required=True) for n in names]
+    )
+    assert needs_account(package) == ["DATABASE_URL", "GITHUB_PAT", "SLACK_WEBHOOK_URL"]
