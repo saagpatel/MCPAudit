@@ -11,6 +11,7 @@ from click.testing import CliRunner
 
 from mcp_audit import cli
 from mcp_audit.connector import ServerConnector
+from mcp_audit.discovery.extension import extensions_root
 from mcp_audit.models import ClientType, ServerConfig
 from mcp_audit.review_discovery import MAX_CONFIG_BYTES, review_sources, server_identity
 from tests.sources_helpers import make_home
@@ -150,7 +151,7 @@ def test_new_fields_appear_only_when_a_source_sets_them(home: Path) -> None:
 def test_explicit_connect_of_one_source_server_is_honored(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    shutil.rmtree(home / "Library/Application Support/Claude/Claude Extensions/ext.broken")
+    shutil.rmtree(extensions_root() / "ext.broken")
     seen = _connected(monkeypatch)
     result = CliRunner().invoke(
         cli.main,
