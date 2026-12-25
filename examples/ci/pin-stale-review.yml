@@ -18,6 +18,7 @@ jobs:
       - name: Review configured MCP servers
         run: mcp-audit check --skip-connect --output-json mcp-audit-config-review.json
 
+      # Exits 1, with the reason in the log, while a config cannot be read in full.
       - name: Review stale pin baselines
         run: mcp-audit pin --stale --json > mcp-audit-stale-pins.json
 

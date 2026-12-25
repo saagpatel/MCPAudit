@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import itertools
+import os
+import shlex
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
@@ -34,9 +38,10 @@ from mcp_audit.terminal_text import strip_controls, terminal_safe
 
 console = Console()
 
-_PROJECT_FILES_NOTE = (
-    "Project files such as .mcp.json are read only in the current folder, so a server that only another "
-    "folder's file names is in this list too."
+_UNSEEN_CONFIGS_NOTE = (
+    "Note: a server can be listed as stale only because its config was not read: one pinned with "
+    "--config FILE (add the same --config again), or one in a project file such as .mcp.json of "
+    "another folder."
 )
 _LEGACY_V1_NOTE = (
     "Legacy v1 baseline is not compared: every current tool is shown as new, as for a "
@@ -220,6 +225,13 @@ def pin_command(
     if selected_actions > 1:
         raise click.ClickException(
             "--server, --clear, --clear-stale, --status, --stale, and --refresh are mutually exclusive."
+        )
+
+    if clear_stale and config_only:
+        raise click.ClickException(
+            "--clear-stale cannot be used with --config-only: every pin made from another config would look "
+            "stale. No pins were changed. To remove one pin: mcp-audit pin --clear NAME. To keep the pins of "
+            "one config apart, give them their own --pin-file."
         )
 
     if apply_refresh and not (refresh_server or clear_stale):
@@ -1051,11 +1063,12 @@ def _unreachable_configs() -> list[str]:
             continue
         for path in paths:
             try:
-                path.lstat()
                 path.stat()
             except (FileNotFoundError, NotADirectoryError):
-                if path.is_symlink():
-                    problems.append(f"{path}: link leads nowhere")
+                for part in (path, *path.parents):
+                    if os.path.islink(part) and not os.path.exists(part):
+                        problems.append(f"{path}: link leads nowhere ({part})")
+                        break
             except OSError as exc:
                 problems.append(f"{path}: cannot be opened ({type(exc).__name__})")
     return problems
@@ -1089,10 +1102,41 @@ def _configured_pin_server_names(extra_config: str | None, config_only: bool) ->
         raise click.ClickException(
             strip_controls(
                 "Cannot tell which pins are stale, because not every config was read. No pins were changed. "
-                "Fix this first, then rerun:\n  " + "\n  ".join(redact_text(item) for item in problems)
+                "Fix this first, then rerun:\n  "
+                + "\n  ".join(redact_text(item) for item in problems)
+                + "\nAn empty config file can hold {} or be deleted. "
+                "To remove one pin now: mcp-audit pin --clear NAME"
             )
         )
     return names
+
+
+def _back_up_pin_file(path: Path) -> Path:
+    """Copy the pin file next to itself, with its mode and a new name, before pins are deleted."""
+    content, mode = path.read_bytes(), stat.S_IMODE(path.stat().st_mode)
+    base = f"{path.name}.backup-{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
+    for number in itertools.count():
+        backup = path.with_name(f"{base}-{number}" if number else base)
+        try:
+            descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        backup.chmod(mode)
+        return backup
+    raise AssertionError("unreachable")
+
+
+def _restore_hint(backup: Path, path: Path) -> str:
+    return (
+        f"Copy of the pin file before cleaning: {backup}\n"
+        f"To restore it: cp -p {shlex.quote(str(backup))} {shlex.quote(str(path))}\n"
+        "That also undoes later pin changes. It does not restore the separate record that these servers "
+        "were signed and when; the next successful check of a restored signed pin writes it again."
+    )
 
 
 def _render_pin_stale(
@@ -1103,6 +1147,8 @@ def _render_pin_stale(
     assert isinstance(store, PS)
     discovered_names = _configured_pin_server_names(extra_config, config_only)
     stale = store.stale_baselines(discovered_names)
+    if stale:
+        click.echo(_UNSEEN_CONFIGS_NOTE, err=True)
 
     if json_status:
         import json
@@ -1159,7 +1205,6 @@ def _render_pin_stale(
 
     console.print(table)
     console.print("[yellow]Review only; no pins were changed.[/yellow]")
-    console.print(_PROJECT_FILES_NOTE)
 
 
 def _render_pin_clear_stale(
@@ -1176,7 +1221,17 @@ def _render_pin_clear_stale(
     stale = store.stale_baselines(discovered_names)
     removed_names = [status.server_name for status in stale] if apply_clear else []
 
-    if apply_clear:
+    backup: Path | None = None
+    if stale:
+        click.echo(_UNSEEN_CONFIGS_NOTE, err=True)
+    if removed_names:
+        try:
+            backup = _back_up_pin_file(store.path)
+        except OSError as exc:
+            raise click.ClickException(
+                f"The pin file could not be copied first ({type(exc).__name__}). No pins were changed."
+            ) from exc
+        click.echo(strip_controls(_restore_hint(backup, store.path)), err=True)
         for server_name in removed_names:
             store.remove_server(server_name)
 
@@ -1189,6 +1244,7 @@ def _render_pin_clear_stale(
             "pinned_server_count": len(store.status()) + len(removed_names),
             "stale_server_count": len(stale),
             "applied": apply_clear,
+            "backup_file": str(backup) if backup else None,
             "removed_server_count": len(removed_names),
             "removed_servers": removed_names,
             "stale_servers": [
@@ -1233,7 +1289,6 @@ def _render_pin_clear_stale(
     console.print(table)
 
     if not apply_clear:
-        console.print(_PROJECT_FILES_NOTE)
         console.print("[yellow]Review complete; no pins were changed. Rerun with --apply to clear.[/yellow]")
         return
 

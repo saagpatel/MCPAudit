@@ -203,6 +203,13 @@ discovered MCP client config names without connecting to servers and without
 deleting anything. Use it to find likely removed servers, then clear one
 reviewed server at a time with `pin --clear <server>`.
 
+`--stale` and `--clear-stale` exit with code 1, print the reason to stderr and change
+nothing while a config cannot be read in full (broken JSON, an empty file, a link
+that leads nowhere). Fix the named file first; an empty config can hold `{}` or be
+deleted. `pin --clear <server>` works meanwhile. Servers pinned with `--config FILE`
+look stale unless you pass the same `--config` again, and so do servers named only
+in a project file of another folder.
+
 When a review shows that all stale baselines are intentionally removed, preview
 the bulk cleanup first:
 
@@ -218,6 +225,12 @@ server in the list, apply the cleanup explicitly:
 ```bash
 mcp-audit pin --clear-stale --apply
 ```
+
+It first copies the pin file next to itself (`<pin file>.backup-<UTC time>`) and
+prints the path and the restore command. The copy does not hold the separate record
+that a server was signed and when; the next successful check of a restored signed pin
+writes it again. A CI minimum for the manifest sequence that is newer than the copy
+rejects it. `--clear-stale` cannot be combined with `--config-only`.
 
 Prefer `--clear` for removed servers and `--refresh` for changed servers. MCPAudit
 keeps bulk stale cleanup dry-run by default because deleting multiple baselines

@@ -6,7 +6,11 @@ mkdir -p "$out_dir"
 
 mcp-audit discover > "$out_dir/discovered-servers.txt"
 mcp-audit pin --status --json > "$out_dir/pin-status.json"
-mcp-audit pin --stale --json > "$out_dir/stale-pins.json"
+# Exit code 1: a config could not be read in full, so nobody can say which pins are stale.
+if ! mcp-audit pin --stale --json > "$out_dir/stale-pins.json"; then
+  echo "Stale pin review stopped; fix the problem named above and rerun. No pins were changed." >&2
+  exit 1
+fi
 mcp-audit pin --clear-stale --json > "$out_dir/clear-stale-preview.json"
 
 cat <<'MSG'

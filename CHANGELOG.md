@@ -65,10 +65,15 @@ before. Report fields, exit codes and `schema_version` do not change.
 - Before you run `pin --clear-stale --apply` on 3.x, fix every config problem that
   `mcp-audit discover` reports. 3.x treats a server as removed when its config file
   cannot be read or its entry is malformed, and deletes its baseline and signing
-  expectation. 4.0.0 keeps the pin of every name a config it reads still mentions,
-  rejected entries included, and `--stale` and `--clear-stale` stop with exit code 1
-  while a config cannot be read in full. Project files such as `.mcp.json` are still
-  read only in the current folder.
+  expectation. `discover` does not report links that lead nowhere, nor servers you
+  pinned with `--config`, so on 3.x prefer `pin --clear NAME` for each server you
+  removed.
+  4.0.0 keeps the pin of every name a config it reads still mentions, rejected entries
+  included, and `--stale` and `--clear-stale` stop with exit code 1 while a config
+  cannot be read in full. `--clear-stale` is refused with `--config-only`, and with
+  `--apply` it first copies the pin file next to itself and prints how to restore it.
+  It still cannot see servers pinned with `--config` unless you pass the same file
+  again, nor project files such as `.mcp.json` in other folders.
 - Detectors find more in this release, so a policy on injection, SSRF, egress or
   severity can newly fail on an unchanged server.
 - `mcp-audit trust` and `check --canary-observe` are experimental. Their output,
@@ -136,6 +141,8 @@ before. Report fields, exit codes and `schema_version` do not change.
 - `pin --clear-stale --apply` no longer deletes the baseline and signing expectation
   of a server whose config entry is rejected. `--stale` and `--clear-stale` stop with
   exit code 1, and change nothing, while a config cannot be read in full.
+  `--clear-stale --apply` copies the pin file first, and its JSON has a new
+  `backup_file`. `--clear-stale` with `--config-only` is refused.
 - `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as
   they already do for two valid entries, so the shared pin is not overwritten.
 - Checks that never ran stay `not_run` when a config could not be parsed.

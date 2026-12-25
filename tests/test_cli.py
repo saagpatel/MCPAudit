@@ -868,7 +868,7 @@ def test_pin_stale_json_reports_removed_server_without_writing(
     result = CliRunner().invoke(cli.main, ["pin", "--stale", "--json", "--pin-file", str(pin_file)])
 
     assert result.exit_code == 0
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert payload["stale_server_count"] == 1
     assert payload["stale_servers"][0]["name"] == "removed"
     assert "pin --clear" in payload["stale_servers"][0]["remediation"]
@@ -923,7 +923,7 @@ def test_pin_clear_stale_json_applies_reviewed_cleanup(
     )
 
     assert result.exit_code == 0
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert payload["applied"] is True
     assert payload["stale_server_count"] == 2
     assert payload["removed_server_count"] == 2
