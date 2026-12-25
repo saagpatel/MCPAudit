@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import subprocess
 import sys
+import threading
+import time
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -437,14 +440,18 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, ending: str, names: list[str]) ->
     class Server:
         server_capabilities = SimpleNamespace(prompts=ending.startswith("hang") or None, resources=None)
 
-        def __init__(self, *_: Any, **__: Any) -> None: ...
+        def __init__(self, transport: Any, **__: Any) -> None:
+            self.transport = transport
 
         async def __aenter__(self) -> Server:
+            await self.transport.__aenter__()
             if ending == "never started":
+                await self.__aexit__()
                 raise ConnectionError
             return self
 
-        async def __aexit__(self, *_: object) -> None: ...
+        async def __aexit__(self, *_: object) -> None:
+            await self.transport.__aexit__(None, None, None)
 
         async def list_tools(self, cursor: str | None = None, **last: Any) -> Any:
             if ending == "exit before the list" or (last and ending == "closed after the list"):
@@ -460,7 +467,7 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, ending: str, names: list[str]) ->
             if ending == "exit at the first call":
                 raise session.MCPError(session.CONNECTION_CLOSED, "Connection closed")
             if ending == "one JSON-RPC error" and name == "a" or ending == "only JSON-RPC errors":
-                raise session.MCPError(-32000, SECRET)
+                raise session.MCPError(-32000 if name == "a" else -32001, SECRET)
             if ending == "no call answered":
                 await anyio.sleep_forever()
             return SimpleNamespace(is_error=ending == "only errors")
@@ -482,6 +489,7 @@ LOGS = {
     "log without an end": SINK_LOG[:2],
     "log with a wrong count": [*SINK_LOG[:2], SINK_LOG[2].replace(": 3}", ": 4}")],
     "log at its limit": [SINK_LOG[0], '{"seq": 2, "kind": "limit"}', SINK_LOG[2]],
+    "log with a lost attempt": [SINK_LOG[0], '{"seq": 2, "kind": "lost"}', SINK_LOG[2]],
     "log with a late attempt": [SINK_LOG[0], '{"seq": 2, "kind": "udp"}', SINK_LOG[2]],
 }
 EARLY += LOGS
@@ -491,6 +499,7 @@ REASON = {"exit after the calls": "ended by itself", "exit, nothing to call": "e
 REASON |= dict.fromkeys(EARLY[12:14], "Every call returned an error") | {"host mount": "Host mounts:"}
 REASON |= {"open network": "The server was stopped", "unreadable isolation": "could not be read back"}
 REASON |= {"log with a gap": "misses a line", "log with a broken line": "has an unreadable line"}
+REASON |= {"log with a lost attempt": "lost an attempt"}
 REASON |= {"log without an end": "has no proper end", "log with a wrong count": "has no proper end"}
 REASON |= {"log at its limit": "reached its limit", "log with a late attempt": "after the last snapshot"}
 REASON |= {"exit at the first call": "no usable answer: a, b"}
@@ -510,6 +519,7 @@ async def test_only_a_whole_observation_gives_good_news(
             raise run.SandboxError("not recorded")
         return PhaseRecord([], 0, [], True)
 
+    monkeypatch.setattr("mcp_audit.trust.sandbox.ATTEST_SECONDS", 0)
     _stand_in(monkeypatch, ending, ["a", "b"])
     for name, stand_in in (("start_sink", nothing), ("stop_server", nothing), ("snapshot", snapshot)):
         monkeypatch.setattr(Sandbox, name, stand_in)
@@ -555,6 +565,58 @@ def test_the_recorder_ends_its_log_so_that_it_can_be_checked(limit: int, reason:
         output += agent.stdout.read()
     assert agent.returncode == 0 and '"kind": "end"' in output
     assert sink_log_gap(output).startswith(reason) and bool(sink_log_gap(output)) == bool(reason)
+
+
+@pytest.mark.parametrize("packet", [b"", b"hello", b"\0" * 12])
+def test_a_packet_that_is_no_question_is_recorded(monkeypatch: pytest.MonkeyPatch, packet: bytes) -> None:
+    lines: list[dict[str, object]] = []
+    monkeypatch.setattr(sinkhole_agent, "emit", lines.append)
+    sinkhole_agent.DnsSink((packet, None), ("127.0.0.1", 9), None)  # type: ignore[arg-type]
+    assert lines == [{"kind": "udp", "bytes": len(packet)}]
+
+
+@pytest.mark.parametrize("fails", ["threading.Thread.start", "socketserver.TCPServer.get_request"])
+def test_an_attempt_that_cannot_be_handled_leaves_a_line(monkeypatch: pytest.MonkeyPatch, fails: str) -> None:
+    def refuse(*_: Any) -> None:
+        raise OSError
+
+    lines: list[dict[str, object]] = []
+    monkeypatch.setattr(sinkhole_agent, "emit", lines.append)
+    with sinkhole_agent.Tcp4(("127.0.0.1", 0), sinkhole_agent.TcpSink) as server:
+        with socket.create_connection(server.server_address[:2]):
+            monkeypatch.setattr(fails, refuse)
+            server.handle_request()
+    assert lines == [{"kind": "lost"}]
+
+
+def test_a_client_that_only_trickles_is_closed_soon(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sinkhole_agent, "emit", lambda _: None)
+    monkeypatch.setattr(sinkhole_agent, "original_destination", lambda _: ("192.0.2.1", 1))
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        sink = threading.Thread(target=sinkhole_agent.TcpSink, args=(theirs, None, None), daemon=True)
+        sink.start()
+        until = time.monotonic() + 3
+        while sink.is_alive() and time.monotonic() < until:
+            ours.send(b"x")
+            time.sleep(0.1)
+        assert not sink.is_alive()
+
+
+async def test_the_isolation_is_checked_before_the_handshake() -> None:
+    checked: list[int] = []
+
+    async def after_start() -> None:
+        checked.append(1)
+
+    async def snapshot() -> PhaseRecord:
+        return PhaseRecord([], 0, [], True)
+
+    observation = Observation(mode="container", status="failed")
+    params = session.StdioServerParameters(command="sleep", args=["30"])
+    with anyio.move_on_after(1):
+        await session.observe_stdio(params, snapshot, ExercisePlan(), observation, after_start)
+    assert checked == [1] and not observation.tools_listed
 
 
 async def test_isolation_facts_are_our_own_words(tmp_path: Path, home: str) -> None:
@@ -631,7 +693,7 @@ async def test_a_hang_keeps_the_tools_and_a_repeated_name_drops_them(
         url = "http://127.0.0.1:9/mcp"
         tools = await session.observe_remote(url, plan, observation, public_only=False)
     else:
-        params = session.StdioServerParameters(command="unused")
+        params = session.StdioServerParameters(command="true")
         tools = await session.observe_stdio(params, snapshot, plan, observation)
     twice = len(names) == 2
     assert len(tools) == len(observation.tools) == (0 if twice else 1)

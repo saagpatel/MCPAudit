@@ -39,6 +39,7 @@ HOME = "/scratch"
 MAX_CHANGES_PER_PHASE = 200
 STAT_BATCH = 500
 MAX_STAT_PATHS = 20000
+ATTEST_SECONDS = 20.0
 _PASSTHROUGH_ENV = (
     "PATH",
     "HOME",
@@ -260,6 +261,8 @@ def sink_log_gap(output: str) -> str:
             return "misses a line"
         if record.get("kind") == "limit":
             return "reached its limit, so later attempts are not in it"
+        if record.get("kind") == "lost":
+            return "lost an attempt that it could not handle"
     return "" if record.get("kind") == "end" and record.get("count") == number else "has no proper end"
 
 
@@ -576,10 +579,15 @@ class Sandbox:
     async def attest(self) -> tuple[list[str], str]:
         """The server container's isolation as the runtime reports it: the facts, and what isn't confirmed.
 
-        A server that is not in the closed network is stopped at once.
+        Asked as soon as the container exists. A server outside the closed network is stopped at once.
         """
         asked = "|".join(template for template, _, _ in _ISOLATION.values())
-        result = await self.docker("inspect", "--format", asked, self.server, check=False)
+        deadline = anyio.current_time() + ATTEST_SECONDS
+        while True:
+            result = await self.docker("inspect", "--format", asked, self.server, check=False)
+            if result.returncode == 0 or anyio.current_time() > deadline:
+                break
+            await anyio.sleep(0.05)
         if result.returncode != 0:
             return [], "The isolation settings could not be read back."
         parts = result.stdout.decode("utf-8", "replace").strip().split("|")

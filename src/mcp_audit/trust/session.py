@@ -8,7 +8,8 @@ synthetic inputs only; tool results are never resolved, stored, or forwarded.
 from __future__ import annotations
 
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -16,7 +17,7 @@ import anyio
 from mcp import Client, MCPError
 from mcp.client.stdio import StdioServerParameters
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import CONNECTION_CLOSED, REQUEST_TIMEOUT, Implementation
+from mcp.types import CONNECTION_CLOSED, Implementation
 from mcp.types import Tool as SdkTool
 
 from mcp_audit import __version__
@@ -247,6 +248,17 @@ async def _record(observation: Observation, phase: Phase, snapshot: Snapshot, se
     observation.phases.append(phase)
 
 
+@asynccontextmanager
+async def _checked(
+    transport: AbstractAsyncContextManager[Any], after_start: Callable[[], Awaitable[None]] | None
+) -> AsyncIterator[Any]:
+    """The started server's transport, once after_start is through; the handshake comes later."""
+    async with transport as streams:
+        if after_start is not None:
+            await after_start()
+        yield streams
+
+
 async def observe_stdio(
     params: StdioServerParameters,
     snapshot: Snapshot,
@@ -263,10 +275,8 @@ async def observe_stdio(
         budget = plan.startup_timeout + plan.max_calls * (plan.call_timeout + plan.settle_seconds + 5) + 30
         try:
             with anyio.fail_after(budget):
-                transport = bounded_stdio_client(params, errlog=errlog)
+                transport = _checked(bounded_stdio_client(params, errlog=errlog), after_start)
                 async with Client(observe_transport(transport, capture), client_info=CLIENT_INFO) as client:
-                    if after_start is not None:
-                        await after_start()
                     with anyio.fail_after(plan.startup_timeout):
                         await _inspect(client, observation, tools)
                     await _record(observation, Phase(name="startup"), snapshot, plan.settle_seconds)
@@ -309,10 +319,9 @@ async def _exercise(
         except TimeoutError:
             phase.error = f"no response within {plan.call_timeout:.0f}s"
         except MCPError as exc:
-            # Servers use the first code for errors of their own, too; the SDK always sends this text.
-            closed = exc.code == CONNECTION_CLOSED and exc.message == "Connection closed"
-            if closed or exc.code == REQUEST_TIMEOUT:
-                phase.error = "connection closed or timed out"
+            # Servers use this code for errors of their own, too; the SDK always sends this text.
+            if exc.code == CONNECTION_CLOSED and exc.message == "Connection closed":
+                phase.error = "connection closed"
             else:
                 phase.is_error = True  # An error is an answer, too.
         except Exception as exc:  # noqa: BLE001 - recorded on the phase

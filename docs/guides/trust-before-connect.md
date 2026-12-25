@@ -174,7 +174,8 @@ pin before you share it.
   clean-up worked. For a remote server the session was still open at the end. Otherwise the
   card says what is missing, suggests no rules and never ends with `no_mismatches_observed`.
 - If the runtime reports another network than the closed one, the server is stopped at
-  once. This is read right after the start, so it can have run for a moment.
+  once. This is read as soon as the container exists, before the MCP handshake, but the
+  server can have run for a moment.
 - A call that returned an error was answered, but doesn't count as exercised. If every
   call returned an error, the observation is not whole.
 - If the server didn't list its tools or lists a tool name twice, there is no pin.
@@ -270,7 +271,9 @@ drifted surface never quietly becomes the next baseline.
 - Recorded host names are reduced to letters, digits, `.`, `-` and `:`; any
   other character a server put in a name shows as `?`.
 - The network recorder numbers its lines and stops after 20,000. A missing or unreadable
-  line, a missing end or a reached limit makes the run incomplete.
+  line, an attempt it could not handle, a missing end or a reached limit makes the run
+  incomplete. Attempts that the system drops before they reach the recorder, because a
+  queue is full, are not seen.
 - If write or network recording fails, the run is reported as incomplete
   rather than clean.
 - One short session is observed. Delayed or conditional behaviour may not
