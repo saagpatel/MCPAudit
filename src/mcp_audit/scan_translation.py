@@ -101,10 +101,14 @@ _PATH_OPTIONS = {
 }
 
 
-def _shown(argv: tuple[str, ...]) -> str:
-    """The command to print; the one that runs keeps its real paths."""
-    pairs = zip(("", *argv), argv, strict=False)
-    return shlex.join(report_path(arg) if option in _PATH_OPTIONS else arg for option, arg in pairs)
+def _shown(argv: tuple[str, ...]) -> tuple[str, str]:
+    """The command to print, and which options need their real path back; the one that runs has it."""
+    shown = [
+        report_path(arg) if option in _PATH_OPTIONS else arg
+        for option, arg in zip(("", *argv), argv, strict=False)
+    ]
+    options = [argv[index - 1] for index, arg in enumerate(argv) if shown[index] != arg]
+    return shlex.join(shown), f"put the real path back after {', '.join(options)}" if options else ""
 
 
 @dataclass(frozen=True)
@@ -121,20 +125,22 @@ class ScanTranslation:
                 "scan: no replacement command is offered; correct the --clients spelling "
                 "(supported: " + ", ".join(_CLIENTS) + ") and rerun"
             )
-        return "scan: replacement command (not exact; review before running): " + _shown(
-            self.replacement_argv
-        )
+        command, missing = _shown(self.replacement_argv)
+        review = f"review before running; {missing}" if missing else "review before running"
+        return f"scan: replacement command (not exact; {review}): {command}"
 
     def notice(self) -> str:
         """Render one stderr line; unsafe argument values never enter reasons."""
         if self.check_argv is None:
             return "scan: no exact check translation exists: " + "; ".join(self.reasons)
+        command, missing = _shown(self.check_argv)
+        mapped = f"to check, but not exactly as printed: {missing}" if missing else "exactly to check"
         return (
-            "scan: options map exactly to check (source coverage is not guaranteed; "
+            f"scan: options map {mapped} (source coverage is not guaranteed; "
             f"check enforces a {MAX_SERVERS}-server cap per source and across accepted sources, "
             f"{MAX_CONFIG_BYTES}-byte source limit, nesting depth {MAX_DEPTH}, "
             f"{MAX_CONTAINERS} containers, and symlink refusal for discovered sources; "
-            "a skipped source is reported as a config-health finding): " + _shown(self.check_argv)
+            "a skipped source is reported as a config-health finding): " + command
         )
 
 
