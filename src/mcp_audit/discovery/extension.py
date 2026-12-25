@@ -72,7 +72,10 @@ def parse_manifest_text(
     name = manifest.get("name")
     name = name if isinstance(name, str) and name else path.parent.name
     found = parse_server_map({name: entry}, str(path), ClientType.CLAUDE_EXTENSION, parse_errors)
-    return [s.model_copy(update={"config_pointer": pointer, "enabled": enabled}) for s in found]
+    update: dict[str, Any] = {"config_pointer": pointer}
+    if enabled is not None:
+        update["enabled"] = enabled
+    return [s.model_copy(update=update) for s in found]
 
 
 class ExtensionDiscoverer(ConfigDiscoverer):
