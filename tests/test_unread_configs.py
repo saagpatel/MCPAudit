@@ -50,6 +50,9 @@ def test_a_config_that_cannot_be_looked_at_is_reported(
         folder.chmod(0)
     try:
         names, errors = _discover()
+        if kind == "locked":
+            compatible = review_sources(include_discovered=True, scan_compatible=True)
+            assert [e.reason for e in compatible.errors] == [e.reason for e in errors]
     finally:
         if kind == "locked":
             folder.chmod(0o700)
