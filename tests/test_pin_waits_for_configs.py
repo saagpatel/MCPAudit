@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import platform
 from pathlib import Path
 
 import pytest
@@ -12,8 +11,9 @@ from click.testing import CliRunner
 
 from mcp_audit import cli, pin_signing
 from mcp_audit.connector import ServerConnector
-from mcp_audit.discovery import discover_all_configs
-from mcp_audit.models import ServerAudit, ServerConfig, ToolInfo
+from mcp_audit.discovery import ConfigParseError
+from mcp_audit.discovery.vscode import VSCodeDiscoverer
+from mcp_audit.models import ClientType, ServerAudit, ServerConfig, ToolInfo
 from mcp_audit.pinning import PinStore
 
 VALID = {"command": "x"}
@@ -70,17 +70,11 @@ def _refused(home: Path, *action: str) -> str:
     return err
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "{broken",
-        "",
-        "[]",
-        '{"mcpServers": []}',
-        '{"projects": {"/p": 5, "/q": {"mcpServers": {"kept": {"command": "x"}}}}}',
-        '{"mcpServers": {"kept": {"command": "x"}}, "mcpServers": {}}',
-    ],
-)
+UNREAD = """{broken||[]|{"mcpServers": []}|{"mcpServers": {"kept": {"command": "x"}}, "mcpServers": {}}
+|{"projects": {"/p": 5, "/q": {"mcpServers": {"kept": {"command": "x"}}}}}"""
+
+
+@pytest.mark.parametrize("text", UNREAD.split("|"))
 @pytest.mark.parametrize("action", REFUSED)
 def test_an_unread_config_refuses(home: Path, text: str, action: list[str]) -> None:
     _config(home, text)
@@ -93,17 +87,16 @@ def test_an_unread_config_refuses(home: Path, text: str, action: list[str]) -> N
 
 
 @pytest.mark.parametrize("action", REFUSED)
-def test_a_dead_link_refuses(home: Path, action: list[str]) -> None:
+def test_dead_links_and_extra_configs_refuse_too(home: Path, action: list[str]) -> None:
     (home / ".cursor").symlink_to(home / "unplugged")
     assert "leads nowhere" in _refused(home, *action)
-
-
-@pytest.mark.parametrize("action", REFUSED)
-def test_an_extra_config_must_be_readable_too(home: Path, action: list[str]) -> None:
+    (home / ".cursor").unlink()
     extra = home / "extra.json"
     assert "not found" in _refused(home, *action, "--config", str(extra))
     extra.write_text('{"token": "made-up-password"')
-    assert "made-up-password" not in _refused(home, *action, "--config", str(extra))
+    _config(home, "{broken")
+    err = _refused(home, *action, "--config", str(extra))
+    assert "made-up-password" not in err and f"{extra}: invalid" in err and ".claude.json: invalid" in err
 
 
 OUTSIDE = {
@@ -123,10 +116,8 @@ INSIDE = {
 
 @pytest.mark.parametrize("inside", [False, True])
 @pytest.mark.parametrize("file", OUTSIDE)
-def test_only_a_key_repeated_in_a_server_map_or_on_its_way_refuses(
-    home: Path, file: str, inside: bool
-) -> None:
-    path = _vscode_settings(home) if file == "settings.json" else home / file
+def test_only_a_key_repeated_near_servers_refuses(home: Path, file: str, inside: bool) -> None:
+    path = _vscode_settings() if file == "settings.json" else home / file
     path.parent.mkdir(exist_ok=True)
     path.write_text((INSIDE if inside else OUTSIDE)[file])
     for action in REFUSED:
@@ -134,16 +125,6 @@ def test_only_a_key_repeated_in_a_server_map_or_on_its_way_refuses(
             assert path.name in _refused(home, *action)
         else:
             assert _pin(home, *action)[0] == 0
-
-
-def test_an_empty_config_is_read_once_it_holds_what_the_message_says(home: Path) -> None:
-    _config(home, "")
-    said = '{"mcpServers": {}}'
-    assert said in _refused(home)
-    _config(home, said)
-    assert _pin(home)[0] == 0
-    _config(home, "{broken")
-    assert said not in _refused(home), "a config with contents must not be replaced"
 
 
 def test_an_empty_config_option_is_not_no_option(home: Path) -> None:
@@ -196,55 +177,64 @@ def test_clear_stale_removes_what_it_listed_and_nothing_else(home: Path) -> None
     assert store.pinned_servers() == ["kept"] and store.baseline_trusted("kept")
 
 
-def test_clear_stale_judges_by_one_reading_of_the_configs(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_clear_stale_judges_by_one_reading(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A config that is unreadable for that one reading is enough, whatever it is before and after."""
     readings: list[int] = []
 
-    def read(*args: object, **kwargs: object) -> list[ServerConfig]:
+    def read(_: object, errors: list[ConfigParseError]) -> list[ServerConfig]:
         readings.append(1)
-        good = (home / ".claude.json").read_text()
-        _config(home, "{broken")
-        try:
-            return discover_all_configs(*args, **kwargs)  # type: ignore[arg-type]
-        finally:
-            _config(home, good)
+        errors.append(ConfigParseError("x.json", ClientType.CURSOR, "unreadable config file: OSError"))
+        return []
 
     monkeypatch.setattr("mcp_audit.pin_cli.discover_all_configs", read)
     _refused(home, "--clear-stale", "--apply")
     assert len(readings) == 1
 
 
-def _vscode_settings(home: Path) -> Path:
-    folder = (
-        home / "Library" / "Application Support" / "Code" / "User"
-        if platform.system() == "Darwin"
-        else home / ".config" / "Code" / "User"
-    )
-    folder.mkdir(parents=True)
-    return folder / "settings.json"
+def _vscode_settings() -> Path:
+    settings = VSCodeDiscoverer().config_paths()[-1]
+    settings.parent.mkdir(parents=True)
+    return settings
 
 
-@pytest.mark.parametrize("text", ["", "\ufeff", "\r\n", "// none", '{"mcp": null, "servers": null}'])
-def test_vscode_settings_without_servers_remove_no_more_than_before(home: Path, text: str) -> None:
-    _vscode_settings(home).write_text(text)
+@pytest.mark.parametrize(
+    ("text", "removed"),
+    [('{"mcpServers": null}', True), ("// none", True), ("", False), ("\ufeff", False), ("\r\n", False)],
+)
+def test_only_a_discovered_file_can_say_no_servers(home: Path, text: str, removed: bool) -> None:
+    """--clear-stale --apply never removes a pin that 4.0.0 kept: it refused all of these with --config."""
+    named, action = home / "named.json", ["--clear-stale", "--apply", "--json"]
+    named.write_text(text)
+    assert "named.json" in _refused(home, *action, "--config", str(named))
+    checked = CliRunner().invoke(cli.main, ["check", "--config", str(named), "--config-only"])
+    assert checked.exit_code == 1 and "Scanned: no" in checked.output
+    (home / ".cursor").mkdir()
+    (home / ".cursor" / "mcp.json").write_text(text)
+    if removed:
+        assert json.loads(_pin(home, *action)[1])["removed_servers"] == ["gone"]
+    else:
+        err, said = _refused(home, *action), '{"mcpServers": {}}'
+        assert "empty config file" in err and said in err
+        (home / ".cursor" / "mcp.json").write_text(said)
+        assert _pin(home, *action)[0] == 0
+
+
+NONE = ["", "\ufeff", "\r\n", "// none", '{"mcp": null, "servers": null}']
+ONE = [f'// a{end}{{"mcp": {{"servers": {{"gone": {{}}}}}}}}' for end in ("\n", "\r", "\u2028", "\u2029")]
+
+
+@pytest.mark.parametrize("text", NONE + ONE)
+def test_vscode_settings_say_which_servers_there_are(home: Path, text: str) -> None:
+    _vscode_settings().write_bytes(text.encode())
     assert _pin(home)[0] == 0
-    code, out, _ = _pin(home, "--clear-stale", "--apply", "--json")
-    assert code == 0 and json.loads(out)["removed_servers"] == ["gone"]
+    removed = json.loads(_pin(home, "--clear-stale", "--apply", "--json")[1])["removed_servers"]
+    assert removed == ([] if text in ONE else ["gone"])
 
 
 def test_broken_vscode_settings_refuse_and_name_the_line(home: Path) -> None:
-    settings = _vscode_settings(home)
+    settings = _vscode_settings()
     settings.write_text('{\n  // size\n  "editor.fontSize": 12\n  "mcp": {}\n}')
     err = _refused(home)
-    assert "settings.json" in err and "in line 4" in err and "editor" not in err
+    assert "settings.json" in err and "in line 4" in err and "editor" not in err and "hold" not in err
     settings.write_text("/* not closed")
     assert "settings.json" in _refused(home)
-
-
-@pytest.mark.parametrize("text", ["", "\ufeff", "\r\n"])
-def test_an_empty_config_of_another_client_is_refused(home: Path, text: str) -> None:
-    (home / ".cursor").mkdir()
-    (home / ".cursor" / "mcp.json").write_text(text)
-    assert "empty config file" in _refused(home)

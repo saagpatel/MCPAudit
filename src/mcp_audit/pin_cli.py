@@ -724,33 +724,27 @@ def _refuse_unread(problems: list[str]) -> None:
         )
 
 
-def _config_error(exc: ValueError) -> click.ClickException:
-    return click.ClickException(f"{terminal_safe(redact_text(str(exc))).plain}\nNo pins were changed.")
-
-
 def _read_configs(
     extra_config: str | None, config_only: bool
 ) -> tuple[list[ServerConfig], list[ConfigParseError], set[str]]:
-    """The configured servers, the diagnostics, and the names of rejected entries.
-
-    Refuses when a config was not read in full. A rejected entry can share its
-    name, and so its pin, with a valid one.
-    """
+    """The configured servers, the diagnostics and the names of rejected entries, or a refusal."""
     from mcp_audit.engine import _parse_extra_config
 
     errors: list[ConfigParseError] = []
+    problems: list[str] = []
     servers = [] if config_only else discover_all_configs(None, errors)
     if extra_config:
         try:
             servers.extend(_parse_extra_config(Path(extra_config), errors))
         except ValueError as exc:
-            raise _config_error(exc) from exc
-    unread = [
-        error
+            named = str(Path(extra_config)) in str(exc)
+            problems.append(str(exc) if named else f"{extra_config}: {exc}")
+    problems += [
+        f"{error.path}: {error.reason}"
         for error in errors
         if error.finding_type in _UNREAD_FINDINGS and may_hide_servers(error.finding_type, error.reason)
     ]
-    _refuse_unread([f"{error.path}: {error.reason}" for error in unread])
+    _refuse_unread(problems)
     names = {error.server_name for error in errors if error.finding_type == "malformed_server_entry"}
     return servers, errors, {name for name in names if name is not None}
 
@@ -1128,10 +1122,7 @@ def _status_verification(signing: dict[str, object]) -> str:
 
 
 def _configured_pin_server_names(extra_config: str | None, config_only: bool) -> set[str]:
-    """Every server name the configs mention, rejected entries included.
-
-    Refuses when a config was not read in full: a pin whose server is only there would look stale.
-    """
+    """Every server name the configs mention, rejected entries included."""
     servers, _, rejected = _read_configs(extra_config, config_only)
     return {server.name for server in servers} | rejected
 

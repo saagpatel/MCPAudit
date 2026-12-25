@@ -55,7 +55,6 @@ class ConfigParseError(Exception):
 def present(path: Path) -> bool:
     """Whether something is there. A location that may not be looked at counts as present.
 
-    ``Path.exists()`` raises for it up to Python 3.13 and says False from 3.14 on.
     Reading it then records why it cannot be read. Links that lead in a circle lead nowhere.
     """
     try:
@@ -73,8 +72,7 @@ def _broken_link(path: Path) -> Path | None:
 def unread_reason(path: Path) -> str | None:
     """Why a config that was not found may still be one, or None if there is plainly nothing.
 
-    What is at ``path`` itself decides, not whether a link's target is there by now: a disk
-    can be plugged in between two looks, and the servers on it were still not read.
+    A link counts even if its target is there by now: the servers on it were still not read.
     """
     if os.path.islink(path):
         return "it is a link whose target was not found"
@@ -106,9 +104,7 @@ class ConfigDiscoverer(ABC):
     def locations(self) -> list[Path]:
         """The candidate paths, each once. Raises :class:`ConfigParseError` if they cannot be worked out.
 
-        ``Path.cwd()`` raises OSError when the working directory was deleted and
-        ``Path.home()`` raises RuntimeError when no home resolves. Neither may
-        take down the other clients' discovery.
+        Path.cwd() raises OSError in a deleted folder, Path.home() RuntimeError when no home resolves.
         """
         try:
             return list(dict.fromkeys(self.config_paths()))

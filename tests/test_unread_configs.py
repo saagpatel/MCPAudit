@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 from pathlib import Path
 
+import json5
 import pytest
 from click.testing import CliRunner
 from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_audit import cli
 from mcp_audit.discovery import ConfigParseError, base, discover_all_configs
+from mcp_audit.discovery._config import decode_config
 from mcp_audit.models import ClientType
 from mcp_audit.review_discovery import review_sources
 from mcp_audit.server import _build_mcp_server
@@ -82,9 +85,7 @@ def test_an_unread_config_is_reported_once_and_everywhere_alike(home: Path, kind
 
 
 @pytest.mark.parametrize("place", ["cwd", "home"])
-def test_locations_that_cannot_be_worked_out_are_reported(
-    home: Path, monkeypatch: pytest.MonkeyPatch, place: str
-) -> None:
+def test_lost_locations_are_reported(home: Path, monkeypatch: pytest.MonkeyPatch, place: str) -> None:
     error = FileNotFoundError if place == "cwd" else RuntimeError
     monkeypatch.setattr(Path, place, lambda: (_ for _ in ()).throw(error()))
     names, found = _everywhere(home)
@@ -97,10 +98,24 @@ def test_locations_that_cannot_be_worked_out_are_reported(
     assert [(server.name, server.scope) for server in sources.servers] == [("near", "project")]
 
 
-@pytest.mark.parametrize("linked", ["file", "folder"])
-def test_a_target_that_appears_between_two_looks_was_not_read(
-    home: Path, monkeypatch: pytest.MonkeyPatch, linked: str
+@pytest.mark.parametrize("form", [[], ["--scan-compatible-sources"]])
+def test_check_goes_on_in_a_deleted_folder(
+    home: Path, monkeypatch: pytest.MonkeyPatch, form: list[str]
 ) -> None:
+    for folder in (".cursor", "deleted"):
+        (home / folder).mkdir()
+    (home / ".cursor" / "mcp.json").write_text('{"mcpServers": {"near": {"command": "x"}}}')
+    monkeypatch.chdir(home / "deleted")
+    (home / "deleted").rmdir()
+    result = CliRunner().invoke(cli.main, ["check", "--include-discovered", *form, "--json"])
+    report = json.loads(result.stdout)
+    assert result.exit_code == 0 and [audit["server"]["name"] for audit in report["audits"]] == ["near"]
+    said = [finding["summary"] for finding in report["config_health_findings"]]
+    assert len(said) == (2 if form else 3) and all("cannot resolve config paths" in text for text in said)
+
+
+@pytest.mark.parametrize("linked", ["file", "folder"])
+def test_a_late_target_was_not_read(home: Path, monkeypatch: pytest.MonkeyPatch, linked: str) -> None:
     disk, link, present = home / "disk", home / ".cursor", base.present
     if linked == "file":
         link.mkdir()
@@ -128,6 +143,28 @@ def test_a_config_that_is_plainly_missing_is_no_problem(home: Path, there: str) 
         (home / ".cursor").write_text("")
     assert _discover() == (["kept"], [])
     assert not review_sources(include_discovered=True, scan_compatible=True).errors
+
+
+def test_no_servers_is_never_said_of_a_text_in_which_the_parser_reads_one(home: Path) -> None:
+    server = '{"mcpServers": {"s": {"command": "x", "url": "// no comment /*",},},}'
+    comments = "|// a|// a /* b|/* a */|/* a // b */|/* a|/* /* a */ */|/* a */ */|/|#".split("|")
+    ends = ["\n", "\r", "\r\n", "\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\u00a0", "", "\ufeff"]
+    seen = set()
+    for start, one, end, two, body in itertools.product(ends[-2:], comments, ends, comments, ["", server]):
+        text = start + one + end + two + end + body
+        try:
+            read = bool(json5.loads(text.lstrip("\ufeff"))["mcpServers"])
+        except ValueError:
+            read = None
+        for client, name in ((ClientType.CURSOR, "mcp.json"), (ClientType.VSCODE, "settings.json")):
+            try:
+                ours = bool(decode_config(text, name, client, jsonc=True)["mcpServers"])
+            except ConfigParseError:
+                ours = None
+            # Without a server the parser reads nothing, and we may only say so if there is nothing.
+            assert ours is read or (read is None and ours is False and (not body or "/" in one + two)), text
+            seen.add((read, ours))
+    assert seen == {(True, True), (None, None), (None, False)}
 
 
 def test_a_dangling_parent_fails_the_policy_of_a_translated_check(home: Path) -> None:

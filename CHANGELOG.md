@@ -22,13 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such as from an unset shell variable, exits 2; it counted as not given.
 - **`pin --config-only` keeps every existing pin** and still exits 0. It replaced them. To
   update one, review it with `--refresh NAME` and the same options, then add `--apply`.
-- `pin` and `pin --refresh` skip a server whose name is empty, longer than 1,000 bytes or
-  holds a control character or line break. Rename it in its config.
+- `pin` and `pin --refresh` skip a server whose name is empty, longer than 1,000 bytes, not
+  valid Unicode or holds a control character or line break. So they do with the rare long
+  name full of U+10FFFF, which the pin file cannot hold. Rename the server in its config.
 - `pin --stale` and `--clear-stale` print each name complete, in quotes and on a line of its
   own instead of in a table. `--clear` takes the exact name or that quoted form. `--json`
   keeps its fields.
 - A name in two server maps of one VS Code file counts as two servers if the entries differ,
   so `pin` skips it and `check_server` calls it ambiguous. Entries that say the same are one.
+  `check --scan-compatible-sources` reports different ones as a config-health finding and
+  can newly exit 2 under `fail_on.config_health`.
 
 ### Fixed
 
@@ -41,9 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `list_discovered_servers`, `get_high_risk_servers` and the `get_*_findings` tools of
   `serve` warn with `config_not_audited` about each config or entry that was left out, and
   `check_server` names the config that stops it.
-- A server map that is `null`, a Cursor or VS Code file with only comments and an empty
-  VS Code `settings.json` count as no servers. A setting repeated outside the server maps
-  no longer stops `check_server`.
+- In a discovered config, a server map that is `null`, a Cursor or VS Code file with only
+  comments and an empty VS Code `settings.json` count as no servers. A setting repeated
+  outside the server maps no longer stops `check_server`.
+- `check` goes on with the other configs when the working directory was deleted.
 - `pin --clear-stale --apply` leaves a pin that changed after it was listed.
 - The pin file is UTF-8 in every locale, and U+0085 in it no longer turns into a space,
   which broke the signature.

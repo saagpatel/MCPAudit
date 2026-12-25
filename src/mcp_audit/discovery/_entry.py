@@ -71,9 +71,10 @@ def parse_server_map(
     project_path: str | None = None,
     *,
     map_pointer: str = "/mcpServers",
+    named: bool = False,
 ) -> list[ServerConfig]:
     """Keep valid sibling entries and report malformed entries without their values."""
-    if servers is None:  # null says "no servers"
+    if servers is None and not named:  # null says "no servers", but not in a file the user named
         return []
     if not isinstance(servers, dict):
         raise ConfigParseError(config_path, client, "server map is not an object")
@@ -142,6 +143,8 @@ def parse_server_maps(
     config_path: str,
     client: ClientType,
     parse_errors: list[ConfigParseError] | None = None,
+    *,
+    named: bool = False,
 ) -> list[ServerConfig]:
     """Parse the server maps of one file, each with its pointer.
 
@@ -150,7 +153,9 @@ def parse_server_maps(
     seen: dict[str, list[object]] = {}
     results: list[ServerConfig] = []
     for servers, pointer in maps:
-        for server in parse_server_map(servers, config_path, client, parse_errors, map_pointer=pointer):
+        for server in parse_server_map(
+            servers, config_path, client, parse_errors, map_pointer=pointer, named=named
+        ):
             # Empty fields and a type that is the default say nothing. Values of env and the like do.
             stated = {field: value for field, value in servers[server.name].items() if value}
             definition = stated | {"type": server.transport}

@@ -282,7 +282,6 @@ def test_legacy_status_warning_renders_markup_names_literally(
     original = store.path.read_bytes()
     (warning,) = store.schema_warnings(server_name)
     output = io.StringIO()
-    monkeypatch.setenv("TERM", "xterm")
     monkeypatch.setattr(pin_cli, "console", Console(file=output, width=600, highlight=False))
 
     pin_cli._render_pin_status(store, json_status=False)

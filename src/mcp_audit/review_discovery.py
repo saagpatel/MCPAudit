@@ -177,7 +177,17 @@ def review_sources(
     skipped with a diagnostic where scan would have read it.
     """
     sources = ReviewSources()
-    project = Path(os.path.abspath(project or Path.cwd()))
+    lost: ConfigParseError | None = None
+    try:
+        project = Path(os.path.abspath(project or Path.cwd()))
+    except OSError as exc:  # the working directory was deleted; the clients that need it say so too
+        reason = f"cannot resolve config paths: {type(exc).__name__}"
+        lost = ConfigParseError("(cursor project config location)", ClientType.CURSOR, reason)
+        project = Path()
+    try:
+        moved = {Path.cwd() / name: project / name for name in (".mcp.json", ".vscode/mcp.json")}
+    except OSError:
+        moved = {}
     candidates: list[tuple[Path, ClientType, bool]] = []
     if config is not None:
         candidates.append((config, ClientType.CLAUDE_CODE, True))
@@ -191,15 +201,12 @@ def review_sources(
             except ConfigParseError as exc:
                 sources.errors.append(exc)
                 continue
-            for path in paths:
-                if client in (ClientType.CLAUDE_CODE, ClientType.VSCODE):
-                    if path == Path.cwd() / ".mcp.json":
-                        path = project / ".mcp.json"
-                    elif path == Path.cwd() / ".vscode" / "mcp.json":
-                        path = project / ".vscode" / "mcp.json"
-                candidates.append((path, client, False))
+            candidates.extend((moved.get(path, path), client, False) for path in paths)
         if ClientType.CURSOR in selected_clients and not scan_compatible:
-            candidates.append((project / ".cursor" / "mcp.json", ClientType.CURSOR, False))
+            if lost:
+                sources.errors.append(lost)
+            else:
+                candidates.append((project / ".cursor" / "mcp.json", ClientType.CURSOR, False))
     seen: set[Path] = set()
     for path, client, explicit in candidates:
         identity = path.absolute()
