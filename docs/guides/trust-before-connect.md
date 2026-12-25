@@ -224,14 +224,14 @@ ended with 0 ends with 3.
 | `TBC-TRANSIENT-WRITE` | low | A read-only tool created and removed temporary entries (such as lock files) in a directory during its call. |
 | `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They run only with `--allow-install-scripts`, and their effects are not recorded. |
 | `TBC-HOME-CONFIG-WRITE` | medium | In any phase it changed files in its home directory that other programs are known to read or run later, such as shell, SSH and Git files, autostart entries, folders on the `PATH`, and settings of editors and AI programs. The list isn't complete. |
-| `TBC-HOME-WRITE` | low | At startup or shutdown it changed anything else in its home directory. |
+| `TBC-HOME-WRITE` | low | At startup or shutdown it kept or changed other files in its home directory. |
 | `TBC-STARTUP-WRITE` | info | A note, not a mismatch: at startup or shutdown it wrote only to the places named below. |
 | `TBC-PIN-OTHER-SERVER` | low | The `--pin` file belongs to another target; drift was not compared. |
 
 A write to the home directory outside a call is a mismatch, except in these places, where it
-is a note: `.cache`, npm's cache and logs (`.npm/_cacache`, `.npm/_logs`), `tmp`, `.tmp`,
-`temp`, and inside a folder in `.local/share` or `.local/state` that is named like the server
-or its package.
+is a note: `.cache`, npm's cache and logs (`.npm/_cacache`, `.npm/_logs`), `tmp`, `.tmp`
+and `temp`. If one of these is a link, that is a mismatch. So a server that keeps data in its
+home from the start gets a `review`; the card names the files.
 
 ## Output
 

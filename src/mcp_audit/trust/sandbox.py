@@ -37,6 +37,8 @@ DEFAULT_SINK_BASE_IMAGE = "python:3.13-alpine"
 LABEL = "io.mcp-audit.trust=1"
 SERVER_USER = "10001:10001"
 HOME = "/scratch"
+# Where a write in the home is only a note, unless the place itself is a link.
+HARMLESS = (".cache", ".npm/_cacache", ".npm/_logs", "tmp", ".tmp", "temp")
 STAT_BATCH = 500
 MAX_STAT_PATHS = 20000
 MAX_CHANGES = 20000  # Per phase. Beyond it, recording is unconfirmed.
@@ -728,6 +730,16 @@ class Sandbox:
             # A directory only counts on its own when no child change explains it.
             if not change.entries_only or not any(p.startswith(change.path + "/") for p in lasting):
                 new.append(change)
+        new = [
+            c.model_copy(update={"link": (stats or {}).get(c.path, "").startswith("symbolic")}) for c in new
+        ]
+        if stats is None:  # The server is stopped. The listing doesn't say what is a link now.
+            folders = {posixpath.dirname(path) for path, c in current.items() if c.change != "deleted"}
+            for path in (f"{HOME}/{place}" for place in (*HARMLESS, ".npm")):
+                kept = path in current and current[path].change != "deleted" and path not in folders
+                if kept and await self._is_link(path):
+                    new = [c for c in new if c.path != path]
+                    new.append(current[path].model_copy(update={"link": True}))
         # Writes outside home come first, so that the limit cuts them last.
         new.sort(key=lambda c: (c.in_home, c.entries_only, c.path))
         self._seen.changes.update({path: c.change for path, c in current.items()})
@@ -749,6 +761,16 @@ class Sandbox:
             network=events,
             rewrites_checked=complete,
         )
+
+    async def _is_link(self, path: str) -> bool:
+        """Whether a path of the stopped server is a link; also True if that can't be read."""
+        copied = await self.docker("cp", f"{self.server}:{path}", "-", check=False)
+        try:
+            with tarfile.open(fileobj=io.BytesIO(copied.stdout)) as tar:
+                first = tar.next()
+        except tarfile.TarError:
+            return True
+        return first is None or first.issym()
 
     async def recorder_gap(self) -> str:
         """Stop the network recorder after the last snapshot and check its log as a whole."""

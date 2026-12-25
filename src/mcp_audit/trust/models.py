@@ -78,6 +78,7 @@ class FileChange(BaseModel):
     # A directory whose entries changed again with no lasting child change:
     # temporary or lock files were created and removed during the phase.
     entries_only: bool = False
+    link: bool = False
 
 
 class NetworkEvent(BaseModel):

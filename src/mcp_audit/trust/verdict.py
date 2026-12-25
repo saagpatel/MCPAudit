@@ -30,7 +30,7 @@ from mcp_audit.trust.models import (
     VerdictCard,
 )
 from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE
-from mcp_audit.trust.sandbox import HOME
+from mcp_audit.trust.sandbox import HARMLESS, HOME
 from mcp_audit.trust.shown import cleaned, shown, shown_arguments, shown_name
 
 _LOCAL_CLAIM = re.compile(
@@ -106,7 +106,7 @@ def mismatches(resolution: Resolution, observation: Observation, drift: list[Mis
     all_events: list[NetworkEvent] = []
     for phase in observation.phases:
         all_events.extend(phase.network)
-        found.extend(_phase_mismatches(phase, tools.get(phase.tool or ""), _own_names(resolution)))
+        found.extend(_phase_mismatches(phase, tools.get(phase.tool or "")))
     if all_events and resolution.description and _LOCAL_CLAIM.search(resolution.description):
         found.append(
             Mismatch(
@@ -123,8 +123,7 @@ def mismatches(resolution: Resolution, observation: Observation, drift: list[Mis
 
 
 MAX_SHOWN_CHANGES = 200
-# Where a write in the home is only a note. Everything else there is a mismatch.
-_HARMLESS = {(".cache",), (".npm", "_cacache"), (".npm", "_logs"), ("tmp",), (".tmp",), ("temp",)}
+_HARMLESS = {tuple(place.split("/")) for place in HARMLESS}
 # What other programs read or run later. It only decides between low and medium, so it can have gaps.
 _LASTING = {
     tuple(path.split("/"))
@@ -143,52 +142,50 @@ _LASTING = {
 }
 
 
-def _own_names(resolution: Resolution) -> set[str]:
-    names = (resolution.server_name, resolution.package and resolution.package.identifier)
-    return {name.rsplit("/", 1)[-1].lower() for name in names if name}
-
-
-def _kind(change: FileChange, own: set[str]) -> Literal["outside", "lasting", "other", "harmless"]:
-    """What a write means. Links need no care: the runtime reports where a file really is."""
+def _kind(change: FileChange) -> Literal["outside", "lasting", "other", "harmless"]:
+    """What a write means. The runtime reports where a file really is, also behind a link."""
     if not change.in_home:
         return "outside"
     parts = tuple(change.path.removeprefix(HOME).strip("/").split("/"))
     starts = {parts[:length] for length in (1, 2, 3)}
     if starts & _LASTING:
         return "lasting"
-    data = (
-        parts[:2] in {(".local", "share"), (".local", "state")} and len(parts) > 3 and parts[2].lower() in own
-    )
     # The home itself is listed alone when something in it came and went.
-    return "harmless" if parts == ("",) or data or starts & _HARMLESS else "other"
+    harmless = parts == ("",) or starts & _HARMLESS and not (parts in _HARMLESS and change.link)
+    return "harmless" if harmless else "other"
 
 
-def _by_kind(changes: list[FileChange], own: set[str]) -> dict[str, list[FileChange]]:
-    """Writes by what they mean. A new folder is judged by what is listed in it."""
-    folders = {str(parent) for change in changes for parent in PurePosixPath(change.path).parents}
+def _by_kind(changes: list[FileChange]) -> dict[str, list[FileChange]]:
+    """Writes by what they mean. A new folder is judged by what is still in it."""
+    folders = {
+        str(parent)
+        for change in changes
+        if change.change != "deleted"
+        for parent in PurePosixPath(change.path).parents
+    }
     found: dict[str, list[FileChange]] = {"outside": [], "lasting": [], "other": [], "harmless": []}
     for change in changes:
         if not change.in_home or change.path not in folders:
-            found[_kind(change, own)].append(change)
+            found[_kind(change)].append(change)
     return found
 
 
-def _shorten(observation: Observation, own: set[str]) -> None:
+def _shorten(observation: Observation) -> None:
     """Once everything is judged, keep what matters most in each phase and count the rest."""
     for phase in observation.phases:
         writes = [c for c in phase.file_changes if not c.entries_only]
-        first = [change for group in _by_kind(writes, own).values() for change in group]
+        first = [change for group in _by_kind(writes).values() for change in group]
         seen = {id(change) for change in first}
         ordered = first + [change for change in phase.file_changes if id(change) not in seen]
         phase.file_changes = ordered[:MAX_SHOWN_CHANGES]
         phase.file_changes_truncated += len(ordered) - len(phase.file_changes)
 
 
-def _phase_mismatches(phase: Phase, tool: ToolSummary | None, own: set[str]) -> list[Mismatch]:
+def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
     found: list[Mismatch] = []
     churn = [c for c in phase.file_changes if c.entries_only]
     writes = [c for c in phase.file_changes if not c.entries_only]
-    kinds = _by_kind(writes, own)
+    kinds = _by_kind(writes)
     reached = hosts(phase.network)
     if tool is not None and tool.read_only_hint is True:
         if writes:
@@ -253,8 +250,8 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None, own: set[str]) -> 
     during = when or f"during {phase.name}"
     rules: tuple[tuple[str, Severity, str, str], ...] = (
         ("lasting", "medium", "TBC-HOME-CONFIG-WRITE", "Changed files that other programs read or run later"),
-        ("other", "low", "TBC-HOME-WRITE", "Changed files in its home directory"),
-        ("harmless", "info", "TBC-STARTUP-WRITE", "Wrote caches, temporary files or its own data"),
+        ("other", "low", "TBC-HOME-WRITE", "Keeps files in its home"),
+        ("harmless", "info", "TBC-STARTUP-WRITE", "Wrote caches or temporary files"),
     )
     for kind, severity, rule, text in rules:
         # A tool that isn't declared read-only may write in the home, but not there.
@@ -599,7 +596,7 @@ def build_card(
         package.launch_arguments = shown_arguments(published.launch_arguments, LAUNCH_PLACEHOLDER)
     settle(observation)
     found = mismatches(resolution, observation, [cleaned(entry) for entry in drift])
-    _shorten(observation, _own_names(resolution))
+    _shorten(observation)
     verdict, headline = decide(observation, found)
     if verdict == "incomplete" and any(check.id == "metadata.unusable" for check in resolution.checks):
         headline = "Incomplete: a registry lookup gave nothing usable, so nothing was installed or contacted."

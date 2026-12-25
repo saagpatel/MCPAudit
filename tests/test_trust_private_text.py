@@ -7,6 +7,7 @@ import logging
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import warnings
@@ -792,7 +793,7 @@ def test_a_lasting_write_counts_in_every_phase(name: str, tool: str | None) -> N
         *((path, "medium") for path in (".vscode/mcp.json", ".cache/../.ssh/config")),
         # Unknown places, beginnings of names, and folders that aren't the server's own.
         *((path, "low") for path in (".unknownrc", ".bashrc2", ".cached/x", ".config/notes-mcp/x")),
-        *((path, "low") for path in (".npm/_npx/x", ".local/share/x", ".local/share/other/x")),
+        *((path, "low") for path in (".npm/_npx/x", ".local/share/x", ".local/state/notes/x")),
     ],
 )
 def test_a_write_in_the_home_is_a_mismatch_unless_its_place_is_named(path: str, severity: str) -> None:
@@ -801,10 +802,56 @@ def test_a_write_in_the_home_is_a_mismatch_unless_its_place_is_named(path: str, 
 
 
 def test_a_harmless_startup_stays_a_note() -> None:
-    paths = [".cache/x/y", ".npm/_cacache/x", ".local/share/notes-mcp/db", ".local/state/notes/x", "tmp/x"]
+    paths = [".cache/x/y", ".npm/_cacache/x", ".npm/_logs/x", "tmp/x"]
     card = _written(paths)
     assert [found.rule for found in card.mismatches] == ["TBC-STARTUP-WRITE"]
     assert card.verdict == "no_mismatches_observed" and "1 note" in card.headline
+
+
+@pytest.mark.parametrize("name", ["gnome-shell", "claude"])
+def test_a_name_the_publisher_picks_excuses_nothing(name: str) -> None:
+    listing = f"A /scratch/.local/share/{name}\nA /scratch/.local/share/{name}/versions\n"
+    resolution = _resolved()
+    resolution.server_name = f"com.example/{name}"
+    observation = _observed(phases=[Phase(name="startup", file_changes=parse_diff(listing))])
+    card = build_card(resolution, observation, [], None)
+    assert card.verdict == "review" and f"Keeps files in its home, at startup: $HOME/.local/share/{name}" in (
+        card.mismatches[0].summary
+    )
+
+
+def test_a_folder_is_not_excused_by_what_was_deleted_in_it() -> None:
+    changes = [
+        FileChange(path="/scratch/.local", change="changed", in_home=True, link=True),
+        FileChange(path="/scratch/.local/share/notes/db", change="deleted", in_home=True),
+        FileChange(path="/scratch/.cache/e/bin/git", change="added", in_home=True),
+    ]
+    card = build_card(_resolved(), _observed(phases=[Phase(name="shutdown", file_changes=changes)]), [], None)
+    assert card.verdict == "review" and "$HOME/.local," in card.mismatches[0].summary
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+@pytest.mark.parametrize("kind", ["symbolic link", "directory", "unreadable"])
+async def test_a_harmless_place_that_becomes_a_link_is_a_mismatch(
+    monkeypatch: pytest.MonkeyPatch, stopped: bool, kind: str
+) -> None:
+    def stat(kind: str) -> tuple[int, str]:
+        return 0, f"{kind}\t9\t2026-01-01 00:00:00\t/scratch/.cache\n"
+
+    member = tarfile.TarInfo(".cache")
+    member.type = tarfile.SYMTYPE if kind == "symbolic link" else tarfile.DIRTYPE
+    copied = (0, member.tobuf().decode() + "\0" * 1024) if kind != "unreadable" else (1, "")
+    listing = (0, "A /scratch/.cache\n")
+    answers = {"diff": [listing] * 2, "exec": [stat("directory"), (1, "") if stopped else stat(kind)]}
+    answers |= {"cp": [copied], "logs": [(0, "")] * 2, "inspect": [(0, "true")] * 2}
+    sandbox = fake_sandbox(monkeypatch, answers)
+    before, after = await sandbox.snapshot(), await sandbox.snapshot()
+    verdicts = [
+        build_card(_resolved(), _observed(phases=[Phase(name=name, file_changes=record.changes)]), [], None)
+        for name, record in (("startup", before), ("shutdown", after))
+    ]
+    linked = kind == "symbolic link" or (stopped and kind == "unreadable")
+    assert [card.verdict == "review" for card in verdicts] == [False, linked]
 
 
 async def test_more_changes_than_can_be_recorded_leave_the_run_incomplete(
