@@ -50,12 +50,15 @@ class SightingResult:
 
 # ---------------------------------------------------------------- claude mcp list
 
-_ENTRY = re.compile(r"(?P<name>[\w@][\w .@:/()&'+-]{0,119}?):\s+")
-# The last "- ✓ Connected", "- ! Needs authentication" or "- - Not configured" on the line.
-_STATUS = re.compile(r".*(\s-\s+(?:[^\w\x00-\x7f]|!|-\s)\s*\S.*)")
+# A name with a space is taken only in the form Claude Code gives to claude.ai connectors.
+_ENTRY = re.compile(r"(?P<name>claude\.ai [\w .&'()+-]{1,80}?|[\w@][\w.@:/+-]{0,119}?):\s+")
+_STATUS = re.compile(
+    r".*(\s-\s+[^\w\s]\s*(?:Connected|Connection \w+|Failed to connect|Needs authentication"
+    r"|Not configured|Pending approval|Disabled)\b[^:]{0,80})"
+)
 _HINT = re.compile(r"\((HTTP|SSE|STDIO|WS)\)\s*$", re.IGNORECASE)
-_HEADERS = ("Checking MCP server health", "No MCP servers configured")
-_NOTICE = re.compile(r"(?:warning|error|note|notice|info|tip):", re.IGNORECASE)
+_HEADER = re.compile(r"Checking MCP server health\W*")
+_EMPTY = re.compile(r"No MCP servers configured\b.*")
 _SCHEMES: dict[str, Transport] = {"http": "http", "https": "http", "ws": "ws", "wss": "ws"}
 
 
@@ -70,27 +73,39 @@ def _transport(target: str) -> Transport:
     return "stdio" if target.strip() else "unknown"
 
 
+def _two_part_name(target: str) -> bool:
+    """True when ``a: b: target`` could also be a server called ``a: b``."""
+    before, colon, _ = target.partition(": ")
+    return bool(colon) and not any(word.startswith("-") for word in before.split())
+
+
 def parse_claude_mcp_list(text: str) -> tuple[list[Sighting], int]:
-    """The servers listed as ``name: target - status``, and the number of lines not understood."""
-    if not text.strip():
-        raise ValueError("no output")
+    """The servers listed as ``name: target - status``, and the number of lines not understood.
+
+    An argument can hold a line break, and its next line must not pass for a
+    server. So after a line without a status, everything up to and including the
+    next status is unread. Only an argument that copies a whole status can fool this.
+    """
     found: list[Sighting] = []
     unread = 0
-    inside = False  # an argument can hold a line break; its next line must not pass for a server
+    inside = said_empty = False
     for line in (raw.strip() for raw in text.split("\n")):
         if not line:
             continue
-        if line.startswith(_HEADERS):
-            inside = False
+        if not (inside or found or unread) and (_HEADER.fullmatch(line) or _EMPTY.fullmatch(line)):
+            said_empty = _EMPTY.fullmatch(line) is not None
             continue
         entry, status = _ENTRY.match(line), _STATUS.fullmatch(line)
         if entry and status and not inside:
             target = line[entry.end() : max(status.start(1), entry.end())]
-            name = redact_text(entry["name"])
-            found.append(Sighting(name=name, origin="claude_cli", transport=_transport(target)))
-            continue
+            if not _two_part_name(target):
+                name = redact_text(entry["name"])
+                found.append(Sighting(name=name, origin="claude_cli", transport=_transport(target)))
+                continue
         unread += 1
-        inside = not status and not _NOTICE.match(line) and (inside or entry is not None)
+        inside = status is None
+    if not (found or unread or said_empty):
+        raise ValueError("no list")
     return found, unread
 
 
@@ -140,6 +155,9 @@ _PACKAGE_RUNNERS: dict[str, list[str]] = {
     "pipx": ["run"],
     "uv": ["tool", "run"],
 }
+# The flag whose value is the package. `uvx -p` is a Python version, so it is not here.
+_NPM_PACKAGE_FLAGS = {"-p", "--package"}
+_PACKAGE_FLAGS: dict[str, set[str]] = {"uvx": {"--from"}, "uv": {"--from"}, "pipx": set()}
 # Flags that take no value. Any other flag ends the search: ps shows no quotes, so
 # where a flag's value stops cannot be known.
 _RUNNER_FLAGS = {"-y", "--yes", "-q", "--quiet", "--"}
@@ -194,7 +212,7 @@ def _script_name(path: str) -> str | None:
 
 def process_name(command: str) -> str | None:
     """The server name in a command line as ps prints it, or None when it is not certain."""
-    words = command.split(None, 16)[:16]
+    words = command.split(" ", 16)[:16]  # an empty argument leaves an empty word, which is no name
     for _ in range(4):  # a shell can start a runner that starts a script
         if not words or not _WORD.fullmatch(words[0]):
             return None
@@ -203,7 +221,7 @@ def process_name(command: str) -> str | None:
         prefix = _PACKAGE_RUNNERS.get(base)
         if prefix is not None and rest[: len(prefix)] == prefix:
             rest = _after_flags(rest[len(prefix) :], _RUNNER_FLAGS)
-            if rest and rest[0] in ("--from", "--package", "-p"):
+            if rest and rest[0] in _PACKAGE_FLAGS.get(base, _NPM_PACKAGE_FLAGS):
                 rest = rest[1:]
             return _package_name(rest[0]) if rest else None
         if base == "uv" and rest[:1] == ["run"]:
@@ -253,19 +271,24 @@ def _host_managed(pid: str, table: dict[str, tuple[str, str]]) -> bool | None:
 
 
 def _own_pids(table: dict[str, tuple[str, str]]) -> set[str]:
-    """This process, and the `uv run mcp-audit` or shell line that started it."""
-    pid, own = str(os.getpid()), {str(os.getpid())}
+    """This process, and the `uv run mcp-audit` or `uvx mcp-audits` that started it."""
+    pid = str(os.getpid())
+    own = {pid}
     while pid in table:
         pid = table[pid][0]
-        command = table[pid][1] if pid in table and pid not in own else ""
-        if not command or not _is_launcher(command) or not re.search(r"mcp[-_]audit", command):
+        if pid in own or pid not in table or not _is_launcher(table[pid][1]):
+            break
+        if process_name(table[pid][1]) not in ("mcp-audit", "mcp-audits"):
             break
         own.add(pid)
     return own
 
 
 def parse_ps_output(text: str) -> tuple[list[Sighting], int]:
-    """One sighting for each process that mentions MCP, and the number of rows not understood."""
+    """One sighting for each process that mentions MCP, and the number of rows not understood.
+
+    One row is one process: ps on macOS prints a line break in an argument as ``\\012``.
+    """
     table: dict[str, tuple[str, str]] = {}
     unread = 0
     for line in text.split("\n"):

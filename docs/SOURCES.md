@@ -31,5 +31,6 @@ follows the rules above.
 - `--running` can only find processes whose command line mentions MCP. A server that does not is missed.
 - A seen server has a name, its source, a transport where Claude Code shows one, and for a process whether a known client started it. Nothing else of a command line is kept, because it can hold a secret in any shape.
 - A name is taken only from a known position: the package after `npx`, `uvx` or `npm exec`, the module after `python -m`, a script path, or the program itself. Every other process that mentions MCP, such as `docker run`, is listed as `(unnamed)`. That can include programs that are not servers.
-- Each process counts, so one server started through `npx` can show as several. Only MCPAudit's own process and the launcher that started it are left out.
+- Each process counts, so one server started through `npx` can show as several. Only MCPAudit's own process and the `uvx`, `uv run` or shell line that runs `mcp-audit` by name above it are left out.
+- `claude mcp list` prints arguments as they are. A line without a known status, and everything up to the next status, is counted and not named, so that a line break in an argument does not show its text. An argument that copies a whole status line could still get past this.
 - Lines that were not understood, and servers over the limit of 500 for each program, are reported as a count.

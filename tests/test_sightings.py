@@ -77,7 +77,7 @@ def test_no_part_of_a_command_line_survives(head: str) -> None:
         for command in (f"{head} {tail}", f"{head}={tail}"):
             ps, _ = parse_ps_output(f"  11   1 {command} mcp\n")
             listed, _ = parse_claude_mcp_list(f"fixture: {command} - ✓ Connected\n")
-            assert len(ps) == 1 and [s.name for s in listed] == ["fixture"]
+            assert len(ps) == 1 and {s.name for s in listed} <= {"fixture"}
             assert "ZQX" not in repr(ps) + repr(listed), command
 
 
@@ -104,6 +104,10 @@ def test_a_sighting_holds_no_launch() -> None:
         ("node /x/thing-mcp/node_modules/.bin/vitest", UNNAMED),
         ("node /x/thing-mcp/scripts/build.js", UNNAMED),
         ("docker run -i example/mcp-image", UNNAMED),
+        ("uvx -p ZQX-mcp mcp-server-git", UNNAMED),
+        ("npx -p thing-mcp run-it", "thing-mcp"),
+        ("npx  ZQX-mcp", UNNAMED),
+        ("node  ZQX-mcp.js", UNNAMED),
         ("/opt/bin/Thing-MCP serve", "Thing-MCP"),
         ("/opt/bin/mcp-audit serve", "mcp-audit"),
         ("node /x/thing-mcp.js --note mcp-audit", "thing-mcp"),
@@ -124,9 +128,10 @@ def test_every_process_is_listed_and_only_this_program_is_left_out() -> None:
     assert unread == 0 and [s.host_managed for s in found] == [True, True, True, False, False]
     own = (
         f"  70   60 uv run mcp-audit inspect --running\n  {os.getpid()}   70 python /x/bin/mcp-audit\n"
-        "  60   1 zsh -c /x/other-mcp.sh\n  80   1 uvx mcp-audits serve\n"
+        "  60   50 bash /x/other-mcp.sh mcp-audit\n  50   1 bash /x/mcp-audit-gateway/run.sh\n"
+        "  80   1 uvx mcp-audits serve\n"
     )
-    assert [s.name for s in parse_ps_output(own)[0]] == ["other-mcp", "mcp-audits"]
+    assert [s.name for s in parse_ps_output(own)[0]] == ["other-mcp", "mcp-audit-gateway", "mcp-audits"]
 
 
 def test_claude_list_transports_and_lines_not_understood() -> None:
@@ -139,9 +144,33 @@ def test_claude_list_transports_and_lines_not_understood() -> None:
         "bridge": "stdio",
         "plugin:data:unset": "http",
     }
-    broken = "Warning: update available\nfirst: cmd --note a\nZQX: b - ✓ Connected\nnext: cmd - ✓ Connected\n"
-    found, unread = parse_claude_mcp_list(broken)
-    assert [s.name for s in found] == ["next"] and unread == 3
+    named, unread = parse_claude_mcp_list(
+        "a: b: https://x.example.test - ✓ Connected\nmy srv: x - ✓ Connected\n"
+    )
+    assert named == [] and unread == 2
+    assert parse_claude_mcp_list("No MCP servers configured. Use `claude mcp add`.") == ([], 0)
+    with pytest.raises(ValueError):
+        parse_claude_mcp_list("Checking MCP server health...\n")
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "Warning: update available",
+        "srv: node s.js --prompt a",
+        "srv: node s.js --prompt a\nNote: be brief",
+        "srv: node s.js --prompt Style - “be kind”",
+        "srv: node s.js --prompt Rules\nSafety - ! never share",
+        "srv: node s.js --prompt a\nNo MCP servers configured",
+        "srv: node s.js --prompt a\nChecking MCP server health...",
+        "info: node s.js --prompt a",
+        "(odd) srv: node s.js --prompt a",
+    ],
+)
+def test_a_line_break_in_an_argument_never_names_a_server(first: str) -> None:
+    text = f"Checking MCP server health...\n\n{first}\nZQX-pass: b - ✓ Connected\nnext: cmd - ✓ Connected\n"
+    found, unread = parse_claude_mcp_list(text)
+    assert [s.name for s in found] == ["next"] and unread == first.count("\n") + 2
 
 
 def test_limits_and_failures_are_counted_in_fixed_words(monkeypatch: pytest.MonkeyPatch) -> None:
