@@ -11,10 +11,12 @@ from scripts import release_provenance as provenance
 
 RELEASE = "1" * 40
 CONTROLS = "2" * 40
+SIGNING = "3" * 40
 ENV = {
     "GITHUB_SERVER_URL": "https://github.com",
     "GITHUB_REPOSITORY": "saagpatel/MCPAudit",
     "GITHUB_WORKFLOW_REF": "saagpatel/MCPAudit/.github/workflows/publish.yml@refs/heads/main",
+    "GITHUB_SHA": SIGNING,
     "GITHUB_RUN_ID": "200",
     "GITHUB_RUN_ATTEMPT": "1",
     "GITHUB_EVENT_NAME": "workflow_dispatch",
@@ -46,11 +48,30 @@ def test_predicate_records_source_and_controls_separately() -> None:
     assert run["byproducts"] == [{"name": "release-manifest.json", "digest": {"sha256": "a" * 64}}]
 
 
+@pytest.mark.parametrize("controls", [CONTROLS, SIGNING], ids=["resume", "first-run"])
+def test_the_signing_run_comes_first_as_the_attestation_api_requires(controls: str) -> None:
+    """GitHub compares the first dependency with the certificate: the run's own ref and commit."""
+    predicate = provenance.build_predicate({**ENV, "CONTROL_SHA": controls})
+    definition = predicate["buildDefinition"]
+    assert isinstance(definition, dict)
+    first, *others = definition["resolvedDependencies"]
+    assert first["uri"] == "git+https://github.com/saagpatel/MCPAudit@refs/heads/main"
+    assert first["digest"] == {"gitCommit": SIGNING}
+    assert [(d["name"], d["digest"]["gitCommit"]) for d in others] == [
+        ("release-source", RELEASE),
+        ("release-controls", controls),
+    ]
+    run = predicate["runDetails"]
+    assert isinstance(run, dict)
+    assert run["builder"]["id"] == f"https://github.com/{ENV['GITHUB_WORKFLOW_REF']}"
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [
         ("RELEASE_COMMIT", "abc"),
         ("CONTROL_SHA", ""),
+        ("GITHUB_SHA", ""),
         ("MANIFEST_SHA256", "z" * 64),
         ("RELEASE_VERSION", "3.1.0; rm"),
         ("BUILD_RUN_ID", "1a"),
