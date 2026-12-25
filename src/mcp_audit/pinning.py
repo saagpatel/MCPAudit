@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import shlex
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -28,7 +27,7 @@ from mcp_audit.models import (
     SurfaceFieldChange,
     ToolInfo,
 )
-from mcp_audit.redaction import one_line_error, redact_data, redact_url, report_path
+from mcp_audit.redaction import redact_data, redact_url, report_path
 from mcp_audit.terminal_text import TerminalSafeLogFilter
 
 try:
@@ -191,6 +190,11 @@ class StalePinStatus(ServerPinStatus):
     reason: str = "server not found in discovered MCP client configs"
     remediation: str = "If intentionally removed, run `mcp-audit pin --clear <server>`."
     entry: object = dataclass_field(default=None, repr=False)  # as listed, to be compared before a removal
+
+
+def _quoted(text: str) -> str:
+    """Always in single quotes: zsh turns a bare =sh into the path of that program."""
+    return "'" + text.replace("'", "'\"'\"'") + "'"
 
 
 def _entry_text(entry: object) -> str:
@@ -1122,7 +1126,7 @@ class PinStore:
         """The shell command that clears exactly this pin, or a sentence if it cannot be shown exactly."""
         if not (isinstance(name, str) and name and name.isprintable()):
             return "Only `pin --clear-stale --apply` removes it: its name cannot be typed."
-        command = f"mcp-audit pin --clear {shlex.quote(name)}"
+        command = f"mcp-audit pin --clear {_quoted(name)}"
         for option, path, given in (
             ("--pin-file", str(self._path), self._path != DEFAULT_PIN_PATH),
             ("--signing-key", str(self._signing_key), self._explicit_key),
@@ -1130,7 +1134,7 @@ class PinStore:
             if given and (report_path(path) != path or not path.isprintable()):
                 return "Run `pin --clear NAME` again with the same --pin-file and --signing-key."
             if given:
-                command += f" {option} {shlex.quote(path)}"
+                command += f" {option} {_quoted(path)}"
         return command
 
     def remove_stale(self, status: StalePinStatus) -> bool:
@@ -1412,8 +1416,7 @@ class PinStore:
             return dict(raw) if isinstance(raw, dict) else {}
         except Exception as exc:
             if strict:
-                reason = one_line_error(exc, self._path)
-                raise PinFileError(str(self._path), f"{type(exc).__name__}: {reason}") from exc
+                raise PinFileError(str(self._path), _describe_parse_error(exc)) from exc
             self._read_error = _describe_parse_error(exc)
             logger.warning(
                 "Failed to parse pin file %s (%s) — treating as empty for reading; "

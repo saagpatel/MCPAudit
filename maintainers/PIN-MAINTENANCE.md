@@ -219,6 +219,9 @@ server in the list, apply the cleanup explicitly:
 mcp-audit pin --clear-stale --apply
 ```
 
+This makes its own list and leaves a pin that changes while it runs. It does not know what an
+earlier run showed.
+
 Every `pin` action except `--clear`, `--status` and the key commands exits with code 1,
 connects to no server and changes nothing while a config cannot be read in full. Repair the
 named file first; an empty config is read once it holds `{"mcpServers": {}}`. A config that is simply missing, such as one on a disk that is not connected, cannot be

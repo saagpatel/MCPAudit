@@ -264,7 +264,7 @@ def test_every_name_is_shown_complete_and_its_command_clears_it_alone(
 ) -> None:
     monkeypatch.setenv("COLUMNS", "40")
     names = ["deploy  helper", "github-enterprise-prod", "github-enterprise-test", "a\x80b", "[b]x[/b]"]
-    names += ["\u5929\u6c17" * 40, "a\u200bb", "line\nbreak", "", "team$REGION", "it's", "--status"]
+    names += ["\u5929\u6c17" * 40, "a\u200bb", "line\nbreak", "", "team$REGION", "it's", "--status", "=sh"]
     others = ["a\\x80b", "ab", "deploy helper", "gone", "kept", "teamwest"]
     _add(home, *others, *names)
     _config(home, json.dumps({"mcpServers": dict.fromkeys(others, VALID)}))
@@ -278,8 +278,11 @@ def test_every_name_is_shown_complete_and_its_command_clears_it_alone(
     typed = [name for name in sorted(names) if name not in hard]
     assert sum("Only `pin --clear-stale --apply`" in line for line in lines) == len(hard)
     for name, line in zip(typed, [line for line in lines if "mcp-audit pin" in line], strict=True):
-        run = subprocess.run(["/bin/sh", "-c", line], env=environment, capture_output=True, check=True)
-        assert CliRunner().invoke(cli.main, run.stdout.decode().split("\0")[:-1]).exit_code == 0
+        for shell in (["/bin/zsh", "-f"], ["/bin/sh"])[not Path("/bin/zsh").exists() :]:
+            run = subprocess.run([*shell, "-c", line], env=environment, capture_output=True, check=True)
+            given = run.stdout.decode().split("\0")[:-1]
+            assert given == ["pin", "--clear", name, "--pin-file", str(home / "pins.yaml")]
+        assert CliRunner().invoke(cli.main, given).exit_code == 0
         assert name not in _names(home)
     assert _names(home) == sorted(others + hard)
     for hidden in ("me:made-up-password@host", "line\nbreak"):
@@ -290,7 +293,7 @@ def test_every_name_is_shown_complete_and_its_command_clears_it_alone(
         for option in ("--stale", "--status", "--clear-stale"):
             args = ["pin", option, "--json", "--pin-file", f"{home / hidden}/pins.yaml"]
             out += CliRunner().invoke(cli.main, args).stdout
-        (home / hidden / "pins.yaml").write_text("servers: [")
+        (home / hidden / "pins.yaml").write_text('servers: ["made-up-password", @]')
         for args in (["--status"], ["--clear", "old"]):
             result = CliRunner().invoke(cli.main, ["pin", *args, "--pin-file", f"{home / hidden}/pins.yaml"])
             out += result.output
