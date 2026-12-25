@@ -10,7 +10,7 @@ from __future__ import annotations
 import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any, TextIO, cast
 
 import anyio
 from mcp import Client
@@ -29,7 +29,7 @@ from mcp_audit.redaction import redact_text
 from mcp_audit.stdio_transport import bounded_stdio_client
 from mcp_audit.trust.models import Observation, Phase, ToolSummary
 from mcp_audit.trust.public_http import PublicOnlyTransport
-from mcp_audit.trust.sandbox import PhaseRecord
+from mcp_audit.trust.sandbox import MAX_ERROR_BYTES, PhaseRecord, error_tail, without_private_text
 
 CLIENT_INFO = Implementation(name="mcp-audit-trust", version=__version__)
 SYNTHETIC_TEXT = "mcpaudit-synthetic"
@@ -313,12 +313,12 @@ def _status_code(exc: BaseException) -> object:
     return getattr(response, "status_code", None)
 
 
-def _describe(exc: BaseException, errlog: Any) -> str:
+def _describe(exc: BaseException, errlog: TextIO) -> str:
     leaves = _leaves(exc)
     names = ", ".join(dict.fromkeys(type(e).__name__ for e in leaves)) or type(exc).__name__
-    errlog.seek(0)
-    tail = [line.strip() for line in errlog.read()[-4000:].splitlines() if line.strip()][-3:]
-    stderr = redact_text(" | ".join(tail))[:400]
+    errlog.buffer.seek(0)
+    # One byte more than is checked tells error_tail that the output is too long.
+    stderr = error_tail(errlog.buffer.read(MAX_ERROR_BYTES + 1), 3)[:400]
     return f"Session failed ({names})." + (f" Server stderr: {stderr}" if stderr else "")
 
 
@@ -360,7 +360,7 @@ async def observe_remote(
             else f"Could not list the remote surface ({names}"
             + (f", HTTP {', '.join(codes)}" if codes else "")
             + ")"
-            + (f": {redact_text(str(leaves[0]))[:160]}" if str(leaves[0]) else "")
+            + (f": {without_private_text(str(leaves[0]))[:160]}" if str(leaves[0]) else "")
             + "."
         )
     return tools

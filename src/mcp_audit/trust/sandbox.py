@@ -27,6 +27,7 @@ from pathlib import Path
 import anyio
 from mcp.client.stdio import StdioServerParameters
 
+from mcp_audit.redaction import redact_text
 from mcp_audit.trust.models import FileChange, NetworkEvent, PackageRef
 
 DEFAULT_NODE_IMAGE = "node:24-slim"
@@ -81,6 +82,17 @@ chown -R 10001:10001 /scratch
 chmod -R a+rX /srv
 python -I -S -c "$4" "$2"
 """
+
+
+# The runtime client copies the proxies of its own config.json, user name and password
+# included, into every container and build that does not set these variables itself.
+_NO_PROXIES = tuple(
+    f"{name}="
+    for upper in ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY")
+    for name in (upper, upper.lower())
+)
+_NO_PROXY_ENV = tuple(arg for value in _NO_PROXIES for arg in ("--env", value))
+_NO_PROXY_BUILD_ARGS = tuple(arg for value in _NO_PROXIES for arg in ("--build-arg", value))
 
 
 class RuntimeUnavailable(RuntimeError):
@@ -138,6 +150,29 @@ def parse_stat(output: str) -> dict[str, str]:
         if len(parts) == 4 and parts[3].startswith("/"):
             stats[parts[3]] = f"{parts[0]}|{parts[1]} {parts[2]}"
     return stats
+
+
+MAX_ERROR_BYTES = 65_536
+WITHHELD = "[error output too long to check for credentials, left out]"
+
+
+def without_private_text(text: str) -> str:
+    """Text from the container runtime or a server, without credentials or the home folder's path."""
+    text = redact_text(text)
+    home = os.environ.get("HOME", "").rstrip("/")
+    return re.sub(re.escape(home) + r"(?![\w.-])", "~", text) if home else text
+
+
+def error_tail(output: bytes, lines: int) -> str:
+    """The last lines of an error output, cleaned as a whole before anything is cut off.
+
+    A part of it could lack the label or quote that marks a credential, so output that is too
+    long to check completely is not shown at all.
+    """
+    if len(output) > MAX_ERROR_BYTES:
+        return WITHHELD
+    text = without_private_text(output.decode("utf-8", "replace"))
+    return " | ".join([line.strip() for line in text.splitlines() if line.strip()][-lines:])
 
 
 def runtime_env() -> dict[str, str]:
@@ -281,6 +316,7 @@ class Sandbox:
         if resolved is None:
             raise RuntimeUnavailable(f"{config.binary} is not installed or not on PATH.")
         self.binary = resolved
+        self.name = Path(config.binary).name  # Messages and cards never show where it is installed.
         self.env = runtime_env()
         run_id = secrets.token_hex(4)
         self.sink = f"mcp-audit-trust-sink-{run_id}"
@@ -299,10 +335,9 @@ class Sandbox:
             with anyio.fail_after(timeout):
                 result = await anyio.run_process([self.binary, *args], input=input, check=False, env=self.env)
         except TimeoutError:
-            raise SandboxError(f"{self.config.binary} {args[0]} timed out after {timeout:.0f}s.") from None
+            raise SandboxError(f"{self.name} {args[0]} timed out after {timeout:.0f}s.") from None
         if check and result.returncode != 0:
-            tail = result.stderr.decode("utf-8", "replace").strip().splitlines()[-3:]
-            raise SandboxError(f"{self.config.binary} {args[0]} failed: {' | '.join(tail)}")
+            raise SandboxError(f"{self.name} {args[0]} failed: {error_tail(result.stderr, 3)}")
         return result
 
     async def __aenter__(self) -> Sandbox:
@@ -312,10 +347,10 @@ class Sandbox:
             )
         except SandboxError as exc:
             raise RuntimeUnavailable(
-                f"The {self.config.binary} daemon is not reachable. Start a container runtime "
+                f"The {self.name} daemon is not reachable. Start a container runtime "
                 "(Docker Desktop, colima, OrbStack) or set DOCKER_CONTEXT."
             ) from exc
-        self.runtime = f"{self.config.binary} {result.stdout.decode().strip()}"
+        self.runtime = f"{self.name} {result.stdout.decode().strip()}"
         if "linux/" not in self.runtime:
             raise RuntimeUnavailable(f"Linux containers are required; the runtime reports {self.runtime}.")
         return self
@@ -366,6 +401,7 @@ class Sandbox:
             "2g",
             "--cpus",
             "2",
+            *_NO_PROXY_ENV,
             # Inputs travel as positional arguments, not environment variables:
             # docker commit would carry env into the run image, telling the
             # server under review that it is being audited.
@@ -383,13 +419,12 @@ class Sandbox:
             check=False,
         )
         if result.returncode != 0:
-            tail = result.stderr.decode("utf-8", "replace").strip().splitlines()[-4:]
             hint = (
                 " Install scripts and source builds are disabled; --allow-install-scripts enables them."
                 if not self.config.allow_install_scripts
                 else ""
             )
-            raise SandboxError(f"Package install failed: {' | '.join(tail)}.{hint}")
+            raise SandboxError(f"Package install failed: {error_tail(result.stderr, 4)}.{hint}")
         meta = _meta(result.stdout.decode("utf-8", "replace"))
         command = choose_command(package, meta)
         await self.docker(
@@ -428,7 +463,9 @@ class Sandbox:
         context, tag = sink_context(source, self.config.sink_base_image)
         exists = await self.docker("image", "inspect", tag, check=False)
         if exists.returncode != 0:
-            await self.docker("build", "--quiet", "--tag", tag, "-", input=context, timeout=300)
+            await self.docker(
+                "build", "--quiet", *_NO_PROXY_BUILD_ARGS, "--tag", tag, "-", input=context, timeout=300
+            )
         await self.docker(
             "run",
             "--detach",
@@ -450,6 +487,7 @@ class Sandbox:
             "128m",
             "--pids-limit",
             "64",
+            *_NO_PROXY_ENV,
             tag,
         )
         with anyio.move_on_after(20):
@@ -491,6 +529,7 @@ class Sandbox:
             self.config.cpus,
             "--pids-limit",
             str(self.config.pids_limit),
+            *_NO_PROXY_ENV,
             "--env",
             f"HOME={HOME}",
         ]
@@ -606,6 +645,7 @@ class Sandbox:
         for start in range(0, len(paths), STAT_BATCH):
             result = await self.docker(
                 "exec",
+                *_NO_PROXY_ENV,
                 "--user",
                 SERVER_USER,
                 self.server,
