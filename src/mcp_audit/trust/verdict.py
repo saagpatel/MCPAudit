@@ -6,7 +6,6 @@ import json
 import re
 from datetime import UTC, datetime
 from hashlib import sha256
-from urllib.parse import urlsplit
 
 from mcp_audit import __version__
 from mcp_audit.models import ToolInfo
@@ -24,6 +23,7 @@ from mcp_audit.trust.models import (
     TrustPin,
     Verdict,
     VerdictCard,
+    endpoint,
 )
 from mcp_audit.trust.sandbox import HOME
 
@@ -304,9 +304,8 @@ def _egress(resolution: Resolution, observation: Observation) -> Suggestion:
     lines: list[str] = []
     if observation.mode == "outside" and resolution.remote is not None:
         try:
-            parts = urlsplit(resolution.remote.url)
-            port = parts.port or (443 if parts.scheme == "https" else 80)
-            lines.append(f"allow {parts.hostname}:{port}  # the remote endpoint itself")
+            host, port = endpoint(resolution.remote.url)
+            lines.append(f"allow {host}:{port}  # the remote endpoint itself")
         except ValueError:
             lines.append("# The remote URL is malformed.")
         lines.append("# Server-side egress cannot be seen from outside.")

@@ -458,6 +458,12 @@ class Resolver:
                 )
             )
             return
+        try:
+            validate_package(package)
+        except TargetError as exc:
+            # Neither looked up nor repeated; the sandbox refuses it for the same reason.
+            resolution.checks.append(Check(id="package.malformed", status="fail", summary=str(exc)))
+            return
         if not is_exact_version(package.registry_type, package.version):
             resolution.checks.append(
                 Check(

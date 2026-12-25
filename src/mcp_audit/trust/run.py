@@ -5,7 +5,6 @@ from __future__ import annotations
 import ipaddress
 import socket
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
 
 import anyio
 
@@ -19,6 +18,7 @@ from mcp_audit.trust.models import (
     Resolution,
     TrustPin,
     VerdictCard,
+    endpoint,
 )
 from mcp_audit.trust.resolve import SYNTHETIC_VALUE, Resolver
 from mcp_audit.trust.sandbox import PROXY_NAMES, Sandbox, SandboxConfig, SandboxError
@@ -155,9 +155,8 @@ def remote_refusal(url: str, user_supplied: bool) -> str | None:
     if user_supplied:
         return None
     try:
-        parts = urlsplit(url)
-        _ = parts.port
-        infos = socket.getaddrinfo(parts.hostname or "", 443, proto=socket.IPPROTO_TCP)
+        host, _ = endpoint(url)
+        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
     except OSError:
         return "The remote host did not resolve."
     except ValueError:  # Also a name that cannot be encoded for the lookup.

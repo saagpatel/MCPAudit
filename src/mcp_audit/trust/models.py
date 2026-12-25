@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -29,6 +30,14 @@ def whole_text(value: Any) -> Any:
     is refused, never contacted or passed on.
     """
     return json.loads(re.sub("[\ud800-\udfff]", REPLACED, json.dumps(value, ensure_ascii=False)))
+
+
+def endpoint(url: str) -> tuple[str, int]:
+    """Host and port of an address; a ValueError if either is missing or malformed."""
+    parts = urlsplit(url)
+    if not parts.hostname:
+        raise ValueError("no host")
+    return parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
 
 
 class Check(BaseModel):

@@ -77,12 +77,19 @@ async def test_a_malformed_published_address_is_never_contacted(
     monkeypatch.setattr(run, "observe_remote", lambda *_, **__: pytest.fail("contacted"))
     server = server_json()
     del server["packages"]
-    for url in ("https://mcp.example\ud800.test/mcp", f"https://user:{SECRET}/mcp", "https://[bad"):
+    for url in (
+        "https://mcp.example\ud800.test/mcp",
+        f"https://user:{SECRET}/mcp",
+        "https://[bad",
+        "https:///mcp",
+    ):
         server["remotes"] = [{"type": "streamable-http", "url": url}]
         resolver = Resolver(FakeFetch(registry_routes(server)), REGISTRY)
         result = await run.run_trust(NAME, resolver, TrustOptions())
         reason = "not valid Unicode" if "\ud800" in url else "malformed"
         assert result.card.observation.error is not None and reason in result.card.observation.error
+        if reason == "malformed":
+            assert "allow " not in json.dumps([s.body for s in result.card.suggestions])
 
 
 def test_deeply_nested_published_data_gives_a_card(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -94,15 +101,36 @@ def test_deeply_nested_published_data_gives_a_card(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize("form", [[], ["--json"]])
+@pytest.mark.parametrize(("verdict", "code"), [("no_mismatches_observed", 3), ("do_not_install", 1)])
 def test_a_folder_that_cannot_be_written_does_not_lose_the_verdict(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, form: list[str]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, form: list[str], verdict: str, code: int
 ) -> None:
+    resolution = Resolver(FakeFetch(registry_routes(server_json())), REGISTRY).resolve(NAME)
+    card = build_card(resolution, Observation(mode="none", status="skipped"), [], None)
+
+    async def known(*_: Any) -> run.TrustResult:
+        return run.TrustResult(card=card.model_copy(update={"verdict": verdict}), pin=None)
+
+    monkeypatch.setattr("mcp_audit.trust.cli.run_trust", known)
     (tmp_path / "file").write_text("")
     result = _invoke(monkeypatch, FakeFetch({}), NAME, "--out", str(tmp_path / "file/out"), *form)
-    assert (
-        result.exit_code in {1, 3} and "Not every file could be written (NotADirectoryError)" in result.stderr
-    )
-    assert (json.loads(result.stdout)["verdict"] if form else "verdict") in result.stdout
+    assert result.exit_code == code
+    assert "Not every file could be written (NotADirectoryError)" in result.stderr
+    if form:
+        assert json.loads(result.stdout)["verdict"] == verdict
+    else:
+        assert verdict.replace("_", " ").upper() in result.stdout.upper().replace("_", " ")
+
+
+@pytest.mark.parametrize("field", ["identifier", "version"])
+def test_malformed_package_data_is_not_looked_up(field: str) -> None:
+    server = server_json()
+    server["packages"][0][field] = f"{SECRET}\ud800"
+    fetch = FakeFetch(registry_routes(server))
+    resolution = Resolver(fetch, REGISTRY).resolve(NAME)
+    assert fetch.seen and all(url.startswith(REGISTRY) for url in fetch.seen)
+    assert "package.malformed" in [check.id for check in resolution.checks]
+    assert not any(SECRET in check.summary for check in resolution.checks)
 
 
 @pytest.mark.parametrize("odd", ["version", "variable", "argument", "command"])
