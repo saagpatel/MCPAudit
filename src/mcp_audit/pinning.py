@@ -8,7 +8,6 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -189,7 +188,6 @@ class StalePinStatus(ServerPinStatus):
 
     reason: str = "server not found in discovered MCP client configs"
     remediation: str = "If intentionally removed, run `mcp-audit pin --clear <server>`."
-    entry: object = dataclass_field(default=None, repr=False)  # as listed, to be compared before a removal
 
 
 def _quoted(text: str) -> str:
@@ -238,6 +236,7 @@ class PinStore:
         self._entry_results: dict[str, PinVerification | None] = {}
         self._manifest_cache: tuple[str, dict[str, str]] | None = None
         self._read_error: str | None = None
+        self._listed: dict[str, str] = {}  # what stale_baselines saw; it can hold raw arguments
         self._data: dict[str, Any] = self._load()
 
     @property
@@ -1124,8 +1123,13 @@ class PinStore:
 
     def clear_command(self, name: str) -> str:
         """The shell command that clears exactly this pin, or a sentence if it cannot be shown exactly."""
-        if not (isinstance(name, str) and name and name.isprintable()):
-            return "Only `pin --clear-stale --apply` removes it: its name cannot be typed."
+        if not (isinstance(name, str) and name):
+            return "`pin --clear` cannot take this name; `pin --clear-stale --apply` removes ALL listed pins."
+        if not name.isprintable():
+            return (
+                "Its name cannot be shown on one line here. `pin --clear` takes it if it is given exactly; "
+                "`pin --clear-stale --apply` removes ALL listed pins."
+            )
         command = f"mcp-audit pin --clear {_quoted(name)}"
         for option, path, given in (
             ("--pin-file", str(self._path), self._path != DEFAULT_PIN_PATH),
@@ -1138,15 +1142,15 @@ class PinStore:
         return command
 
     def remove_stale(self, status: StalePinStatus) -> bool:
-        """Remove a listed pin, but not one that changed since it was listed."""
+        """Remove a pin that this store listed, but not one that changed since."""
         with _file_lock(self._path):
             self._data = self._load(strict=True)
             servers: dict[str, Any] = self._data.get("servers", {})
-            now = servers.get(status.server_name)
+            name, listed = status.server_name, self._listed.get(status.server_name)
             # As text: for Python true and 1 are equal.
-            if status.server_name not in servers or _entry_text(now) != _entry_text(status.entry):
+            if listed is None or name not in servers or _entry_text(servers[name]) != listed:
                 return False
-            self._remove(status.server_name)
+            self._remove(name)
             return True
 
     def remove_server(self, server_name: str) -> None:
@@ -1185,7 +1189,11 @@ class PinStore:
         except (OSError, PinSigningError) as exc:
             raise PinSigningError(
                 f"The pin of {server_name!a} is removed, but the trust store still remembers the name. "
-                "Pinning the server again settles that; otherwise run `pin --clear` with this name once more."
+                + (
+                    "Run `pin --clear` with this name once more before you pin the server again."
+                    if server_name
+                    else "No command removes an empty name there. Give the server a name to pin it again."
+                )
             ) from exc
 
     def pinned_servers(self) -> list[str]:
@@ -1371,16 +1379,17 @@ class PinStore:
     def stale_baselines(self, discovered_server_names: set[str]) -> list[StalePinStatus]:
         """Return pinned servers that are not present in discovered MCP client configs."""
         stale: list[StalePinStatus] = []
+        self._listed.clear()
         for status in self.status():
             if status.server_name in discovered_server_names:
                 continue
+            self._listed[status.server_name] = _entry_text(self._data["servers"][status.server_name])
             stale.append(
                 StalePinStatus(
                     server_name=status.server_name,
                     tool_count=status.tool_count,
                     oldest_pinned_at=status.oldest_pinned_at,
                     newest_pinned_at=status.newest_pinned_at,
-                    entry=self._data["servers"][status.server_name],
                 )
             )
         return stale

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -276,7 +277,7 @@ def test_every_name_is_shown_complete_and_its_command_clears_it_alone(
     environment = {"PATH": f"{home}:/usr/bin:/bin", "REGION": "west"}
     hard = ["", "a\x80b", "a\u200bb", "line\nbreak"]
     typed = [name for name in sorted(names) if name not in hard]
-    assert sum("Only `pin --clear-stale --apply`" in line for line in lines) == len(hard)
+    assert sum("`pin --clear-stale --apply` removes ALL" in line for line in lines) == len(hard)
     for name, line in zip(typed, [line for line in lines if "mcp-audit pin" in line], strict=True):
         for shell in (["/bin/zsh", "-f"], ["/bin/sh"])[not Path("/bin/zsh").exists() :]:
             run = subprocess.run([*shell, "-c", line], env=environment, capture_output=True, check=True)
@@ -285,6 +286,7 @@ def test_every_name_is_shown_complete_and_its_command_clears_it_alone(
         assert CliRunner().invoke(cli.main, given).exit_code == 0
         assert name not in _names(home)
     assert _names(home) == sorted(others + hard)
+    assert _pin(home, "--clear", "line\nbreak")[0] == 0 and "line\nbreak" not in _names(home)
     for hidden in ("me:made-up-password@host", "line\nbreak"):
         (home / hidden).mkdir()
         (home / hidden / "pins.yaml").write_text("servers: {old: {tools: {}}}")
@@ -333,8 +335,10 @@ def test_a_text_that_matches_no_pin_removes_nothing(home: Path) -> None:
 
 def test_a_pin_made_anew_after_the_list_stays(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Without tools neither the count nor the times of tools tell the new pin from the old one.
-    server = ServerConfig(name="again", client=ClientType.CURSOR, config_path="x", command="old")
-    PinStore(path=home / "pins.yaml").pin_server("again", [], server)
+    server = ServerConfig(
+        name="again", client=ClientType.CURSOR, config_path="x", command="old", args=["raw-argument"]
+    )
+    PinStore(path=home / "pins.yaml").pin_server("again", [], server, redact_args=False)
     _add(home, "lost")
     tool = ToolInfo(name="t", input_schema={"const": True})
     PinStore(path=home / "pins.yaml").pin_server("typed", [tool])
@@ -342,6 +346,8 @@ def test_a_pin_made_anew_after_the_list_stays(home: Path, monkeypatch: pytest.Mo
 
     def then_pin(store: PinStore, names: set[str]) -> list[pinning.StalePinStatus]:
         stale = listed(store, names)
+        assert len(set(stale)) == 4 and "raw-argument" not in str([asdict(status) for status in stale])
+        assert not PinStore(path=store.path).remove_stale(stale[0]), "it has listed nothing itself"
         new = server.model_copy(update={"command": "new"})
         PinStore(path=home / "pins.yaml").pin_server("again", [], new)
         PinStore(path=home / "pins.yaml").remove_server("lost")
@@ -358,15 +364,17 @@ def test_a_pin_made_anew_after_the_list_stays(home: Path, monkeypatch: pytest.Mo
 def test_a_removal_that_stops_halfway_leaves_one_name_to_clear(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _add(home, "more")
+    _add(home, "more", "")
+    _config(home, json.dumps({"mcpServers": dict.fromkeys(("kept", "more"), VALID)}))
 
     def fail(*_: object) -> None:
         raise pin_signing.PinSigningError("disk full")
 
     with monkeypatch.context() as broken:
         broken.setattr(pin_signing, "_write_json", fail)
-        code, _, err = _pin(home, "--clear-stale", "--apply")
-    assert code == 1 and "'gone'" in err and "mcp-audit pin" not in err
+        for name, advice in (("", "No command"), ("gone", "Run `pin --clear`")):
+            code, _, err = _pin(home, "--clear-stale", "--apply")
+            assert code == 1 and f"{name!a} is removed" in err and advice in " ".join(err.split())
     assert _names(home) == ["kept", "more"]
-    assert pin_signing.expected_servers(home / "trusted.json") == {"gone", "kept", "more"}
+    assert pin_signing.expected_servers(home / "trusted.json") == {"", "gone", "kept", "more"}
     assert _pin(home, "--clear", "gone")[0] == 0 and _pin(home, "--clear", "gone")[0] == 1

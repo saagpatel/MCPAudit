@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   different entries of one name in one VS Code file. `pin` and `check_server` refuse it.
 - **`pin --clear NAME` exits 1 if no pin matches**; it printed "Removed" and exited 0.
 - `pin --stale` and `--clear-stale` print each name complete, in quotes and on a line of its
-  own instead of in a table, with the command that clears it. Only `--clear-stale` removes a name
-  that cannot be typed. `--json` keeps its fields.
+  own instead of in a table, with the command that clears it, unless the name cannot be shown
+  on one line. `--json` keeps its fields.
   A login in the path of the pin file is not shown.
 - `pin` with an empty `--config`, `--server`, `--clear` or `--refresh`, such as from an unset
   shell variable, exits 2; it counted as not given.
@@ -51,7 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a discovered config, a server map that is `null`, a Cursor or VS Code file with only
   comments and an empty VS Code `settings.json` count as no servers.
 - `pin --clear-stale --apply` leaves a pin that changes while that command runs. It makes its
-  own list: an earlier run without `--apply` is not compared.
+  own list: an earlier run without `--apply` is not compared. This needs file locking, which
+  is not there on Windows.
 - `check`, `checkup`, `inspect` and `watch` say in one sentence what is missing if the home
   or the working directory cannot be worked out, and exit 1. With an empty `HOME`, which
   meant `/`, a report could be written over a client config, and `pin --clear-stale --apply`

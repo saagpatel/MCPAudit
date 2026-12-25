@@ -220,7 +220,7 @@ mcp-audit pin --clear-stale --apply
 ```
 
 This makes its own list and leaves a pin that changes while it runs. It does not know what an
-earlier run showed.
+earlier run showed. Without file locking, as on Windows, a change at the same moment can be lost.
 
 Every `pin` action except `--clear`, `--status` and the key commands exits with code 1,
 connects to no server and changes nothing while a config cannot be read in full. Repair the
@@ -233,7 +233,8 @@ again, and so do servers named only in a project file of another folder.
 code such as `\x80` for each character outside ASCII, so that no two names look alike. To
 clear one pin, copy the command below its name, which is quoted for the shell. `--clear`
 takes only the exact name and exits with code 1 if no pin matches. A name that cannot be
-typed, such as one with a line break, has no command: only `pin --clear-stale --apply` removes it.
+shown on one line, such as one with a line break, has no command there: `--clear` takes it if it
+is given exactly, while `pin --clear-stale --apply` removes all listed pins.
 
 Prefer `--clear` for removed servers and `--refresh` for changed servers. MCPAudit
 keeps bulk stale cleanup dry-run by default because deleting multiple baselines
