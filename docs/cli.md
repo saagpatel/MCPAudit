@@ -13,6 +13,16 @@ select multiple clients. Hyphen and underscore spellings are accepted, for
 example `--client claude-code` and `--client claude_code`. An explicit
 `--config FILE` remains an explicitly selected source.
 
+## Watch configs
+
+`watch` (with the `mcp-audits[watch]` extra) scans the client configs and the file
+named with `--config`, and scans again when one of them is edited, replaced, added
+or removed. A replacement or a new file can take some seconds to be noticed.
+`--json FILE` and `--sarif FILE` are written anew after each scan, but never over a
+config that the run reads, nor at a place where a selected client looks for its config.
+If `--config` cannot be used later on, `watch` says so in one line, leaves the last
+report as it is and scans again when the file changes.
+
 ## Dry-run config fixes
 
 `fix SERVER --config FILE` reads only the selected file and prints JSON Patch

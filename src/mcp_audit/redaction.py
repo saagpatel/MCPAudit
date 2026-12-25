@@ -1380,10 +1380,24 @@ def _swallowed_delimiter_edits(
             yield min(anchors), token_ends[index], _REDACTED
 
 
+_SINGLE_SLASH_URL = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]+):/(?!/)")
+
+
 def redact_text(value: str) -> str:
     """Redact text, reusing bounded short fields only within a report operation."""
     cached = _REPORT_REDACTOR.get()
     return cached(value) if cached is not None and len(value) <= 1024 else _redact_text(value)
+
+
+def one_line(text: str) -> str:
+    """Text for one message line that may hold a path or argument: no credentials, no line breaks.
+
+    ``Path`` turns ``https://`` into ``https:/``, which would hide a URL from the redaction.
+    """
+    text = _SINGLE_SLASH_URL.sub(r"\1://", text)
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode() for char in redact_text(text)
+    )
 
 
 def _redact_text(value: str) -> str:

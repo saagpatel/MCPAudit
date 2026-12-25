@@ -18,7 +18,7 @@ import pytest
 from rich.console import Console
 
 from mcp_audit import watcher
-from mcp_audit.models import AuditReport, RiskScore, ServerAudit
+from mcp_audit.models import AuditReport, ClientType, RiskScore, ServerAudit
 from tests.conftest import make_server_config
 
 
@@ -62,53 +62,16 @@ def _capture_console(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
 
 
 class TestGetWatchPaths:
-    def test_dedupes_and_drops_missing_paths(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        existing = tmp_path / "config.json"
-        existing.write_text("{}")
-        missing = tmp_path / "gone.json"
-        servers = [
-            make_server_config(name="a").model_copy(update={"config_path": str(existing)}),
-            make_server_config(name="b").model_copy(update={"config_path": str(existing)}),
-            make_server_config(name="c").model_copy(update={"config_path": str(missing)}),
-        ]
-        monkeypatch.setattr(
-            watcher,
-            "discover_all_configs",
-            lambda clients, parse_errors=None, config_paths=None: servers,
-        )
-
-        assert watcher._get_watch_paths() == [existing]
-
-    def test_empty_when_nothing_discovered(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(
-            watcher, "discover_all_configs", lambda clients, parse_errors=None, config_paths=None: []
-        )
-        assert watcher._get_watch_paths() == []
-
-    def test_includes_explicit_config_without_discovered_servers(
+    def test_names_each_place_once_also_without_a_file(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        explicit = tmp_path / "explicit.json"
-        explicit.write_text("{}")
-        monkeypatch.setattr(
-            watcher, "discover_all_configs", lambda clients, parse_errors=None, config_paths=None: []
-        )
-        assert watcher._get_watch_paths([], explicit) == [explicit]
-
-    def test_passes_client_filter_to_discovery(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        config = tmp_path / "cursor.json"
-        config.write_text("{}")
-        seen: list[object] = []
-
-        def discover(
-            clients: object, parse_errors: object = None, config_paths: list[Path] | None = None
-        ) -> list[object]:
-            seen.append(clients)
-            return [make_server_config().model_copy(update={"config_path": str(config)})]
-
-        monkeypatch.setattr(watcher, "discover_all_configs", discover)
-        watcher._get_watch_paths([make_server_config().client])
-        assert seen == [[make_server_config().client]]
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.chdir(tmp_path)
+        cursor = tmp_path / ".cursor" / "mcp.json"
+        extra = tmp_path / "extra.json"
+        assert watcher._get_watch_paths([ClientType.CURSOR], extra) == [cursor, extra]
+        assert watcher._get_watch_paths([ClientType.CURSOR], cursor) == [cursor]
+        assert {cursor, tmp_path / ".claude.json"} < set(watcher._get_watch_paths())
 
 
 class TestWatchClientFilter:
@@ -151,13 +114,23 @@ class TestRenderDiff:
     def test_same_server_name_in_different_clients_is_distinct(self, monkeypatch: pytest.MonkeyPatch) -> None:
         buf = _capture_console(monkeypatch)
         old = _audit("same").model_copy(update={"server": make_server_config(name="same")})
-        from mcp_audit.models import ClientType
-
         cursor = make_server_config(name="same", client=ClientType.CURSOR)
         new = _audit("same").model_copy(update={"server": cursor})
         watcher._render_diff(_report([old]), _report([new]))
         assert "- claude_code:workstation:same" in buf.getvalue()
         assert "+ cursor:workstation:same" in buf.getvalue()
+
+    def test_same_name_twice_in_one_file_is_distinct(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def entry(pointer: str, composite: float) -> ServerAudit:
+            audit = _audit("twice", composite)
+            server = audit.server.model_copy(update={"config_pointer": pointer})
+            return audit.model_copy(update={"server": server})
+
+        buf = _capture_console(monkeypatch)
+        first, second = entry("/mcpServers/twice", 2.0), entry("/servers/twice", 2.0)
+        watcher._render_diff(_report([first, second]), _report([entry("/mcpServers/twice", 6.0), second]))
+        out = " ".join(buf.getvalue().split())
+        assert "/mcpServers/twice: 2.0 → 6.0" in out and "/servers/twice:" not in out
 
 
 class TestWriteOutputs:
@@ -212,22 +185,13 @@ class TestWriteOutputs:
     async def test_watch_rejects_output_targeting_malformed_discovered_config(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        malformed = tmp_path / "malformed.json"
+        monkeypatch.setenv("HOME", str(tmp_path))
+        malformed = tmp_path / ".claude.json"
         malformed.write_text("{", encoding="utf-8")
 
-        def discover(
-            clients: object,
-            parse_errors: object = None,
-            config_paths: list[Path] | None = None,
-        ) -> list[object]:
-            assert config_paths is not None
-            config_paths.append(malformed)
-            return []
-
-        async def changes(*paths: str) -> AsyncIterator[set[tuple[int, str]]]:
+        async def changes(*paths: str, **_: object) -> AsyncIterator[set[tuple[int, str]]]:
             yield set()
 
-        monkeypatch.setattr(watcher, "discover_all_configs", discover)
         monkeypatch.setitem(sys.modules, "watchfiles", types.SimpleNamespace(awatch=changes))
         with pytest.raises(SystemExit, match="2"):
             await watcher._watch_loop(str(malformed), None, True, None, 10, False, None, "/dev/null")

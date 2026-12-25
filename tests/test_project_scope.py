@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -251,8 +252,10 @@ def test_watch_initial_and_rescan_apply_same_scope_rule(
         reports.append(report)
         return report
 
-    async def changes(*paths: str) -> AsyncIterator[set[tuple[int, str]]]:
-        yield {(2, str(workspace / ".mcp.json"))}
+    async def changes(*paths: str, **_: object) -> AsyncIterator[set[tuple[int, str]]]:
+        if len(reports) < 2:
+            os.utime(workspace / ".mcp.json", (1, 1))
+            yield {(2, str(workspace / ".mcp.json"))}
 
     monkeypatch.setitem(sys.modules, "watchfiles", types.SimpleNamespace(awatch=changes))
     monkeypatch.setattr(engine, "run_scan", record_scan)

@@ -20,6 +20,7 @@ from mcp_audit.checkup import generate_card, load_previous, sticker
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import ClientType, ScanWarning
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
+from mcp_audit.redaction import one_line
 from mcp_audit.report import ReportGenerator
 from mcp_audit.review_discovery import review_sources, server_identity
 from mcp_audit.terminal_summary import summary_console
@@ -71,6 +72,21 @@ def _recovery_error(
         f"Scanned: {'yes' if scanned else 'no'}\nWritten: {written_state}\nExit code: {exit_code}",
         exit_code=exit_code,
     )
+
+
+def _validate_destinations(
+    outputs: list[tuple[str, Path | None]], inputs: list[Path], *, scanned: bool
+) -> None:
+    try:
+        validate_artifact_paths(outputs, inputs)
+    except click.BadParameter as exc:
+        raise _recovery_error(
+            strip_controls(exc.format_message()),
+            "artifact destination validation",
+            "choose verifiable destinations separate from inputs and other artifacts",
+            scanned=scanned,
+            exit_code=2,
+        ) from None
 
 
 def _source_options(command: Callable[P, T]) -> Callable[P, T]:
@@ -448,6 +464,7 @@ def check(
 
             pin_file = DEFAULT_PIN_PATH
         inputs = [Path(path) for path, status in sources.paths if status != "absent"]
+        outputs = [("--output-json", output_json), ("--sarif", sarif), ("--html", html), ("--card", card)]
         if ignore_path is not None:
             inputs.append(ignore_path)
         if policy is not None:
@@ -456,19 +473,7 @@ def check(
             inputs.append(pin_file)
         if previous is not None:
             inputs.append(previous)
-        try:
-            validate_artifact_paths(
-                [("--output-json", output_json), ("--sarif", sarif), ("--html", html), ("--card", card)],
-                inputs,
-            )
-        except click.BadParameter as exc:
-            raise _recovery_error(
-                strip_controls(exc.format_message()),
-                "artifact destination validation",
-                "choose verifiable destinations separate from inputs and other artifacts",
-                scanned=False,
-                exit_code=2,
-            ) from None
+        _validate_destinations(outputs, inputs, scanned=False)
         servers = sources.servers
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
@@ -588,6 +593,8 @@ def check(
                 for warning in safe_report.warnings:
                     out.print(terminal_safe(warning.message))
                 _print_sources(out, sources.paths)
+        # The scan can take minutes, so look again right before writing.
+        _validate_destinations(outputs, inputs, scanned=True)
         if output_json:
             stage = "--output-json destination"
             with tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+", encoding="ascii") as staged:
@@ -626,7 +633,7 @@ def check(
             raise click.exceptions.Exit(2)
     except (OSError, ValueError) as exc:
         raise _recovery_error(
-            strip_controls(str(exc)),
+            one_line(strip_controls(str(exc))),
             stage,
             "check the named input or output path, then rerun mcp-audit check",
             scanned=scanned,
@@ -704,7 +711,7 @@ def inspect(
         sources = review_sources(config, include_discovered, project, clients)
     except (OSError, ValueError) as exc:
         raise _recovery_error(
-            strip_controls(str(exc)),
+            one_line(strip_controls(str(exc))),
             "config discovery and parsing",
             "check the selected config path, then rerun mcp-audit inspect",
             scanned=False,
