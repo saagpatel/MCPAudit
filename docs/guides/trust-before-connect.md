@@ -8,8 +8,9 @@
 >   never called, and their own file writes and outbound connections are
 >   unseen.
 > - File reads are not recorded; only writes, measured per phase.
-> - Only tools declared read-only are called, with synthetic inputs, in one
->   short session; other tools and delayed behaviour are unobserved.
+> - Only tools declared read-only (plus any `--safe-tool`) are called, with
+>   synthetic inputs, in one short session; other tools and delayed behaviour
+>   are unobserved.
 > - Effects are attributed by timing, so background activity can land in a
 >   neighbouring phase.
 > - The sandbox has been exercised on colima (Ubuntu 24.04 kernel). Other
