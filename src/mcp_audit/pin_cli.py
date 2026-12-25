@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
+    from mcp_audit.overrides import OverrideApplier
     from mcp_audit.pkgverify import ArtifactCapture, ArtifactVerifier, PackageVerifier
 
 import anyio
@@ -19,6 +20,7 @@ from mcp_audit.confighealth import duplicate_server_config_counts
 from mcp_audit.discovery import discover_all_configs
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import (
+    AuditReport,
     DriftFinding,
     DriftStatus,
     EscalationFinding,
@@ -27,6 +29,7 @@ from mcp_audit.models import (
     ServerAudit,
     ServerConfig,
 )
+from mcp_audit.redaction import redact_text
 from mcp_audit.report import error_console
 from mcp_audit.terminal_text import strip_controls, terminal_safe
 
@@ -338,12 +341,7 @@ async def _run_pin(
 
     assert isinstance(store, PS)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
-    report = await run_scan(
-        ScanOptions(extra_config=extra_config, config_only=config_only),
-        override_applier=override_applier,
-        console=console,
-        _allow_sharding=False,
-    )
+    report = await _scan_for_pins(extra_config, config_only, override_applier)
     duplicate_names = _duplicate_server_names(report.audits)
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
 
@@ -455,12 +453,7 @@ async def _run_pin_refresh(
     assert isinstance(store, PS)
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
-    report = await run_scan(
-        ScanOptions(extra_config=extra_config, config_only=config_only),
-        override_applier=override_applier,
-        console=console,
-        _allow_sharding=False,
-    )
+    report = await _scan_for_pins(extra_config, config_only, override_applier)
 
     matching_audits = [audit for audit in report.audits if audit.server.name == server_name]
     if not matching_audits:
@@ -679,6 +672,27 @@ def _refresh_security_deltas(
 
 def _duplicate_server_names(audits: list[ServerAudit]) -> set[str]:
     return set(duplicate_server_config_counts([audit.server for audit in audits]))
+
+
+async def _scan_for_pins(
+    extra_config: str | None, config_only: bool, override_applier: OverrideApplier
+) -> AuditReport:
+    """Scan for pinning. Goes on without a config that was not read, but names it."""
+    try:
+        report = await run_scan(
+            ScanOptions(extra_config=extra_config, config_only=config_only),
+            override_applier=override_applier,
+            console=console,
+            _allow_sharding=False,
+        )
+    except ValueError as exc:
+        if extra_config is None:
+            raise
+        raise click.ClickException(str(exc)) from exc
+    for finding in report.config_health_findings:
+        if finding.finding_type == "config_parse_failure":
+            click.echo(strip_controls(redact_text(finding.summary)), err=True)
+    return report
 
 
 def _ambiguous_pin_message(server_name: str) -> str:

@@ -1,6 +1,7 @@
 """Shared config decoding and value-free diagnostics."""
 
 import json
+import stat
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -78,7 +79,7 @@ def read_config(
     jsonc: bool = False,
 ) -> dict[str, object]:
     try:
-        if not path.is_file():
+        if not stat.S_ISREG(path.stat().st_mode):
             raise ConfigParseError(str(path), client, "config path is not a regular file")
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as exc:

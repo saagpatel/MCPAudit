@@ -143,6 +143,29 @@ def test_fakehome_discovers_fifty_vscode_servers(tmp_path: Path, monkeypatch: py
     assert issues == []
 
 
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root may open every folder")
+@pytest.mark.parametrize("discoverer_cls", DISCOVERERS)
+def test_a_config_in_a_locked_folder_is_reported(
+    tmp_path: Path, discoverer_cls: type[ConfigDiscoverer]
+) -> None:
+    """Path.exists() raises here up to Python 3.13 and says False from 3.14 on."""
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    readable = tmp_path / "readable.json"
+    readable.write_text('{"mcpServers": {}, "servers": {}}')
+    issues: list[ConfigParseError] = []
+    paths = [locked / "mcp.json", readable, tmp_path / "missing.json", readable / "not-a-folder.json"]
+    locked.chmod(0)
+    try:
+        with patch.object(discoverer_cls, "config_paths", return_value=paths):
+            assert discoverer_cls().discover(issues) == []
+    finally:
+        locked.chmod(0o700)
+    assert [(issue.path, issue.reason) for issue in issues] == [
+        (str(locked / "mcp.json"), "unreadable config file: PermissionError")
+    ]
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO requires os.mkfifo")
 @pytest.mark.parametrize("discoverer_cls", DISCOVERERS)
 def test_fifo_rejected_before_reading(tmp_path: Path, discoverer_cls: type[ConfigDiscoverer]) -> None:

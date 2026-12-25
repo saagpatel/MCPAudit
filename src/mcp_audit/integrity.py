@@ -106,15 +106,26 @@ def _is_sensitive_path(path: Path) -> bool:
     return any(part.startswith(".") for part in relative.parts)
 
 
+def _local_file(text: str) -> Path | None:
+    """The file a launch text names, or None. A text that is no usable path names no file.
+
+    Up to Python 3.13 ``is_file()`` raises for a very long text or a locked folder.
+    """
+    try:
+        candidate = Path(text).expanduser()
+        return candidate.resolve() if candidate.is_file() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def _resolve_command(command: str) -> Path | None:
     """Resolve a launch command to an on-disk file path, or None.
 
     An absolute/relative path that exists is used directly; a bare name is looked
     up on PATH via ``shutil.which``.
     """
-    candidate = Path(command).expanduser()
-    if candidate.is_file():
-        return candidate.resolve()
+    if local := _local_file(command):
+        return local
     found = shutil.which(command)
     return Path(found).resolve() if found else None
 
@@ -136,9 +147,7 @@ def resolve_artifact_paths(server_config: ServerConfig) -> list[Path]:
     if server_config.command:
         _add(_resolve_command(server_config.command))
     for arg in server_config.args:
-        candidate = Path(arg).expanduser()
-        if candidate.is_file():
-            _add(candidate.resolve())
+        _add(_local_file(arg))
     return paths
 
 

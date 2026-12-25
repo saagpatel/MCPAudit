@@ -54,6 +54,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `discover` and `pin` name a config in a folder that may not be opened, as `check`
+  already did, and `watch` goes on with the others. Before, all three stopped with a
+  traceback on Python 3.11 to 3.13; on 3.14 they passed over it without a word.
+- `pin` names every config it could not read. It still pins the servers of the others.
+- On Python 3.11 to 3.13 a very long launch argument stopped `pin` with a traceback, and
+  a server command in a folder that may not be opened stopped `check` and `discover`.
+- `pin --config` with a missing or unusable file gives a message instead of a traceback.
 - Package references follow each runner's option grammar
   (`--verify-artifacts`, MCP025/MCP026, and the checkup's auto-updating
   launch count). `uv run --with pkg==1.0 server.py` resolves `pkg` as a
