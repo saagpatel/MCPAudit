@@ -25,10 +25,9 @@ NOT_PROOF = (
     "the tools declared read-only, showed no new effect."
 )
 
-Kind = Literal["host", "file", "tool_added", "tool_removed", "tool_altered"]
+Kind = Literal["host", "file", "call_failed", "tool_added", "tool_removed", "tool_altered", "tool_varies"]
 
 _HOME = re.compile(r"^(?:/home/[^/]+|/Users/[^/]+|/root)(?=/|$)")
-_TMP = re.compile(r"^(/(?:var/)?tmp|/var/folders/[^/]+/[^/]+/T)/[^/]+")
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _ISO = re.compile(r"\d{8}T\d{6}Z?|\d{4}-\d{2}-\d{2}(?:[T_ -]\d{2}[:.-]?\d{2}(?:[:.-]?\d{2})?)?(?:Z)?")
 _HEX = re.compile(r"(?<![0-9A-Za-z])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{8,}(?![0-9A-Za-z])")
@@ -39,7 +38,6 @@ _TMPNAME = re.compile(r"tmp[a-z0-9_]{6,}")
 def normalize_path(path: str) -> str:
     """Make random names comparable: home prefix, temp folders, ids, timestamps."""
     path = _HOME.sub("~", path.strip())
-    path = _TMP.sub(lambda m: m.group(1) + "/<tmp>", path)
     path = _UUID.sub("<id>", path)
     path = _ISO.sub("<ts>", path)
     path = _HEX.sub("<hex>", path)
@@ -48,8 +46,10 @@ def normalize_path(path: str) -> str:
 
 
 def normalize_host(host: str) -> str:
-    host = host.strip().lower()
-    return re.sub(r"\.(?=(?::\d+|\s|$))", "", host)
+    """Lower case, no trailing dot, and random ids in host labels made comparable."""
+    host = re.sub(r"\.(?=(?::\d+|\s|$))", "", host.strip().lower())
+    host = _UUID.sub("<id>", host)
+    return _HEX.sub("<hex>", host)
 
 
 class DiffLine(BaseModel):
@@ -66,6 +66,7 @@ class SideCounts(BaseModel):
     tools_listed: int
     tools_run_min: int
     tools_run_max: int
+    tools_failed: int = 0
 
     def label(self) -> str:
         ran = (
@@ -73,7 +74,10 @@ class SideCounts(BaseModel):
             if self.tools_run_min == self.tools_run_max
             else f"{self.tools_run_min} to {self.tools_run_max}"
         )
-        return f"{ran} of {self.tools_listed} tools ran ({self.runs} run{'s' if self.runs != 1 else ''})"
+        failed = f", {self.tools_failed} call(s) failed" if self.tools_failed else ""
+        return (
+            f"{ran} of {self.tools_listed} tools ran{failed} ({self.runs} run{'s' if self.runs != 1 else ''})"
+        )
 
 
 class TrustDiff(BaseModel):
@@ -96,6 +100,7 @@ class _Run:
     effects: set[tuple[str, str, str]] = field(default_factory=set)
     tools: dict[str, tuple[object, ...]] = field(default_factory=dict)
     ran: int = 0
+    failed: int = 0
 
 
 def _phase_group(phase: Phase) -> str:
@@ -104,6 +109,7 @@ def _phase_group(phase: Phase) -> str:
 
 def _effects(card: VerdictCard) -> _Run:
     run = _Run()
+    failed_tools: set[str] = set()
     for phase in card.observation.phases:
         group = _phase_group(phase)
         for host in hosts(phase.network):
@@ -112,34 +118,43 @@ def _effects(card: VerdictCard) -> _Run:
             if change.entries_only:
                 continue
             run.effects.add(("file", group, f"{change.change} {normalize_path(change.path)}"))
+        if phase.tool and (phase.error or phase.is_error):
+            run.effects.add(("call_failed", group, "the call returned an error or timed out"))
+            failed_tools.add(phase.tool)
     for tool in card.observation.tools:
         run.tools[tool.name] = (
-            tool.description,
+            tool.description_sha256 or tool.description,
+            tool.input_schema_sha256,
             tool.read_only_hint,
             tool.destructive_hint,
             tool.open_world_hint,
             tuple(tool.inferred),
+            tuple(tool.injection),
         )
-        run.ran += 1 if tool.exercised else 0
+        if tool.exercised:
+            run.failed += tool.name in failed_tools
+            run.ran += tool.name not in failed_tools
     return run
 
 
 def _usable(card: VerdictCard) -> str | None:
-    obs = card.observation
+    obs, name = card.observation, card.target.input
     if obs.mode != "container":
-        return f"{card.target.input}: not run in a container ({obs.mode}); effects cannot be compared"
-    if obs.status in {"failed", "skipped"} or not obs.phases:
-        return f"{card.target.input}: run {obs.status}{': ' + obs.error if obs.error else ''}"
+        return f"{name}: not run in a container ({obs.mode}); effects cannot be compared"
+    if obs.status != "complete" or not obs.phases:
+        return f"{name}: the run was {obs.status}{': ' + obs.error if obs.error else ''}"
+    if any(p.file_changes_truncated or not p.rewrites_checked for p in obs.phases):
+        return f"{name}: the record of file writes is incomplete"
     return None
 
 
 def _counts(runs: list[_Run]) -> SideCounts:
-    listed = min(len(r.tools) for r in runs)
     return SideCounts(
         runs=len(runs),
-        tools_listed=listed,
+        tools_listed=min(len(r.tools) for r in runs),
         tools_run_min=min(r.ran for r in runs),
         tools_run_max=max(r.ran for r in runs),
+        tools_failed=max(r.failed for r in runs),
     )
 
 
@@ -150,8 +165,25 @@ def _version(cards: Sequence[VerdictCard]) -> str | None:
 
 def _line(key: tuple[str, str, str]) -> DiffLine:
     kind, where, text = key
-    label = {"host": "host tried", "file": "file write"}[kind]
+    label = {"host": "host tried", "file": "file write", "call_failed": "call failed"}[kind]
     return DiffLine(kind=kind, where=where, text=f"{label}: {text}")  # type: ignore[arg-type]
+
+
+def _tool_change(name: str, old: list[_Run], new: list[_Run]) -> tuple[str, str] | None:
+    """One tool across both sides: added, removed or changed only when every run agrees."""
+    old_seen = [r.tools.get(name) for r in old]
+    new_seen = [r.tools.get(name) for r in new]
+    old_sigs = {x for x in old_seen if x is not None}
+    new_sigs = {x for x in new_seen if x is not None}
+    if None not in new_seen and not old_sigs:
+        return ("tool_added", f"tool added: {name}")
+    if None not in old_seen and not new_sigs:
+        return ("tool_removed", f"tool removed: {name}")
+    if None not in old_seen and None not in new_seen and len(new_sigs) == 1 and not new_sigs & old_sigs:
+        return ("tool_altered", f"tool changed: {name}")
+    if old_sigs != new_sigs or (old_sigs and (None in old_seen) != (None in new_seen)):
+        return ("tool_varies", f"tool differs between repeat runs: {name}")
+    return None
 
 
 def diff_cards(old: Sequence[VerdictCard], new: Sequence[VerdictCard]) -> TrustDiff:
@@ -180,19 +212,17 @@ def diff_cards(old: Sequence[VerdictCard], new: Sequence[VerdictCard]) -> TrustD
         some = set().union(*(r.effects for r in side))
         unstable |= some - every
     unstable -= stable
-    old_tools = set.intersection(*(set(r.tools) for r in old_runs))
-    new_tools = set.intersection(*(set(r.tools) for r in new_runs))
     changes = [_line(k) for k in sorted(stable)]
-    for name in sorted(new_tools - old_tools):
-        changes.append(DiffLine(kind="tool_added", where=f"tool:{name}", text=f"tool added: {name}"))
-    for name in sorted(old_tools - new_tools):
-        changes.append(DiffLine(kind="tool_removed", where=f"tool:{name}", text=f"tool removed: {name}"))
-    for name in sorted(old_tools & new_tools):
-        steady = all(r.tools[name] == new_runs[0].tools[name] for r in new_runs)
-        if steady and new_runs[0].tools[name] not in {r.tools[name] for r in old_runs}:
-            changes.append(DiffLine(kind="tool_altered", where=f"tool:{name}", text=f"tool changed: {name}"))
+    review = [_line(k) for k in sorted(unstable)]
+    for name in sorted({n for r in (*old_runs, *new_runs) for n in r.tools}):
+        verdict = _tool_change(name, old_runs, new_runs)
+        if verdict is None:
+            continue
+        kind, text = verdict
+        line = DiffLine(kind=kind, where=f"tool:{name}", text=text)  # type: ignore[arg-type]
+        (review if kind == "tool_varies" else changes).append(line)
     result.changes = changes
-    result.needs_review = [_line(k) for k in sorted(unstable)]
+    result.needs_review = review
     return result
 
 
