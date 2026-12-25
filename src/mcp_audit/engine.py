@@ -83,7 +83,10 @@ def connect_refusal(server: ServerConfig) -> str | None:
     if server.client == ClientType.CLAUDE_EXTENSION:
         return "only Claude Desktop can apply an extension's folder, placeholders and saved settings."
     if server.launch_blocker == "unread_file":
-        return "a Codex file that is not read here can switch it off (see codex_config_not_read)."
+        return (
+            "a Codex file that is not read here can switch it off. No option overrides this: move that file "
+            "away, or check the server through a small --config file."
+        )
     return None
 
 

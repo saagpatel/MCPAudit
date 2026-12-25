@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 from pydantic import (
     BaseModel,
@@ -1610,8 +1610,10 @@ class AuditReport(BaseModel):
             width = max(2, len(str(len(names))))  # Keep alias ordering stable across repeated redaction.
             aliases = {name: f"server-{index:0{width}d}" for index, name in enumerate(sorted(names), start=1)}
             profiles = sorted({audit.server.profile for audit in self.audits if audit.server.profile})
-            aliases = {name: f"profile-{i:02d}" for i, name in enumerate(profiles, start=1)} | aliases
             data = redact_identifiers(data, hostname=self.hostname, name_aliases=aliases)
+            for audit, copied in zip(self.audits, cast(list[Any], data["audits"]), strict=True):
+                if audit.server.profile:  # only here: a profile can be named like a word of the report
+                    copied["server"]["profile"] = f"profile-{profiles.index(audit.server.profile) + 1:02d}"
         # Redaction may change only display text within the saved summary.
         summary = self.ensure_review_summary()
         saved = data["review_summary"]

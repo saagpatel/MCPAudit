@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from click.testing import CliRunner
 
 from mcp_audit import cli
 from mcp_audit.server import _build_mcp_server
-from tests.sources_helpers import record_connections
+from tests.sources_helpers import CODEX_PROFILE, record_connections
 
 BAD_ENTRY = {"command": "x", "type": "carrier-pigeon"}
 
@@ -68,3 +69,79 @@ def test_sarif_names_the_profile(home: Path, monkeypatch: pytest.MonkeyPatch) ->
     sarif = home / "r.sarif"
     CliRunner().invoke(cli.main, ["check", "--sarif", str(sarif), "--sarif-profile", "extended"])
     assert "codex:workstation:w@deep" in sarif.read_text()
+
+
+@pytest.fixture
+def codex(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    folder = home / "codex-home"
+    folder.mkdir()
+    (folder / "config.toml").write_text('[mcp_servers.tool]\ncommand = "tool"\n')
+    monkeypatch.setenv("CODEX_HOME", str(folder))
+    monkeypatch.setattr("mcp_audit.discovery.codex.SYSTEM_FOLDER", home / "etc")
+    return folder
+
+
+def _blocked(monkeypatch: pytest.MonkeyPatch, *args: str) -> bool:
+    """True when neither way of connecting starts the Codex server."""
+    seen = record_connections(monkeypatch)
+    CliRunner().invoke(cli.main, ["check", "--connect-all", "--connect-sources", *args])
+    CliRunner().invoke(cli.main, ["check", "--connect", "--server", "codex:workstation:tool", *args])
+    assert seen in ([], ["codex:tool"] * 2)
+    return not seen
+
+
+@pytest.mark.parametrize("git", ["real", "empty folder", "nested empty folder", "file"])
+def test_a_repository_file_blocks_from_any_folder_and_link(
+    home: Path, codex: Path, monkeypatch: pytest.MonkeyPatch, git: str
+) -> None:
+    repo = home / "repo"
+    (repo / "sub" / "deep").mkdir(parents=True)
+    if git == "file":
+        (repo / ".git").write_text("gitdir: x")
+    else:
+        (repo / ".git").mkdir()
+    if git in ("real", "nested empty folder"):
+        (repo / ".git" / "HEAD").write_text("ref")
+    if git == "nested empty folder":
+        (repo / "sub" / ".git").mkdir()
+    (home / "link").symlink_to(repo / "sub" / "deep")
+    places = [str(repo / "sub" / "deep"), str(home / "link")]
+    assert not any(_blocked(monkeypatch, "--project", place) for place in places)
+    (repo / ".codex").mkdir()
+    (repo / ".codex" / "config.toml").write_text("[mcp_servers.tool]\nenabled = false\n")
+    assert all(_blocked(monkeypatch, "--project", place) for place in places)
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a folder it cannot open")
+@pytest.mark.parametrize("name", [".codex", "etc"])
+def test_a_folder_that_cannot_be_opened_blocks(
+    home: Path, codex: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    (home / name).mkdir()
+    assert not _blocked(monkeypatch)
+    (home / name).chmod(0)
+    try:
+        assert _blocked(monkeypatch)
+    finally:
+        (home / name).chmod(0o700)
+
+
+@pytest.mark.parametrize("name", ["config.toml", "work.config.toml"])
+def test_other_project_root_markers_block(
+    home: Path, codex: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    text = (codex / name).read_text() if (codex / name).exists() else ""
+    (codex / name).write_text('project_root_markers = [".hg"]\n' + text)
+    assert _blocked(monkeypatch)
+    result = CliRunner().invoke(cli.main, ["check", "--connect", "--server", "codex:workstation:tool"])
+    assert name in "".join(result.output.split()) and "project_root_markers" in result.output
+
+
+def test_redact_hides_the_profile_name(home: Path, codex: Path) -> None:
+    (codex / "jane-broken.config.toml").write_text("[broken")
+    (codex / "jane-work.config.toml").write_text(CODEX_PROFILE)
+    for word in ("codex", "stdio", "workstation"):
+        (codex / f"{word}.config.toml").write_text(CODEX_PROFILE)
+    text = CliRunner().invoke(cli.main, ["check", "--json", "--redact"]).stdout
+    assert "jane" not in text and '"profile": "profile-02"' in text
+    assert "/codex.config.toml" not in text and '"client": "codex"' in text
