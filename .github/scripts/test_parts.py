@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Split the CI test run into parts, and prove that the parts together ran every test.
+
+select PART PARTS          print the test files of one part
+verify PARTS RESULTS_DIR   compare the parts' JUnit files with what pytest collects now
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from collections import Counter
+from pathlib import Path
+
+from _pytest.junitxml import bin_xml_escape, mangle_test_address
+
+ROOT = Path(__file__).resolve().parents[2]
+# Only the first part has PostgreSQL, and it runs the connector tests as their own session.
+CONNECTOR = "tests/test_connector.py"
+POSTGRES = "research/test_proofos_postgres.py"
+FIRST_PART_SECONDS = 90
+# Seconds of the slowest files on GitHub's machines with Python 3.12. They only balance the parts: a
+# file that is missing here still runs, and a stale number only makes one part longer than the others.
+SECONDS = {
+    "tests/redteam/test_redaction_boundaries.py": 350,
+    "tests/test_redaction.py": 80,
+    "tests/test_authorization_probe.py": 68,
+    "tests/test_perf_algorithms.py": 65,
+    "tests/test_release_tooling.py": 43,
+    "tests/test_release_supply.py": 35,
+    "tests/proof/test_proof_before_action.py": 27,
+    "tests/test_redaction_perf.py": 26,
+    "tests/test_result_injection.py": 18,
+    "tests/test_fleet_workers.py": 17,
+    "tests/test_transport_hygiene.py": 16,
+    "tests/test_review_summary.py": 15,
+    "tests/proof/test_proof_attempt_evidence.py": 13,
+    "tests/redteam/test_redaction_corpus.py": 12,
+    "tests/test_canary_observe.py": 12,
+}
+DEFAULT_SECONDS = 1
+Case = tuple[str, str]  # class and name, as JUnit writes them
+
+
+def split(files: list[str], parts: int) -> list[list[str]]:
+    """Every file in exactly one part, the slowest first, each into the part with the least work."""
+    result: list[list[str]] = [[] for _ in range(parts)]
+    load = [FIRST_PART_SECONDS] + [0] * (parts - 1)
+    for file in sorted(files, key=lambda name: (-SECONDS.get(name, DEFAULT_SECONDS), name)):
+        target = load.index(min(load))
+        result[target].append(file)
+        load[target] += SECONDS.get(file, DEFAULT_SECONDS)
+    return [sorted(part) for part in result]
+
+
+def unit_files(root: Path) -> list[str]:
+    found = {path for pattern in ("test_*.py", "*_test.py") for path in (root / "tests").rglob(pattern)}
+    return sorted({path.relative_to(root).as_posix() for path in found} - {CONNECTOR})
+
+
+def collected() -> Counter[Case]:
+    """Every test case that pytest finds now."""
+    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "tests/", POSTGRES]
+    output = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True).stdout
+    # The list of node IDs ends at the first empty line; a warning or the total follows it.
+    return Counter(junit_case(line) for line in output.partition("\n\n")[0].splitlines())
+
+
+def junit_case(node_id: str) -> Case:
+    """The class and name that pytest's JUnit report gives this node ID."""
+    names = mangle_test_address(node_id)
+    return bin_xml_escape(".".join(names[:-1])), bin_xml_escape(names[-1])
+
+
+def executed(report: Path) -> Counter[Case]:
+    return Counter(
+        (case.get("classname", ""), case.get("name", "")) for case in ET.parse(report).iter("testcase")
+    )
+
+
+def problems(expected: Counter[Case], reports: dict[int, Counter[Case]], parts: int) -> list[str]:
+    """What is wrong with the parts together; empty when each collected test ran exactly once."""
+    found = [f"part {part} of {parts} left no report" for part in range(1, parts + 1) if part not in reports]
+    found += [
+        f"part {part} exists, but only {parts} were expected" for part in sorted(reports) if part > parts
+    ]
+    ran = sum(reports.values(), Counter())
+    found += [
+        f"{classname}::{name} ran {ran[classname, name]} times, expected {expected[classname, name]}"
+        for classname, name in sorted(expected.keys() | ran.keys())
+        if ran[classname, name] != expected[classname, name]
+    ]
+    return found if expected else [*found, "pytest collected no tests"]
+
+
+def verify(parts: int, results: Path) -> int:
+    expected = collected()
+    reports: dict[int, Counter[Case]] = {}
+    for report in results.glob("*/part-*-*.xml"):
+        reports.setdefault(int(report.name.split("-")[1]), Counter()).update(executed(report))
+    found = problems(expected, reports, parts)
+    for line in found[:50]:
+        print(line, file=sys.stderr)
+    print(f"{len(found)} problems" if found else f"{expected.total()} tests ran once each, in {parts} parts")
+    return 1 if found else 0
+
+
+def main(arguments: list[str]) -> int:
+    match arguments:
+        case ["select", part, parts] if 1 <= int(part) <= int(parts):
+            chosen = split(unit_files(ROOT), int(parts))[int(part) - 1]
+            print("\n".join([*chosen, POSTGRES] if part == "1" else chosen))
+            return 0
+        case ["verify", parts, results]:
+            return verify(int(parts), Path(results))
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
