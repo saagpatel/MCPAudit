@@ -233,7 +233,12 @@ def test_the_main_file_is_read_once(home: Path, monkeypatch: pytest.MonkeyPatch)
         (home / ".codex" / f"p{index}.config.toml").write_text(CODEX_PROFILE)
     reads: list[Path] = []
     real = codex._server_table
-    monkeypatch.setattr(codex, "_server_table", lambda text, path: (reads.append(path), real(text, path))[1])
+
+    def spy(text: str, path: Path) -> dict[str, object]:
+        reads.append(path)
+        return real(text, path)
+
+    monkeypatch.setattr(codex, "_server_table", spy)
     _read(ClientType.CODEX)
     assert [path.name for path in reads].count("config.toml") == 2  # for itself and for all profiles
 
