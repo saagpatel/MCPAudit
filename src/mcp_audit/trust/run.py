@@ -95,8 +95,8 @@ async def observe_container(
                             Check(
                                 id="package.version",
                                 status="warn",
-                                summary=f"Declared version {package.version} installed as {prepared.version}; "
-                                "outputs use the installed version.",
+                                summary=f"Declared version {package.version} installed as "
+                                f"{prepared.version}; outputs use the installed version.",
                             )
                         )
                     package.version = prepared.version
@@ -134,7 +134,7 @@ async def observe_container(
                 observation.limits.append("IPv6 attempts were blocked but not recorded.")
     except SandboxError as exc:
         observation.limits.append(
-            f"Cleaning up failed: {exc} Containers named mcp-audit-trust-* can be left; remove them."
+            f"Cleaning up failed: {exc} Containers named mcp-audit-trust-* can be left."
         )
     return observation, tools, command
 

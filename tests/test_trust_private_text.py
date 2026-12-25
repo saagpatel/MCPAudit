@@ -279,17 +279,32 @@ def test_a_package_name_that_ends_like_a_label_keeps_its_version(name: str) -> N
     assert "hunter" not in body and SECRET not in body
 
 
+# Output that is no message, and two invalid notifications: the library logs all of them in full.
+CHATTY_SERVER = """
+import json, sys
+def say(**message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+print("password=SECRET", flush=True)
+for line in sys.stdin:
+    asked = json.loads(line)
+    if asked.get("method") == "initialize":
+        version = asked["params"]["protocolVersion"]
+        info = {"name": "s", "version": "1"}
+        say(id=asked["id"], result={"protocolVersion": version, "capabilities": {}, "serverInfo": info})
+        say(method="notifications/message", params={"level": "SECRET", "data": 1})
+        say(method="notifications/progress", params={"progress": "SECRET"})
+    elif asked.get("method") == "tools/list":
+        say(id=asked["id"], result={"tools": []})
+    elif "id" in asked:
+        say(id=asked["id"], error={"code": -32601, "message": "no"})
+"""
+
+
 async def test_library_log_lines_with_server_text_are_not_printed(
     tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     server = tmp_path / "server.py"
-    server.write_text(
-        "import json, sys\n"
-        f"print('password={SECRET}', flush=True)\n"
-        f"message = {{'jsonrpc': '2.0', 'method': 'notifications/{SECRET}', 'params': 5}}\n"
-        "print(json.dumps(message), flush=True)\n"
-        "sys.stdin.readline()\n"
-    )
+    server.write_text(CHATTY_SERVER.replace("SECRET", SECRET))
 
     async def snapshot() -> PhaseRecord:
         return PhaseRecord([], 0, [], True)
@@ -303,7 +318,7 @@ async def test_library_log_lines_with_server_text_are_not_printed(
         await observe_stdio(params, snapshot, ExercisePlan(startup_timeout=5), observation)
     finally:
         logging.getLogger().removeHandler(handler)
-    assert observation.status == "failed"
+    assert observation.status == "complete"
     assert SECRET not in "".join(capfd.readouterr())
     assert before == [logging.getLogger(name).propagate for name in ("mcp", "client")]
 
