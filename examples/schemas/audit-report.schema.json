@@ -2414,7 +2414,7 @@
       "type": "object"
     },
     "SeenServers": {
-      "description": "What looking for seen servers did. None of it is a finding, so it changes no grade or estimate.",
+      "description": "Counts and problems from looking for seen servers; the names are listed elsewhere.\n\nNone of it is a finding, so it changes no grade or estimate.",
       "properties": {
         "from_claude_cli": {
           "default": false,
@@ -2426,9 +2426,19 @@
           "title": "Running",
           "type": "boolean"
         },
+        "named_servers": {
+          "default": 0,
+          "title": "Named Servers",
+          "type": "integer"
+        },
         "unnamed_processes": {
           "default": 0,
           "title": "Unnamed Processes",
+          "type": "integer"
+        },
+        "folded_processes": {
+          "default": 0,
+          "title": "Folded Processes",
           "type": "integer"
         },
         "errors": {

@@ -63,7 +63,7 @@ def parse_claude_mcp_list(text: str) -> tuple[list[Sighting], int]:
             if not _two_part_name(target):
                 name = redact_text(entry["name"])
                 off: Literal[False] | None = None
-                if re.search(r"\bdisabled\b", status.group(1), re.IGNORECASE):
+                if re.match(r"\s-\s+[^\w\s]\s*Disabled\b", status.group(1), re.IGNORECASE):
                     off = False
                 found.append(
                     Sighting(name=name, origin="claude_cli", transport=_transport(target), enabled=off)

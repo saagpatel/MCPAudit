@@ -217,7 +217,9 @@ def _seen(result: SightingResult, from_claude_cli: bool, running: bool) -> SeenS
     return SeenServers(
         from_claude_cli=result.claude_ran,
         running=running,
+        named_servers=len(result.sightings),
         unnamed_processes=result.unnamed_processes,
+        folded_processes=result.folded_processes,
         errors=result.errors,
     )
 
@@ -800,6 +802,7 @@ def inspect(
                 {
                     "sightings": [item.model_dump(mode="json") for item in sightings.sightings],
                     "unnamed_processes": sightings.unnamed_processes,
+                    "folded_processes": sightings.folded_processes,
                     "sighting_errors": sightings.errors,
                 }
                 if from_claude_cli or running
