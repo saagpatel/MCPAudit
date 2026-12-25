@@ -560,6 +560,9 @@ def check(
         stage = "scan"
         report = anyio.run(operation)
         report.warnings.extend(sources.warnings)
+        config_health = report.coverage["config_health"]
+        if sources.warnings and config_health.state == "complete":
+            config_health.state, config_health.reason = "partial", "a config file was not read"
         if not any(status.startswith("checked:") for _, status in sources.paths):
             report.warnings.append(
                 ScanWarning(

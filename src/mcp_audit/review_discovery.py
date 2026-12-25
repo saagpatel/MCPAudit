@@ -10,7 +10,7 @@ from pathlib import Path
 from mcp_audit.discovery import _DISCOVERERS, _SOURCE_DISCOVERERS
 from mcp_audit.discovery._config import decode_config
 from mcp_audit.discovery._entry import parse_server_map
-from mcp_audit.discovery.base import ConfigParseError
+from mcp_audit.discovery.base import ConfigDiscoverer, ConfigParseError
 from mcp_audit.discovery.claude_code import parse_mapping
 from mcp_audit.discovery.codex import unread_layers
 from mcp_audit.models import ClientType, ScanWarning, ServerConfig
@@ -27,6 +27,7 @@ class ReviewSources:
     errors: list[ConfigParseError] = field(default_factory=list)
     paths: list[tuple[str, str]] = field(default_factory=list)
     warnings: list[ScanWarning] = field(default_factory=list)
+    adapters: dict[ClientType, ConfigDiscoverer] = field(default_factory=dict, compare=False, repr=False)
 
 
 class _SourceLimitError(ValueError):
@@ -70,7 +71,9 @@ def _read_bounded(path: Path, *, explicit: bool, structure: bool = True) -> str:
     if explicit:
         path = path.resolve(strict=True)
     elif any(part.is_symlink() for part in (path, *path.parents)):
-        raise _SourceLimitError("symlink skipped; select it explicitly with --config")
+        # Only Codex files are read without a structure check, and --config cannot read TOML.
+        hint = "select it explicitly with --config" if structure else "linked Codex files are not read"
+        raise _SourceLimitError(f"symlink skipped; {hint}")
     descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
     with os.fdopen(descriptor, "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -97,7 +100,7 @@ def _parse_source(
     scan_compatible: bool = False,
 ) -> list[ServerConfig]:
     if client in _SOURCE_DISCOVERERS:
-        found = _SOURCE_DISCOVERERS[client]().parse(path, sources.errors)
+        found = sources.adapters[client].parse(path, sources.errors)
         if len(found) + len(sources.servers) > MAX_SERVERS:
             raise _SourceLimitError(f"config exceeds {MAX_SERVERS}-server review limit")
         return found
@@ -201,7 +204,7 @@ def review_sources(
         for client, discoverer in known.items():
             if client not in selected_clients:
                 continue
-            adapter = discoverer()
+            adapter = sources.adapters[client] = discoverer()
             paths = adapter.config_paths()
             for skip in adapter.skipped:
                 sources.errors.append(skip)
@@ -221,12 +224,13 @@ def review_sources(
             candidates.append((cursor_project, ClientType.CURSOR, False))
         if ClientType.CODEX in selected_clients and not scan_compatible:
             for layer in unread_layers(project):
-                reason = "Codex also uses this file, but it is not read here"
+                reason = "Codex can also use this file, but it is not read here"
                 sources.paths.append((str(layer), f"not read: {reason}"))
                 sources.warnings.append(
                     ScanWarning(
                         code="codex_config_not_read",
-                        message=f"{reason}: {layer}. It can add, change or switch off Codex servers.",
+                        message=f"{reason}: {layer}. It can add, change or switch off "
+                        "Codex servers, so none of them is started.",
                         check="config_health",
                     )
                 )
@@ -285,6 +289,13 @@ def review_sources(
             sources.servers.extend(servers)
             label = "; explicit file; parsed as Claude-style config" if explicit else ""
             sources.paths.append((str(path), f"checked: {len(servers)} entries{label}"))
+    if any(warning.code == "codex_config_not_read" for warning in sources.warnings):
+        sources.servers = [
+            server.model_copy(update={"launch_blocker": "unread_file"})
+            if server.client == ClientType.CODEX and server.launch_blocker is None
+            else server
+            for server in sources.servers
+        ]
     return sources
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -32,11 +33,15 @@ def codex_home() -> Path:
 
 
 def unread_layers(project: Path) -> list[Path]:
-    """Present Codex files that can change its servers and that are not read here."""
+    """Present Codex files that can switch its servers off and that are not read here."""
     home = codex_home()
-    layers = [SYSTEM_FOLDER / "config.toml"]
-    layers += [folder / "managed_config.toml" for folder in (home, SYSTEM_FOLDER)]
-    layers += [folder / ".codex" / "config.toml" for folder in (project, *project.parents)]
+    layers = [SYSTEM_FOLDER / name for name in ("config.toml", "requirements.toml", "managed_config.toml")]
+    if sys.platform == "win32":
+        layers.append(home / "managed_config.toml")
+    # Codex reads project files from the folder it starts in up to the Git root.
+    folders = [project, *project.parents]
+    root = next((i for i, f in enumerate(folders) if (f / ".git").is_file() or (f / ".git/HEAD").exists()), 0)
+    layers += [folder / ".codex" / "config.toml" for folder in folders[: root + 1]]
     return [path for path in layers if path != home / "config.toml" and os.path.lexists(path)]
 
 
@@ -153,6 +158,9 @@ def parse_codex_text(
 class CodexDiscoverer(ConfigDiscoverer):
     """Discovers MCP servers from Codex's main config and its profile files."""
 
+    _main: dict[str, Any] | None = None  # the main server table, read once for all profiles
+    _main_read = False
+
     def config_paths(self) -> list[Path]:
         home = codex_home()
         profiles: list[Path] = []
@@ -181,13 +189,14 @@ class CodexDiscoverer(ConfigDiscoverer):
 
         # Read errors go to review_sources, which reports each one.
         text = _read_bounded(path, explicit=False, structure=False)
-        main: dict[str, Any] | None = {}
-        if profile_name(path):
-            main_path = path.parent / "config.toml"
+        if profile_name(path) and not self._main_read:
+            main_path, self._main_read = path.parent / "config.toml", True
             try:
-                main = _server_table(_read_bounded(main_path, explicit=False, structure=False), main_path)
+                self._main = _server_table(
+                    _read_bounded(main_path, explicit=False, structure=False), main_path
+                )
             except FileNotFoundError:
-                pass
+                self._main = {}
             except (OSError, ValueError, ConfigParseError):
-                main = None  # reported when the main file itself is read
-        return parse_codex_text(text, path, parse_errors, main=main)
+                pass  # reported when the main file itself is read
+        return parse_codex_text(text, path, parse_errors, main=self._main)

@@ -2836,7 +2836,10 @@
         "launch_blocker": {
           "anyOf": [
             {
-              "const": "cwd",
+              "enum": [
+                "cwd",
+                "unread_file"
+              ],
               "type": "string"
             },
             {

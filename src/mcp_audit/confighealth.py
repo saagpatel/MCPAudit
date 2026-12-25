@@ -290,19 +290,21 @@ def rejected_config_warnings(report: AuditReport) -> list[ScanWarning]:
     return [
         ScanWarning(
             code="config_not_audited",
-            message=finding.summary,
+            message=f"Entry '{finding.server_name}': {finding.summary}"
+            if finding.server_name
+            else finding.summary,
             check="config_health",
             servers=[finding.server_name] if finding.server_name else [],
         )
         for finding in report.config_health_findings
-        if finding.finding_type in ("malformed_server_entry", "config_parse_failure")
+        if finding.finding_type in ("malformed_server_entry", "config_parse_failure", "duplicate_config_key")
     ]
 
 
 def _missing_local_binary(server: ServerConfig, paths: dict[str, Path] | None = None) -> bool:
     if server.transport != TransportType.STDIO or not server.command:
         return False
-    if server.launch_blocker:
+    if server.launch_blocker == "cwd":
         return False  # the path is relative to a folder that is not known here
     command = server.command.strip()
     if "/" in command or "\\" in command:
