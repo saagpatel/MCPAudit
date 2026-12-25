@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shlex
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
@@ -64,9 +63,15 @@ _UNSIGNED_V2_MIGRATION_NOTE = (
 _SURFACE_FIELD_LIMIT = 400
 
 
+def _one_line(text: str) -> str:
+    """Text that someone else may have chosen, such as a path: no credentials, all on one line."""
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode() for char in redact_text(text)
+    )
+
+
 def _error(exc: Exception) -> click.ClickException:
-    """A message for the terminal. The text can hold a path that someone else chose."""
-    return click.ClickException(strip_controls(redact_text(str(exc))))
+    return click.ClickException(_one_line(str(exc)))
 
 
 class _PinServerOptions(TypedDict, total=False):
@@ -97,7 +102,7 @@ class _PinServerOptions(TypedDict, total=False):
     "stale",
     is_flag=True,
     default=False,
-    help="Show pinned servers no longer found in MCP client configs, and how to remove each.",
+    help="Show pinned servers no longer found in MCP client configs, and how to remove one.",
 )
 @click.option(
     "--refresh",
@@ -184,8 +189,8 @@ def pin_command(
         raise click.ClickException(
             "--clear-stale only lists pins and no longer deletes them: it cannot know for certain which pins "
             "nobody needs. No pins were changed. Remove each one by name: mcp-audit pin --clear NAME. "
-            "Without --apply it prints that command for every stale pin. Deleting them together may come "
-            "back when it can be made safe."
+            "Without --apply it lists the stale pins. Deleting them together may come back when it can be "
+            "made safe."
         )
     if config_only and not extra_config:
         raise click.UsageError("--config-only requires --config.")
@@ -245,7 +250,9 @@ def pin_command(
             return
 
         if stale or clear_stale:
-            _render_pin_stale(store, json_status, extra_config, config_only, pin_file, clear_stale)
+            _render_pin_stale(
+                store, json_status, extra_config, config_only, pin_file, signing_key, clear_stale
+            )
             return
 
         if refresh_server is not None:
@@ -699,7 +706,7 @@ async def _scan_for_pins(
         raise _error(exc) from exc
     for finding in report.config_health_findings:
         if finding.finding_type == "config_parse_failure":
-            click.echo(strip_controls(redact_text(finding.summary)), err=True)
+            click.echo(_one_line(finding.summary), err=True)
     return report
 
 
@@ -1088,26 +1095,28 @@ def _configured_pin_server_names(extra_config: str | None, config_only: bool) ->
         if error.finding_type == "malformed_server_entry" and error.server_name is not None:
             names.add(error.server_name)
             note = f"'{error.server_name}' in {error.path} is rejected ({error.reason}); its pin is kept."
-            click.echo(strip_controls(redact_text(note)), err=True)
+            click.echo(_one_line(note), err=True)
         else:
             problems.append(f"{error.path}: {error.reason}")
     if problems:
         raise click.ClickException(
-            strip_controls(
-                "Cannot tell which pins are stale, because not every config was read. No pins were changed. "
-                "Fix this first, then rerun:\n  "
-                + "\n  ".join(redact_text(item) for item in problems)
-                + "\nAn empty config file can hold {} or be deleted. "
-                "To remove one pin now: mcp-audit pin --clear NAME"
-            )
+            "Cannot tell which pins are stale, because not every config was read. No pins were changed. "
+            "Fix this first, then rerun:\n  "
+            + "\n  ".join(_one_line(item) for item in problems)
+            + "\nAn empty config file can hold {} or be deleted. "
+            "To remove one pin now: mcp-audit pin --clear NAME"
         )
     return names
 
 
-def _clear_command(server_name: str, pin_file: str | None) -> str:
-    words = ["mcp-audit", "pin", "--clear", server_name]
-    # Absolute, because a saved list may be used from another folder.
-    return shlex.join(words + (["--pin-file", os.path.abspath(pin_file)] if pin_file else []))
+def _clear_args(server_name: str, pin_file: str | None, signing_key: str | None) -> list[str]:
+    """What to pass to mcp-audit to remove this pin, from any folder. Not text for a shell."""
+    args = ["pin", "--clear", server_name]
+    for option, path in (("--pin-file", pin_file), ("--signing-key", signing_key)):
+        if path:
+            # As this process opened it. Collapsing ".." could lead elsewhere behind a link.
+            args += [option, os.path.join(os.getcwd(), path)]
+    return args
 
 
 def _render_pin_stale(
@@ -1116,9 +1125,10 @@ def _render_pin_stale(
     extra_config: str | None = None,
     config_only: bool = False,
     pin_file: str | None = None,
+    signing_key: str | None = None,
     clear_stale: bool = False,
 ) -> None:
-    """List pins whose server no config mentions, with the command that removes each. Changes nothing."""
+    """List pins whose server no config mentions, and how to remove one. Changes nothing."""
     from mcp_audit.pinning import PinStore as PS
 
     assert isinstance(store, PS)
@@ -1144,7 +1154,7 @@ def _render_pin_stale(
                     "age": _pin_age(status.newest_pinned_at),
                     "reason": status.reason,
                     "remediation": status.remediation,
-                    "clear_command": _clear_command(status.server_name, pin_file),
+                    "clear_args": _clear_args(status.server_name, pin_file, signing_key),
                 }
                 for status in stale
             ],
@@ -1184,12 +1194,9 @@ def _render_pin_stale(
 
     console.print(table)
     console.print("[yellow]Review only; no pins were changed.[/yellow]")
-    click.echo("To remove the pin of a server you removed on purpose:")
-    for status in stale:
-        command = _clear_command(status.server_name, pin_file)
-        if not command.isprintable():
-            command = "(a name with unprintable characters: see clear_command in the --json output)"
-        click.echo(f"  {command}")
+    given = [name for name, path in (("--pin-file", pin_file), ("--signing-key", signing_key)) if path]
+    same = f" and the same {' and '.join(given)} as here" if given else ""
+    click.echo(f"Remove one with `mcp-audit pin --clear NAME`{same}.")
 
 
 def _datetime_or_none(value: datetime | None) -> str | None:

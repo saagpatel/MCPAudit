@@ -87,17 +87,19 @@ def test_watch_starts_on_the_configs_it_can_open(locked: Path) -> None:
 
 
 @pytest.mark.parametrize("folder_locked", [False, True])
-def test_watch_leaves_out_a_file_that_may_not_be_read_but_protects_it(
+def test_watch_goes_on_without_a_config_it_may_not_read(
     locked: Path, monkeypatch: pytest.MonkeyPatch, folder_locked: bool
 ) -> None:
     home = locked.parent
     _config(home)
     locked.chmod(0o700)
-    secret = locked / "mcp.json"
-    secret.write_text('{"mcpServers": {}}')
-    secret.chmod(0)
-    linked = home / "linked.json"
-    linked.hardlink_to(secret)
+    target = home / "target.json"
+    target.write_text('{"mcpServers": {}}')
+    if folder_locked:
+        (locked / "mcp.json").symlink_to(target)
+    else:
+        (locked / "mcp.json").write_text("{}")
+        (locked / "mcp.json").chmod(0)
     locked.chmod(0 if folder_locked else 0o700)
     watched: list[str] = []
 
@@ -107,11 +109,26 @@ def test_watch_leaves_out_a_file_that_may_not_be_read_but_protects_it(
             yield path
 
     monkeypatch.setitem(sys.modules, "watchfiles", SimpleNamespace(awatch=awatch))
-    result = _run("watch", "--json", str(home / "out.json"))
+    result = _run("watch")
     assert result.exit_code == 0 and watched == [str(home / ".claude.json")], result.output
-    assert (home / "out.json").exists()
-    for output in (secret, linked):
-        assert _run("watch", "--json", str(output)).exit_code == 2
+    # The config in the locked folder can be a link to any file, so no report is written at all.
+    out = home / "out.json"
+    for command in (["watch", "--json"], ["check", "--output-json"]):
+        assert _run(*command, str(out)).exit_code == (2 if folder_locked else 0)
+        assert out.exists() is not folder_locked
+        assert not folder_locked or _run(*command, str(target)).exit_code == 2
+    assert target.read_text() == '{"mcpServers": {}}'
+
+
+@pytest.mark.parametrize("name", [".cursor/x.json", "missing.json"])
+def test_watch_stops_when_the_named_config_may_not_be_read(
+    locked: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    _config(locked.parent)
+    monkeypatch.setitem(sys.modules, "watchfiles", SimpleNamespace(awatch=None))
+    result = _run("watch", "--config", str(locked.parent / name), "--json", str(locked.parent / "out.json"))
+    assert result.exit_code == 1 and "may not be read" in " ".join(result.output.split())
+    assert not (locked.parent / "out.json").exists()
 
 
 def test_a_server_command_in_a_locked_folder_does_not_stop_the_others(locked: Path) -> None:
@@ -139,8 +156,9 @@ def test_a_launch_text_that_is_no_path_is_no_artifact(text: str) -> None:
 @pytest.mark.parametrize("action", [[], ["--refresh", "a"], ["--stale"]])
 def test_an_unusable_extra_config_gives_a_clean_message(locked: Path, action: list[str]) -> None:
     pins = str(locked.parent / "pins.yaml")
-    result = _run("pin", *action, "--config", "\x1b[31mtoken=made-up-value", "--pin-file", pins)
+    result = _run("pin", *action, "--config", "\x1b[31ma\n\tb token=made-up-value", "--pin-file", pins)
     assert result.exit_code == 1 and "Config file not found" in result.stderr
     assert "\x1b" not in result.stderr and "made-up-value" not in result.stderr
+    assert r"a\n\tb" in result.stderr and result.stderr.count("\n") == 1
     result = _run("pin", *action, "--config", str(locked / "x.json"), "--pin-file", pins)
     assert result.exit_code == 1 and "Failed to read" in result.stderr and "Permission" in result.stderr

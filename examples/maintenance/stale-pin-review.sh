@@ -15,8 +15,8 @@ fi
 cat <<'MSG'
 MCPAudit stale pin review written.
 
-Review stale-pins.json. If a listed server was intentionally removed, run its
-clear_command, which removes only that pin:
+Review stale-pins.json. If a listed server was intentionally removed, remove
+only that pin:
 
   mcp-audit pin --clear <server>
 

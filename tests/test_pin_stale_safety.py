@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 from pathlib import Path
 
 import pytest
@@ -112,25 +111,22 @@ def test_an_extra_config_counts_its_rejected_entries_too(home: Path) -> None:
     assert code == 0 and [s["name"] for s in json.loads(out)["stale_servers"]] == ["gone"]
 
 
-def test_stale_pins_are_listed_with_the_command_that_removes_each(home: Path) -> None:
+def test_stale_pins_are_listed_with_what_removes_each(home: Path) -> None:
     pins = home / "pins.yaml"
-    odd = "-o'dd na\nme"
+    odd = "-o'dd na\nme & \"x"
     PinStore(path=pins).pin_server(odd, [ToolInfo(name="t")])
     before = pins.read_bytes()
     for action in ("--stale", "--clear-stale"):
         code, out, err = _pin(home, action)
-        assert code == 0 and f"  mcp-audit pin --clear gone --pin-file {pins}\n" in out
-        assert "pinned with --config FILE" in err and ".mcp.json" in err and "see clear_command" in out
+        assert code == 0 and "`mcp-audit pin --clear NAME` and the same --pin-file as here." in out
+        assert "pinned with --config FILE" in err and ".mcp.json" in err
         code, out, _ = _pin(home, action, "--json")
         assert code == 0
         entries = {entry["name"]: entry for entry in json.loads(out)["stale_servers"]}
         assert set(entries) == {"gone", odd}
     assert json.loads(out)["applied"] is False and json.loads(out)["removed_servers"] == []
     assert pins.read_bytes() == before
-    # The command works as printed, for a name that needs quoting too.
-    words = shlex.split(entries[odd]["clear_command"])
-    assert words[:2] == ["mcp-audit", "pin"]
-    assert CliRunner().invoke(cli.main, words[1:]).exit_code == 0
+    assert CliRunner().invoke(cli.main, entries[odd]["clear_args"]).exit_code == 0
     assert _pinned(home) == {"kept", "gone"}
 
 
@@ -155,22 +151,30 @@ def test_clear_stale_apply_is_refused_before_anything_is_read(
     assert before == {path: path.read_bytes() for path in home.rglob("*") if path.is_file()}
 
 
-def test_an_empty_name_is_a_name_and_the_command_works_from_another_folder(
+def test_an_empty_name_is_a_name_and_the_arguments_work_from_another_folder(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def scan(*args: object, **kwargs: object) -> None:
         raise AssertionError("must not scan or pin")
 
-    PinStore(path=home / "pins.yaml").pin_server("", [ToolInfo(name="t")])
-    (home / "elsewhere").mkdir()
+    (home / "keys").rename(home / "other-keys")
+    key = os.path.join("other-keys", pin_signing.DEFAULT_SIGNING_KEY_PATH.name)
+    PinStore(path=home / "pins.yaml", signing_key=home / key).pin_server("", [ToolInfo(name="t")])
     before = (home / "pins.yaml").read_bytes()
-    (home / "elsewhere" / "pins.yaml").write_bytes(before)
-    result = CliRunner().invoke(cli.main, ["pin", "--clear-stale", "--json", "--pin-file", "pins.yaml"])
-    command = {e["name"]: e["clear_command"] for e in json.loads(result.stdout)["stale_servers"]}[""]
+    # Behind a link, link/.. is the folder of the linked one, not this one.
+    reviewed = home / "real" / "pins.yaml"
+    (home / "real" / "sub").mkdir(parents=True)
+    (home / "link").symlink_to(home / "real" / "sub")
+    reviewed.write_bytes(before)
+    args = ["--pin-file", "link/../pins.yaml", "--signing-key", key]
+    result = CliRunner().invoke(cli.main, ["pin", "--clear-stale", "--json", *args])
+    clear = {e["name"]: e["clear_args"] for e in json.loads(result.stdout)["stale_servers"]}[""]
+    result = CliRunner().invoke(cli.main, ["pin", "--stale", *args])
+    assert "the same --pin-file and --signing-key as here" in result.stdout
     monkeypatch.setattr("mcp_audit.pin_cli.run_scan", scan)
-    monkeypatch.chdir(home / "elsewhere")
-    assert CliRunner().invoke(cli.main, shlex.split(command)[1:]).exit_code == 0
-    assert set(PinStore(path=home / "pins.yaml").pinned_servers()) == {"gone", "kept"}
-    assert (home / "elsewhere" / "pins.yaml").read_bytes() == before
+    monkeypatch.chdir(home / "real" / "sub")
+    assert CliRunner().invoke(cli.main, clear).exit_code == 0
+    assert set(PinStore(path=reviewed).pinned_servers()) == {"gone", "kept"}
+    assert (home / "pins.yaml").read_bytes() == before
     for other in (["--status"], ["--server", "x"]):
         assert "mutually exclusive" in CliRunner().invoke(cli.main, ["pin", "--clear", "", *other]).output

@@ -125,7 +125,7 @@ maintainer triage checklist.
 Completed issue: <https://github.com/saagpatel/MCPAudit/issues/60>
 
 Up to 3.x `pin --clear-stale --apply` removed all stale pins together. From 4.0.0 on
-`pin --clear-stale` only lists them with the command that removes each, because no
+`pin --clear-stale` only lists them, because no
 comparison tells for certain which pins nobody needs. Future cleanup feedback should
 include:
 

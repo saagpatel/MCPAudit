@@ -110,6 +110,12 @@ async def _watch_loop(
     gen = ReportGenerator(console=_console)
 
     extra_path = Path(extra_config) if extra_config else None
+    if extra_path is not None and not _watchable(extra_path):
+        # Named explicitly, so going on without it would hide a typo.
+        _error_console.print(
+            terminal_safe(f"Config file not found, or it may not be read: {extra_path}"), style="red"
+        )
+        raise SystemExit(1)
     config_paths = _get_config_paths(client_list, extra_path)
     watch_paths = [path for path in config_paths if _watchable(path)]
     from mcp_audit.pinning import DEFAULT_PIN_PATH
