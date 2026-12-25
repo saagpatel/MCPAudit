@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `managed_config.toml`, which are not read. `scan`, `watch`, `discover` and the MCP server do not
   read Codex; `discover` and `watch` refuse it as a client. `inspect --json` servers gain
   `always_on`, `profile` and `enabled`. See `docs/SOURCES.md`.
+- `pin` and the serve tools `check_server`, `list_discovered_servers`, `get_high_risk_servers` and
+  `get_*_findings` warn about config files and entries that were rejected (`config_not_audited`).
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
   install it. `TARGET` is an MCP Registry name, an npm or PyPI package, or a
   remote URL. It resolves `server.json` and checks its namespace and package
@@ -57,7 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   --client vscode --client windsurf`.
 - `check --connect --server ID` is now blocked only by a diagnostic for that server or for a whole
   file of its client. Another client's broken file, or one rejected entry of another server, no
-  longer blocks it.
+  longer blocks it. The serve tool `check_server` also ignores rejected entries of other servers.
 - **Breaking behavior:** MCP `serve` lookup tools no longer connect to servers
   by default. Static results include a coverage warning. Pass `connect=true`
   to restore live probing of workstation-scope servers, which can start

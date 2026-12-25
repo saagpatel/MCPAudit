@@ -529,6 +529,8 @@ the warning fields in `properties`. Coverage warnings, including
 `project_config_not_connected`, are returned by every successful `serve` tool
 response. `scan_mcp_servers`, `check_server`, and the `get_*_findings` tools
 include them in their JSON `warnings` key; `check_server` retains its audit fields.
+A `config_not_audited` warning names each config file or entry that was rejected
+(`scan_mcp_servers` lists these as `config_health_findings` in its report instead).
 `get_high_risk_servers` and `list_discovered_servers` retain their legacy JSON
 lists in the first text block and in `structuredContent.result` (a JSON string).
 Their MCP responses add `structuredContent.warnings`, containing the structured

@@ -15,10 +15,11 @@ from rich.console import Console
 from rich.text import Text
 
 from mcp_audit.canonical import compact_json_bytes
-from mcp_audit.confighealth import duplicate_server_config_counts
+from mcp_audit.confighealth import duplicate_server_config_counts, rejected_config_warnings
 from mcp_audit.discovery import discover_all_configs
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import (
+    AuditReport,
     DriftFinding,
     DriftStatus,
     EscalationFinding,
@@ -324,6 +325,11 @@ def pin_trust_key(public_key: str) -> None:
     click.echo(f"Trusted signing key {kid}.")
 
 
+def _warn_rejected(report: AuditReport) -> None:
+    for warning in rejected_config_warnings(report.redacted()):
+        click.echo(f"Warning: {strip_controls(warning.message)}", err=True)
+
+
 async def _run_pin(
     server_name: str | None,
     store: object,
@@ -344,6 +350,7 @@ async def _run_pin(
         console=console,
         _allow_sharding=False,
     )
+    _warn_rejected(report)
     duplicate_names = _duplicate_server_names(report.audits)
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
 
@@ -461,6 +468,7 @@ async def _run_pin_refresh(
         console=console,
         _allow_sharding=False,
     )
+    _warn_rejected(report)
 
     matching_audits = [audit for audit in report.audits if audit.server.name == server_name]
     if not matching_audits:
