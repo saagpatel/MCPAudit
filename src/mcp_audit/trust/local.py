@@ -56,6 +56,8 @@ class LocalProject:
     dependencies: list[str]
     scripts: dict[str, str]
     description: str | None = None
+    # A top-level server.py (the layout mcpforge writes) can start without a console script.
+    server_py: bool = False
 
 
 @dataclass
@@ -118,13 +120,22 @@ def read_project(folder: Path) -> LocalProject:
         dependencies=dependencies,
         scripts=scripts,
         description=description if isinstance(description, str) else None,
+        server_py=(folder / "server.py").is_file() and not (folder / "server.py").is_symlink(),
     )
 
 
 def start_command(project: LocalProject) -> list[str]:
     """The command that starts the project inside the run image, from its console script."""
     if not project.scripts:
-        raise LocalError("pyproject.toml declares no [project.scripts] entry to start the server.")
+        if project.server_py:
+            # The mcpforge layout: server.py defines a FastMCP object named `mcp`.
+            program = (
+                f"import sys;sys.path[:0]=['/{ARCHIVE_ROOT}'];import server;server.mcp.run(transport='stdio')"
+            )
+            return ["/srv/venv/bin/python", "-c", program]
+        raise LocalError(
+            "No way to start the server: add a [project.scripts] entry, or a server.py that defines `mcp`."
+        )
     short = project.name.lower().replace("_", "-")
     pick = next((n for n in sorted(project.scripts) if n.lower().replace("_", "-") == short), None)
     entry = project.scripts[pick or sorted(project.scripts)[0]]

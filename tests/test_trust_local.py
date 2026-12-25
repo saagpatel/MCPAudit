@@ -177,3 +177,14 @@ def test_parse_target_and_cli_errors(tmp_path: Path) -> None:
         parse_target("local:  ")
     result = CliRunner().invoke(main, ["trust", f"local:{tmp_path / 'missing'}"])
     assert result.exit_code == 3 and "not a folder that exists" in result.output
+
+
+def test_server_py_layout_starts_without_a_console_script(tmp_path: Path) -> None:
+    project = make_project(tmp_path)
+    (project / "pyproject.toml").write_text(PYPROJECT.split("[project.scripts]")[0])
+    (project / "server.py").write_text("from fastmcp import FastMCP\nmcp = FastMCP('x')\n")
+    command = start_command(read_project(project))
+    assert "import server;server.mcp.run(transport='stdio')" in command[2]
+    (project / "server.py").unlink()
+    with pytest.raises(LocalError, match="No way to start"):
+        start_command(read_project(project))
