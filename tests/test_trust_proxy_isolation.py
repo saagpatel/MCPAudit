@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from mcp_audit.trust.models import PackageRef
-from mcp_audit.trust.sandbox import Sandbox, SandboxConfig
+from mcp_audit.trust.sandbox import Sandbox, SandboxConfig, SandboxError
 
 SECRET = "synthetic-proxy-password"
 CLIENT = (
@@ -79,3 +79,27 @@ async def test_client_proxies_reach_no_container(tmp_path: Path, monkeypatch: py
         assert SECRET not in json.dumps(call)
         proxies = {key: value for key, value in call["env"].items() if key.lower().endswith("_proxy")}
         assert len(proxies) == 10 and set(proxies.values()) == {""}
+
+
+@pytest.mark.parametrize("failing", ["commit", "run"])
+async def test_runtime_errors_hide_credentials_and_the_home_path(
+    failing: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = tmp_path / "docker"
+    client.write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        "if sys.argv[1] == 'version': print('1 linux/any')\n"
+        f"elif sys.argv[1] == '{failing}':\n"
+        f"    sys.exit('proxy http://user:{SECRET}@proxy.example.test:3128 refused, "
+        f"see {tmp_path}/.docker/config.json and {tmp_path}-other/x')\n"
+        'elif sys.argv[1] == \'run\': print(\'MCPAUDIT_META={"version": "1", "bin": "cli.js"}\')\n'
+    )
+    client.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    package = PackageRef(registry_type="npm", identifier="notes-mcp", version="1.0.0")
+    with pytest.raises(SandboxError) as caught:
+        async with Sandbox(SandboxConfig(binary=str(client))) as sandbox:
+            await sandbox.prepare(package)
+    text = str(caught.value)
+    assert SECRET not in text and "proxy.example.test" in text
+    assert "~/.docker/config.json" in text and f"{tmp_path}/" not in text and f"{tmp_path}-other/x" in text

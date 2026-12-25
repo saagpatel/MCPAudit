@@ -27,6 +27,7 @@ from pathlib import Path
 import anyio
 from mcp.client.stdio import StdioServerParameters
 
+from mcp_audit.redaction import redact_text
 from mcp_audit.trust.models import FileChange, NetworkEvent, PackageRef
 
 DEFAULT_NODE_IMAGE = "node:24-slim"
@@ -149,6 +150,15 @@ def parse_stat(output: str) -> dict[str, str]:
         if len(parts) == 4 and parts[3].startswith("/"):
             stats[parts[3]] = f"{parts[0]}|{parts[1]} {parts[2]}"
     return stats
+
+
+def _error_tail(stderr: bytes, lines: int) -> str:
+    """The last lines of a runtime error, without credentials or the path of the home folder."""
+    text = redact_text(stderr.decode("utf-8", "replace"))
+    home = os.environ.get("HOME", "").rstrip("/")
+    if home:
+        text = re.sub(re.escape(home) + r"(?![\w.-])", "~", text)
+    return " | ".join(text.strip().splitlines()[-lines:])
 
 
 def runtime_env() -> dict[str, str]:
@@ -292,6 +302,7 @@ class Sandbox:
         if resolved is None:
             raise RuntimeUnavailable(f"{config.binary} is not installed or not on PATH.")
         self.binary = resolved
+        self.name = Path(config.binary).name  # Messages and cards never show where it is installed.
         self.env = runtime_env()
         run_id = secrets.token_hex(4)
         self.sink = f"mcp-audit-trust-sink-{run_id}"
@@ -310,10 +321,9 @@ class Sandbox:
             with anyio.fail_after(timeout):
                 result = await anyio.run_process([self.binary, *args], input=input, check=False, env=self.env)
         except TimeoutError:
-            raise SandboxError(f"{self.config.binary} {args[0]} timed out after {timeout:.0f}s.") from None
+            raise SandboxError(f"{self.name} {args[0]} timed out after {timeout:.0f}s.") from None
         if check and result.returncode != 0:
-            tail = result.stderr.decode("utf-8", "replace").strip().splitlines()[-3:]
-            raise SandboxError(f"{self.config.binary} {args[0]} failed: {' | '.join(tail)}")
+            raise SandboxError(f"{self.name} {args[0]} failed: {_error_tail(result.stderr, 3)}")
         return result
 
     async def __aenter__(self) -> Sandbox:
@@ -323,10 +333,10 @@ class Sandbox:
             )
         except SandboxError as exc:
             raise RuntimeUnavailable(
-                f"The {self.config.binary} daemon is not reachable. Start a container runtime "
+                f"The {self.name} daemon is not reachable. Start a container runtime "
                 "(Docker Desktop, colima, OrbStack) or set DOCKER_CONTEXT."
             ) from exc
-        self.runtime = f"{self.config.binary} {result.stdout.decode().strip()}"
+        self.runtime = f"{self.name} {result.stdout.decode().strip()}"
         if "linux/" not in self.runtime:
             raise RuntimeUnavailable(f"Linux containers are required; the runtime reports {self.runtime}.")
         return self
@@ -395,13 +405,12 @@ class Sandbox:
             check=False,
         )
         if result.returncode != 0:
-            tail = result.stderr.decode("utf-8", "replace").strip().splitlines()[-4:]
             hint = (
                 " Install scripts and source builds are disabled; --allow-install-scripts enables them."
                 if not self.config.allow_install_scripts
                 else ""
             )
-            raise SandboxError(f"Package install failed: {' | '.join(tail)}.{hint}")
+            raise SandboxError(f"Package install failed: {_error_tail(result.stderr, 4)}.{hint}")
         meta = _meta(result.stdout.decode("utf-8", "replace"))
         command = choose_command(package, meta)
         await self.docker(
