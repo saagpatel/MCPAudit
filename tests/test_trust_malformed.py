@@ -25,7 +25,8 @@ SECRET = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz123456"
     "form",
     ["{}", "wss://bob:{}@x.example.test", "registry:{}", "npm:{}!", "pypi:{}!", "npm:x@{}!", "pypi:x=={}!"],
 )
-def test_a_rejected_target_is_not_repeated(form: str) -> None:
+def test_a_rejected_target_is_not_repeated(monkeypatch: pytest.MonkeyPatch, form: str) -> None:
+    monkeypatch.setattr("mcp_audit.trust.cli.run_trust", lambda *_: pytest.fail("contacted"))
     result = CliRunner().invoke(main, ["trust", form.format(SECRET)])
     assert result.exit_code == 2 and SECRET not in result.output
 
@@ -243,5 +244,6 @@ def test_a_malformed_registry_name_in_a_package_is_not_looked_up(name: object) -
 
 
 def test_a_malformed_registry_address_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mcp_audit.trust.cli.run_trust", lambda *_: pytest.fail("contacted"))
     result = CliRunner().invoke(main, ["trust", NAME, "--registry-url", "https://[bad"])
     assert result.exit_code == 2 and "Not an address" in result.output
