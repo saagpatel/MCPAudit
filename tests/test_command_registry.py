@@ -500,6 +500,8 @@ mcp_audit/text_limits.py
 mcp_audit/trifecta.py
 mcp_audit/trust/__init__.py
 mcp_audit/trust/cli.py
+mcp_audit/trust/diff.py
+mcp_audit/trust/diff_render.py
 mcp_audit/trust/models.py
 mcp_audit/trust/public_http.py
 mcp_audit/trust/render.py
