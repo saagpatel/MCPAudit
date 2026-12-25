@@ -520,8 +520,9 @@ def verification_coverage(
     return CheckCoverage(state="complete", reason="all current package references verified")
 
 
-# npm SRI algorithms strong enough to rely on; anything else falls back to SHA-1.
-_STRONG_NPM_INTEGRITY_ALGOS = frozenset({"sha256", "sha384", "sha512"})
+# npm SRI algorithms strong enough to rely on, strongest first. SHA-1 counts only
+# when the registry publishes none of these in a usable form.
+_STRONG_NPM_INTEGRITY_ALGOS = ("sha512", "sha384", "sha256")
 
 
 class RegistryClient:
@@ -612,66 +613,57 @@ class RegistryClient:
             return None
         # sha256 is our stable baseline; the SRI algos (256/384/512) verify the
         # registry's own integrity claim. sha1 covers the legacy `shasum` field and
-        # is used only when no stronger integrity exists (see _npm_sha1_only).
+        # is used only when no stronger integrity exists (see _npm_check).
         digests = _download_digests(tarball, ("sha256", "sha384", "sha512", "sha1"))
         if digests is None:
             return None
-        consistent = self._npm_consistent(dist, digests)
+        consistent, sha1_only = self._npm_check(dist, digests)
         if consistent is None:
             return None  # no integrity/shasum we can verify against — nothing to compare
         filename = tarball.rsplit("/", 1)[-1] or "tarball"
         return ArtifactResult(
             files={filename: digests["sha256"]},
             published_consistent=consistent,
-            published_sha1_only=self._npm_sha1_only(dist),
+            published_sha1_only=sha1_only,
         )
 
     @staticmethod
-    def _npm_sha1_only(dist: Mapping[str, object]) -> bool:
-        """Whether the registry's published hash for this tarball is SHA-1 and nothing stronger.
+    def _npm_check(dist: Mapping[str, object], digests: Mapping[str, str]) -> tuple[bool | None, bool]:
+        """Compare the downloaded bytes with npm's published hash.
 
-        Very old npm publishes carry only the legacy ``shasum`` (or a ``sha1-`` SRI
-        token). SHA-1 is collision-broken, so a match proves less than a sha256/384/512
-        integrity match would. Such bytes are still accepted when nothing else exists,
-        but flagged so the operator knows how much the publisher check is worth.
+        Returns ``(consistent, sha1_only)``. ``dist.integrity`` is an SRI string:
+        ``<algo>-<base64>`` tokens, possibly several, separated by whitespace. As in
+        SRI, the strongest algorithm present decides and weaker tokens are ignored, so
+        a matching ``sha1-`` token never outweighs a sha512 mismatch. A token whose
+        payload is not a digest of the right length is not usable.
+
+        ``consistent`` is None when nothing published can be checked: no hash at all,
+        or an integrity value with only algorithms we did not compute. That is never
+        reported as a mismatch. ``sha1_only`` is True when the answer rests on SHA-1,
+        which is collision-broken and proves less than the others.
         """
         integrity = dist.get("integrity")
-        tokens = integrity.split() if isinstance(integrity, str) else []
-        if any(t.partition("-")[0] in _STRONG_NPM_INTEGRITY_ALGOS and t.partition("-")[2] for t in tokens):
-            return False
-        shasum = dist.get("shasum")
-        return (isinstance(shasum, str) and bool(shasum)) or any(t.startswith("sha1-") for t in tokens)
-
-    @staticmethod
-    def _npm_consistent(dist: dict[str, object], digests: dict[str, str]) -> bool | None:
-        """Whether the downloaded bytes match npm's published integrity/shasum, or None.
-
-        ``dist.integrity`` is an SRI string (``<algo>-<base64>`` tokens, possibly
-        multiple, whitespace-separated). Compare against whichever algorithm the
-        registry actually published rather than assuming sha512: decode each token and
-        compare raw digest bytes. Returns None (unverifiable) when integrity is present
-        but uses only algorithms we did not compute — never a false mismatch.
-        """
-        integrity = dist.get("integrity")
-        if isinstance(integrity, str) and integrity:
-            checkable = False
+        if isinstance(integrity, str) and integrity.strip():
+            published: dict[str, list[bytes]] = {}
             for token in integrity.split():
-                algo, _, b64 = token.partition("-")
-                hex_digest = digests.get(algo)
-                if not hex_digest or not b64:
-                    continue  # algorithm we didn't compute, or malformed token
+                algo, _, payload = token.partition("-")
+                expected = digests.get(algo)
+                if expected is None:
+                    continue
                 try:
-                    published_raw = base64.b64decode(b64, validate=True)
+                    raw = base64.b64decode(payload.partition("?")[0], validate=True)
                 except ValueError:
                     continue
-                checkable = True
-                if published_raw == bytes.fromhex(hex_digest):
-                    return True
-            return False if checkable else None
+                if len(raw) == len(bytes.fromhex(expected)):
+                    published.setdefault(algo, []).append(raw)
+            for algo in (*_STRONG_NPM_INTEGRITY_ALGOS, "sha1"):
+                if algo in published:
+                    return bytes.fromhex(digests[algo]) in published[algo], algo == "sha1"
+            return None, False
         shasum = dist.get("shasum")
         if isinstance(shasum, str) and shasum:
-            return digests["sha1"] == shasum.lower()
-        return None
+            return digests["sha1"] == shasum.lower(), True
+        return None, False
 
     def _pypi_artifact(self, name: str, version: str) -> ArtifactResult | None:
         url = f"https://pypi.org/pypi/{quote(name, safe='')}/{quote(version, safe='')}/json"
@@ -863,8 +855,8 @@ class ArtifactResult:
 
     files: dict[str, str]
     published_consistent: bool
-    # True when the registry's only published hash was SHA-1 (npm's legacy
-    # ``shasum``): the consistency check above then rests on a broken hash.
+    # True when the only usable published hash was SHA-1 (npm's legacy ``shasum`` or
+    # a ``sha1-`` integrity): the check above then rests on a broken hash.
     published_sha1_only: bool = False
 
 
@@ -987,7 +979,7 @@ class ArtifactVerifier:
                 if result.published_sha1_only:
                     capture.warnings.append(
                         f"Baselined {ref.ecosystem} artifact '{label}', but the registry publishes "
-                        "only a legacy SHA-1 hash for it, so the check that the served bytes match "
+                        "no usable hash stronger than SHA-1 for it, so the check that the served bytes match "
                         "the publisher's rests on a collision-broken hash. The stored baseline is "
                         "sha256; prefer a version published with sha512 integrity."
                     )
