@@ -339,7 +339,7 @@ class Sandbox:
 
     async def prepare(self, package: PackageRef) -> Prepared:
         """Install the package into a fresh container and commit it as the run image."""
-        from mcp_audit.trust.resolve import TargetError, validate_package
+        from mcp_audit.trust.resolve import TargetError, is_exact_version, validate_package
 
         try:
             validate_package(package)
@@ -404,6 +404,9 @@ class Sandbox:
             raise SandboxError(f"Package install failed: {' | '.join(tail)}.{hint}")
         meta = _meta(result.stdout.decode("utf-8", "replace"))
         command = choose_command(package, meta)
+        version = meta.get("version")
+        if not isinstance(version, str) or not is_exact_version(package.registry_type, version):
+            raise SandboxError("The installed package reports no exact version.")
         await self.docker(
             "commit",
             "--change",
@@ -426,13 +429,12 @@ class Sandbox:
             base,
             check=False,
         )
-        version = meta.get("version")
         return Prepared(
             image=self.image,
             base_image=base,
             base_digest=digest.stdout.decode().strip() or None,
             command=command,
-            version=version if isinstance(version, str) else package.version,
+            version=version,
         )
 
     async def start_sink(self) -> None:
@@ -649,7 +651,8 @@ def _meta(stdout: str) -> dict[str, object]:
         if line.startswith("MCPAUDIT_META="):
             try:
                 value = json.loads(line.removeprefix("MCPAUDIT_META="))
-            except ValueError:
+                json.dumps(value, ensure_ascii=False).encode()  # Not every escape is a character.
+            except (ValueError, RecursionError):
                 break
             if isinstance(value, dict):
                 return value

@@ -13,7 +13,7 @@ from mcp_audit.models import ToolInfo
 from mcp_audit.trust.models import Check, Observation, PackageRef, Phase, Resolution, TrustPin, VerdictCard
 from mcp_audit.trust.resolve import SYNTHETIC_VALUE, Resolver
 from mcp_audit.trust.sandbox import PROXY_NAMES, Sandbox, SandboxConfig, SandboxError
-from mcp_audit.trust.session import ExercisePlan, observe_remote, observe_stdio
+from mcp_audit.trust.session import NOT_PUBLIC, ExercisePlan, observe_remote, observe_stdio
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 
 SINKHOLE_POLICY = (
@@ -146,14 +146,11 @@ def remote_refusal(url: str, user_supplied: bool) -> str | None:
     host = urlsplit(url).hostname or ""
     try:
         infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
-    except OSError:
-        return f"The remote host {host} did not resolve."
+    except (OSError, UnicodeError):
+        return "The remote host did not resolve."
     addresses = {ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]) for info in infos}
     if not addresses or any(not address.is_global for address in addresses):
-        return (
-            f"The registry-supplied remote host {host} resolves to a non-public address; "
-            "not connecting. Pass the URL directly to connect anyway."
-        )
+        return NOT_PUBLIC
     return None
 
 
@@ -162,11 +159,7 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
     package = resolution.package
     tools: list[ToolInfo] = []
     command: list[str] | None = None
-    if (
-        package is not None
-        and package.registry_type in {"npm", "pypi"}
-        and package.transport in {None, "stdio"}
-    ):
+    if package is not None and package.registry_type in {"npm", "pypi"} and package.transport == "stdio":
         observation, tools, command = await observe_container(package, options, resolution.checks)
     elif resolution.remote is not None:
         observation = Observation(mode="outside", status="failed", limits=list(REMOTE_LIMITS))

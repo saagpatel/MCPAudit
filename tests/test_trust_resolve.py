@@ -393,19 +393,15 @@ def test_search_follows_pages_and_reports_exhaustion_as_unknown() -> None:
     assert statuses(lost)["registry.listed"] == "unknown"
 
 
-def test_ownership_needs_a_marker_and_a_name() -> None:
-    server = server_json()
-    del server["name"]
-    resolution = Resolver(FakeFetch(registry_routes(server, mcp_name=None)), REGISTRY).resolve(NAME)
-    checks = statuses(resolution)
-    assert checks["registry.name"] == "fail" and checks["namespace.package_ownership"] == "fail"
-    assert resolution.server_name == NAME
-
-
-def test_registry_returning_another_name_fails() -> None:
-    routes = registry_routes(server_json(name="io.github.example-owner/other"))
-    resolution = Resolver(FakeFetch(routes), REGISTRY).resolve(NAME)
-    assert statuses(resolution)["registry.name"] == "fail"
+@pytest.mark.parametrize("name", [None, "io.github.example-owner/other"])
+def test_an_entry_for_another_name_is_not_used(name: str | None) -> None:
+    server = server_json(name=name)
+    if name is None:
+        del server["name"]
+    fetch = FakeFetch(registry_routes(server, mcp_name=None))
+    resolution = Resolver(fetch, REGISTRY).resolve(NAME)
+    assert statuses(resolution) == {"registry.name": "fail"} and len(fetch.seen) == 1
+    assert resolution.server_name == NAME and resolution.package is None
 
 
 # Follow-up hardening (issue #394) ----------------------------------------------------

@@ -224,6 +224,9 @@ def suggestions(
     resolution: Resolution, observation: Observation, found: list[Mismatch], command: list[str] | None
 ) -> list[Suggestion]:
     key = server_key(resolution)
+    if observation.mode == "outside" and observation.status == "skipped":
+        # What this command refused to contact is not suggested either.
+        resolution = resolution.model_copy(update={"remote": None})
     result = [_launch(resolution, key, command)]
     if observation.tools:
         result.append(_permissions(key, observation, found))

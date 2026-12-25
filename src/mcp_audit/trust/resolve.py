@@ -14,8 +14,10 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Annotated, Any, Literal, cast
 from urllib.parse import quote, urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from mcp_audit.redaction import redact_text
 from mcp_audit.trust.models import Check, CheckStatus, EnvVar, PackageRef, RemoteRef, Resolution, TargetKind
@@ -34,15 +36,20 @@ _SERVER_NAME = re.compile(r"^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$")
 _NPM_NAME = re.compile(r"^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$")
 _PYPI_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
 _VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_-]*$")
-_EXACT_NPM = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
-_EXACT_PYPI = re.compile(r"^\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[a-z0-9.]+)?$")
+_EXACT = {
+    "npm": re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"),
+    "pypi": re.compile(r"[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?"),
+}
+# Packages are only ever fetched from these registries, whatever an entry says.
+_BASE_URLS = {"npm": NPM_URL, "pypi": PYPI_URL}
 _STATUS_CHECK: dict[str, CheckStatus] = {"active": "pass", "deprecated": "warn", "deleted": "fail"}
-_PYPI_MARKER = re.compile(r"mcp-name:\s*([A-Za-z0-9.-]+/[A-Za-z0-9._-]+)")
+_PYPI_MARKER = re.compile(r"mcp-name:\s*(\S+?)(?:-->|\s|$)")
+_HOST = re.compile(r"(?:[^\x00-\x7f]|[A-Za-z0-9_.:%-])+")
 _PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 
 
 class TargetError(ValueError):
-    """The target string cannot be parsed into a supported kind."""
+    """A target or published value is refused. The message never repeats it: it could hold a secret."""
 
 
 class FetchError(Exception):
@@ -68,11 +75,15 @@ def parse_target(raw: str) -> Target:
     and reverse-DNS `namespace/name` (registry).
     """
     value = raw.strip()
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        raise TargetError("The target is not valid Unicode.") from None
     if not value:
         raise TargetError("Target is empty.")
     prefix, sep, rest = value.partition(":")
     if value.startswith(("https://", "http://")):
-        return _url_target(value)
+        return Target("url", checked_url(value))
     if sep and prefix in {"registry", "npm", "pypi"}:
         kind, value = cast(TargetKind, prefix), rest
     elif value.startswith("@"):
@@ -81,65 +92,63 @@ def parse_target(raw: str) -> Target:
         kind = "registry"
     else:
         raise TargetError(
-            f"Cannot tell what {raw!r} is. Use registry:NAME, npm:PACKAGE, pypi:PACKAGE, or an https:// URL."
+            "Cannot tell what the target is. "
+            "Use registry:NAME, npm:PACKAGE, pypi:PACKAGE, or an https:// URL."
         )
     if kind == "registry":
-        name, _, version = value.partition("@")
+        name, at, version = value.partition("@")
         if not _SERVER_NAME.fullmatch(name):
-            raise TargetError(f"{name!r} is not a registry server name (namespace/name).")
-        return Target("registry", name, _version(version))
+            raise TargetError("That is not a registry server name (namespace/name).")
+        if at and not _VERSION.fullmatch(version):
+            raise TargetError("That is not an exact version.")
+        return Target("registry", name, version or None)
     if kind == "npm":
         scoped = value.startswith("@")
         head, at, version = value[1:].partition("@") if scoped else value.partition("@")
         name = ("@" + head) if scoped else head
-        if not _NPM_NAME.fullmatch(name):
-            raise TargetError(f"{name!r} is not a valid npm package name.")
-        return Target("npm", name, _version(version) if at else None)
-    name, _, version = value.partition("==")
-    if "==" not in value:
-        name, _, version = value.partition("@")
-    if not _PYPI_NAME.fullmatch(name):
-        raise TargetError(f"{name!r} is not a valid PyPI project name.")
-    return Target("pypi", name, _version(version))
+    else:
+        name, at, version = value.partition("==" if "==" in value else "@")
+    _check_package_name(kind, name, version if at else None)
+    return Target(kind, name, version or None)
+
+
+def _check_package_name(kind: str, name: str, version: str | None) -> None:
+    if not (_NPM_NAME if kind == "npm" else _PYPI_NAME).fullmatch(name):
+        raise TargetError(f"The package identifier is not a plain {kind} name.")
+    if version not in {None, "latest"} and not is_exact_version(kind, version):
+        raise TargetError(
+            "The package version is not an exact version such as 1.2.3 "
+            "(ranges, tags other than latest, and PyPI epochs and local versions are not supported)."
+        )
 
 
 def validate_package(package: PackageRef) -> None:
     """Refuse identifiers that npm or pip would read as URLs, paths, or option flags."""
-    pattern = _NPM_NAME if package.registry_type == "npm" else _PYPI_NAME
-    if not pattern.fullmatch(package.identifier):
-        raise TargetError(
-            f"Package identifier {package.identifier!r} is not a plain {package.registry_type} name."
-        )
+    _check_package_name(package.registry_type, package.identifier, package.version)
     # Docker ends a name at the first "=", so such a name could set another variable.
     if any("=" in var.name or not var.name.isprintable() for var in package.env):
         raise TargetError("The package declares an environment variable with a malformed name.")
-    if package.version is not None and not _VERSION.fullmatch(package.version):
-        raise TargetError(f"Package version {package.version!r} is not an exact version.")
 
 
-def _version(value: str) -> str | None:
-    if not value:
-        return None
-    if not _VERSION.fullmatch(value):
-        raise TargetError(f"{value!r} is not an exact version.")
-    return value
-
-
-def _url_target(value: str) -> Target:
+def checked_url(value: str) -> str:
+    """The address unchanged, or a TargetError. Checked as text first: urlsplit drops tabs and line breaks."""
     try:
         parts = urlsplit(value)
-        _ = parts.hostname, parts.port
+        host, port = parts.hostname or "", parts.port
+        host.encode("idna")  # Refuses empty and overlong labels.
     except ValueError:
         raise TargetError("Remote URL is malformed (host or port).") from None
-    if parts.username or parts.password:
+    if "@" in parts.netloc:
         raise TargetError("Remote URLs must not carry credentials.")
-    if parts.scheme != "https" and parts.hostname not in {"localhost", "127.0.0.1", "::1"}:
+    if parts.scheme != "https" and not (parts.scheme == "http" and host in {"localhost", "127.0.0.1", "::1"}):
         raise TargetError("Remote URLs must use https:// (http:// is accepted for loopback only).")
-    if parts.query or parts.fragment:
+    if "?" in value or "#" in value:
         raise TargetError("Remote URLs must not carry a query or fragment; they can hold credentials.")
-    if not parts.hostname:
+    if not host:
         raise TargetError("Remote URL has no host.")
-    return Target("url", value)
+    if not value.isprintable() or " " in value or port == 0 or not _HOST.fullmatch(host):
+        raise TargetError("Remote URL is malformed (host or port).")
+    return value
 
 
 class _AllowlistRedirects(urllib.request.HTTPRedirectHandler):
@@ -171,13 +180,13 @@ def https_fetcher(allowed_hosts: frozenset[str]) -> Fetcher:
                 raw = response.read(MAX_METADATA_BYTES + 1)
         except urllib.error.HTTPError as exc:
             raise FetchError(url, exc.code, f"HTTP {exc.code}") from None
-        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+        except (http.client.HTTPException, OSError, ValueError) as exc:
             raise FetchError(url, None, type(exc).__name__) from None
         if len(raw) > MAX_METADATA_BYTES:
             raise FetchError(url, None, "response exceeded the metadata size cap")
         try:
             return json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (ValueError, RecursionError):
             raise FetchError(url, None, "response was not JSON") from None
 
     return fetch
@@ -206,28 +215,145 @@ def _list(value: object) -> list[Any]:
     return list(value) if isinstance(value, list) else []
 
 
+_Text = Annotated[str, Field(min_length=1)]
+
+
+class _Published(BaseModel):
+    """Part of a registry entry. Unknown fields are ignored; a known one given as null is malformed."""
+
+    model_config = ConfigDict(strict=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_null(cls, data: Any) -> Any:
+        if isinstance(data, dict) and any(data.get(name, "") is None for name in cls.model_fields):
+            raise TargetError("A field is null.")
+        return data
+
+
+class _Argument(_Published):
+    type: Literal["positional", "named"]
+    name: _Text | None = None
+    value: str | None = None
+    default: str | None = None
+    isRequired: bool = False
+
+    @model_validator(mode="after")
+    def _usable(self) -> _Argument:
+        if self.type == "named" and self.name is None:
+            raise TargetError("A named argument has no name.")
+        if "\0" in f"{self.name}{self.value}{self.default}":
+            raise TargetError("An argument holds a null character.")
+        return self
+
+
+class _Variable(_Published):
+    name: _Text
+    description: str | None = None
+    value: str | None = None
+    default: str | None = None
+    isRequired: bool = False
+    isSecret: bool = False
+
+
+class _Transport(_Published):
+    type: Literal["stdio", "streamable-http", "sse"]
+
+
+class _Package(_Published):
+    registryType: _Text
+    registryBaseUrl: _Text | None = None
+    identifier: _Text
+    version: _Text | None = None
+    runtimeHint: str | None = None
+    transport: _Transport
+    packageArguments: list[_Argument] = []
+    environmentVariables: list[_Variable] = []
+
+    @model_validator(mode="after")
+    def _plain(self) -> _Package:
+        base = self.registryBaseUrl
+        if base is not None and (self.registryType in _BASE_URLS or base in _BASE_URLS.values()):
+            if _BASE_URLS.get(self.registryType) != base:
+                raise TargetError("The registry address is not the public one of the registry type.")
+        if self.registryType in _BASE_URLS:
+            validate_package(_package(self.model_dump(exclude_none=True)))
+        return self
+
+
+class _Remote(_Published):
+    type: Literal["streamable-http", "sse"] = "streamable-http"
+    url: _Text
+
+    @model_validator(mode="after")
+    def _plain(self) -> _Remote:
+        checked_url(_PLACEHOLDER.sub("1", self.url))  # A template is reported later, not contacted.
+        return self
+
+
+class _Repository(_Published):
+    url: str = ""
+
+
+class _Entry(_Published):
+    """A whole registry entry, checked before any part of it is chosen, looked up or shown."""
+
+    name: Annotated[str, Field(pattern=_SERVER_NAME.pattern)] | None = None
+    title: str = ""
+    description: str = ""
+    version: _Text | None = None
+    repository: _Repository = _Repository()
+    packages: list[_Package] = []
+    remotes: list[_Remote] = []
+
+
+class _Release(BaseModel):
+    """What npm or PyPI says about one release. PyPI sends null for texts that were not given."""
+
+    model_config = ConfigDict(strict=True)
+
+    name: str
+    version: str
+    mcpName: str = "-"
+    scripts: dict[str, str] = {}
+    description: str | None = None
+    summary: str | None = None
+    project_urls: dict[str, str] | None = None
+
+
+def _problem(model: type[BaseModel], data: object) -> str | None:
+    """Where and why data does not fit, in our own words; None if it fits."""
+    try:
+        model.model_validate(data)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        reason = str(first["ctx"]["error"]) if first["type"] == "value_error" else "Unexpected type or value."
+        return f"{'.'.join(map(str, first['loc'])) or 'top level'}: {reason.rstrip('.')}"
+    return None
+
+
 class Resolver:
     def __init__(self, fetch: Fetcher, registry_url: str = DEFAULT_REGISTRY_URL) -> None:
-        self.fetch = fetch
+        # Everything published passes here once, before anything is read from it.
+        def fetch_whole(url: str) -> Any:
+            try:
+                value = fetch(url)
+                json.dumps(value, ensure_ascii=False).encode()
+            except (RecursionError, UnicodeEncodeError):
+                raise FetchError(url, None, "response was nested too deeply or not valid Unicode") from None
+            return value
+
+        self.fetch: Fetcher = fetch_whole
         self.registry_url = registry_url.rstrip("/")
 
     def resolve(self, raw: str) -> Resolution:
         target = parse_target(raw)
         resolution = Resolution(input=raw, kind=target.kind)
         if target.kind == "registry":
+            resolution.server_name = target.name
             entry = self._registry_entry(resolution, target.name, target.version)
             if entry is not None:
                 self._apply_server_json(resolution, entry)
-                if resolution.server_name != target.name:
-                    resolution.checks.append(
-                        Check(
-                            id="registry.name",
-                            status="fail",
-                            summary=f"Asked for {target.name}, but the registry returned "
-                            f"{resolution.server_name or 'an entry with no name'}.",
-                        )
-                    )
-                    resolution.server_name = target.name
                 self._check_package(resolution)
         elif target.kind in {"npm", "pypi"}:
             self._from_package(resolution, target)
@@ -244,7 +370,7 @@ class Resolver:
         path = f"{quote(name, safe='')}/versions/{quote(version or 'latest', safe='')}"
         url = f"{self.registry_url}/v0.1/servers/{path}"
         try:
-            payload = _dict(self.fetch(url))
+            payload = self.fetch(url)
         except FetchError as exc:
             if exc.status == 404:
                 resolution.registry_listed = False
@@ -268,13 +394,29 @@ class Resolver:
                     )
                 )
             return None
-        server = _dict(payload.get("server")) or payload
+        server = payload["server"] if isinstance(payload, dict) and "server" in payload else payload
+        if not self._whole(resolution, server):
+            return None
+        if version not in {None, "latest", server.get("version")}:
+            _malformed(resolution, "The registry answered for another version than the one asked for.")
+            return None
+        if server.get("name") != name:
+            # Metadata for another name describes another server, so none of it is applied.
+            summary = f"Asked the registry for {name}, but it answered for another name."
+            resolution.checks.append(Check(id="registry.name", status="fail", summary=summary))
+            return None
         resolution.registry_listed = True
         resolution.checks.append(
             Check(id="registry.listed", status="pass", summary=f"Listed in the MCP Registry as {name}.")
         )
         _status_checks(resolution, payload, check_latest=version is None)
-        return server
+        return cast(dict[str, Any], server)
+
+    def _whole(self, resolution: Resolution, server: object) -> bool:
+        problem = _problem(_Entry, server)
+        if problem is not None:
+            _malformed(resolution, f"The registry entry is malformed, so none of it is used ({problem}).")
+        return problem is None
 
     def _apply_server_json(self, resolution: Resolution, server: dict[str, Any]) -> None:
         name = _str(server.get("name"))
@@ -284,7 +426,7 @@ class Resolver:
         resolution.description = _prose(server.get("description"))
         resolution.repository_url = _str(_dict(server.get("repository")).get("url"))
         resolution.checks.extend(schema_checks(server))
-        packages = [p for p in (_package(raw) for raw in _list(server.get("packages"))) if p is not None]
+        packages = [_package(raw) for raw in _list(server.get("packages"))]
         remotes = [r for r in (_remote(raw) for raw in _list(server.get("remotes"))) if r is not None]
         if resolution.kind in {"npm", "pypi"} and resolution.package is not None:
             mine = resolution.package
@@ -324,42 +466,31 @@ class Resolver:
     # Packages ------------------------------------------------------------------
 
     def _from_package(self, resolution: Resolution, target: Target) -> None:
-        if target.kind == "npm":
-            data = self._npm_version(resolution, target.name, target.version)
-            if data is None:
-                return
-            resolution.package = PackageRef(
-                registry_type="npm",
-                identifier=target.name,
-                version=_str(data.get("version")),
-                transport="stdio",
-                install_scripts=npm_install_scripts(data),
-            )
-            marker = _str(data.get("mcpName"))
-            resolution.description = _prose(data.get("description"))
+        kind = cast(Literal["npm", "pypi"], target.kind)
+        data = self._release(resolution, kind, target.name, target.version)
+        if data is None:
+            return
+        resolution.package = PackageRef(
+            registry_type=kind,
+            identifier=target.name,
+            version=data["version"],
+            transport="stdio",
+            install_scripts=npm_install_scripts(data) if kind == "npm" else [],
+        )
+        resolution.description = _prose(data.get("description" if kind == "npm" else "summary"))
+        if kind == "npm":
             resolution.repository_url = _npm_repository(data)
         else:
-            info = self._pypi_info(resolution, target.name, target.version)
-            if info is None:
-                return
-            resolution.package = PackageRef(
-                registry_type="pypi",
-                identifier=_str(info.get("name")) or target.name,
-                version=_str(info.get("version")),
-                transport="stdio",
-            )
-            found = _PYPI_MARKER.search(_str(info.get("description")) or "")
-            marker = found.group(1) if found else None
-            resolution.description = _prose(info.get("summary"))
-            urls = _dict(info.get("project_urls"))
+            urls = _dict(data.get("project_urls"))
             resolution.repository_url = _str(urls.get("Source")) or _str(urls.get("Repository"))
-        if marker is None:
-            resolution.registry_listed = None
+        marker = _marker(kind, data)
+        if marker is None or not _SERVER_NAME.fullmatch(marker):
             resolution.checks.append(
                 Check(
                     id="registry.identity",
-                    status="info",
-                    summary="Package declares no MCP Registry name, so publisher identity is unverified.",
+                    status="info" if marker is None else "warn",
+                    summary=f"Package declares no {'' if marker is None else 'single valid '}MCP Registry "
+                    "name, so publisher identity is unverified.",
                 )
             )
             return
@@ -367,22 +498,30 @@ class Resolver:
             Check(id="registry.identity", status="pass", summary=f"Package declares registry name {marker}.")
         )
         entry = self._registry_entry(resolution, marker, None, claimed=True)
-        if entry is not None and _str(entry.get("name")) != marker:
-            # The registry answered for a different name: its metadata does not
-            # describe this package's claimed identity, so none of it is applied.
-            resolution.checks.append(
-                Check(
-                    id="registry.name",
-                    status="fail",
-                    summary=f"Asked the registry for {marker}, but it returned "
-                    f"{_str(entry.get('name')) or 'an entry with no name'}.",
-                )
-            )
-            entry = None
+        if resolution.package is None:
+            return
         if entry is not None:
             self._apply_server_json(resolution, entry)
         resolution.server_name = resolution.server_name or marker
-        self._check_package(resolution, fetched=True)
+
+    def _release(
+        self, resolution: Resolution, kind: str, name: str, version: str | None
+    ) -> dict[str, Any] | None:
+        """The metadata of the one release asked for; None, with a check, for anything else."""
+        data = (self._npm_version if kind == "npm" else self._pypi_info)(resolution, name, version)
+        if data is None:
+            return None
+        problem = _problem(_Release, data)
+        if problem is None and not _same_package(kind, data["name"], name):
+            problem = "it is about another package"
+        elif problem is None and not is_exact_version(kind, data["version"]):
+            problem = "it names no exact version"
+        elif problem is None and version not in {None, "latest", data["version"]}:
+            problem = "it is about another version, or spells it differently"
+        if problem is not None:
+            _malformed(resolution, f"The package registry's answer is not used ({problem}).")
+            return None
+        return data
 
     def _npm_version(self, resolution: Resolution, name: str, version: str | None) -> dict[str, Any] | None:
         url = f"{NPM_URL}/{quote(name, safe='@/')}/{quote(version or 'latest', safe='')}"
@@ -412,7 +551,7 @@ class Resolver:
             )
             return None
 
-    def _check_package(self, resolution: Resolution, *, fetched: bool = False) -> None:
+    def _check_package(self, resolution: Resolution) -> None:
         """Confirm the listed package exists and points back at the registry name."""
         package = resolution.package
         if package is None:
@@ -439,27 +578,18 @@ class Resolver:
                 Check(
                     id="package.version",
                     status="warn",
-                    summary=f"Package version {package.version or '(none)'} is not pinned exactly.",
+                    summary="The registry entry does not pin an exact package version.",
                 )
             )
-        if fetched:
+        data = self._release(resolution, package.registry_type, package.identifier, package.version)
+        if data is None:
+            # Without its metadata nothing says what would be installed.
+            resolution.package = None
             return
         if package.registry_type == "npm":
-            data = self._npm_version(resolution, package.identifier, package.version)
-            marker = _str(data.get("mcpName")) if data else None
-            if data is not None:
-                package.install_scripts = npm_install_scripts(data)
-        else:
-            info = self._pypi_info(resolution, package.identifier, package.version)
-            found = _PYPI_MARKER.search(_str(info.get("description")) or "") if info else None
-            marker = found.group(1) if found else None
-            data = info
-        if data is None:
-            return
-        concrete = _str(data.get("version"))
-        if concrete and concrete != package.version:
-            # A tag or partial version resolves to one release; outputs name that one.
-            package.version = concrete
+            package.install_scripts = npm_install_scripts(data)
+        # An entry without a version, or with latest, gets the release that was looked up.
+        package.version = data["version"]
         resolution.checks.append(
             Check(
                 id="package.exists",
@@ -469,7 +599,7 @@ class Resolver:
         )
         expected = resolution.server_name
         where = "package.json mcpName" if package.registry_type == "npm" else "PyPI description mcp-name"
-        owned = marker is not None and expected is not None and marker == expected
+        owned = expected is not None and _marker(package.registry_type, data) == expected
         resolution.checks.append(
             Check(
                 id="namespace.package_ownership",
@@ -477,7 +607,7 @@ class Resolver:
                 summary=(
                     f"{where} matches {expected}."
                     if owned
-                    else f"{where} is {marker or 'missing'}, expected {expected}; "
+                    else f"{where} is missing or is not {expected}; "
                     "the package does not confirm this registry entry."
                 ),
             )
@@ -501,16 +631,18 @@ class Resolver:
             return
         namespace = ".".join(reversed(labels[-2:]))
         wanted = _normal_url(url)
-        outsiders: list[str] = []
+        outsiders = 0
         entries: list[Any] = []
-        cursor: str | None = None
+        cursor: Any = None
         for _ in range(SEARCH_PAGES):
             query = f"search={quote(namespace, safe='')}&limit=100&version=latest"
             search = f"{self.registry_url}/v0.1/servers?{query}"
             if cursor:
                 search += f"&cursor={quote(cursor, safe='')}"
             try:
-                payload = _dict(self.fetch(search))
+                payload = self.fetch(search)
+                if not isinstance(payload, dict) or not isinstance(payload.get("servers") or [], list):
+                    raise FetchError(search, None, "response had an unexpected form")
             except FetchError as exc:
                 resolution.checks.append(
                     Check(
@@ -521,8 +653,8 @@ class Resolver:
                 )
                 return
             entries.extend(_list(payload.get("servers")))
-            cursor = _str(_dict(payload.get("metadata")).get("nextCursor"))
-            if not cursor:
+            cursor = _dict(payload.get("metadata")).get("nextCursor")
+            if not cursor or not isinstance(cursor, str):
                 break
         for entry in entries:
             server = _dict(_dict(entry).get("server"))
@@ -532,8 +664,10 @@ class Resolver:
             if not namespace_covers(_str(server.get("name")) or "", host):
                 # Anyone can list any URL; only an entry whose verified namespace owns the
                 # host speaks for it.
-                outsiders.append(_str(server.get("name")) or "?")
+                outsiders += 1
                 continue
+            if not self._whole(resolution, server):
+                return
             resolution.registry_listed = True
             resolution.checks.append(
                 Check(
@@ -554,11 +688,9 @@ class Resolver:
                 id="registry.listed",
                 status="warn" if outsiders else "unknown" if cursor else "info",
                 summary=(
-                    "Registry entries outside the host's namespace list this remote: "
-                    + ", ".join(outsiders[:3])
-                    + "."
+                    f"Registry entries outside the host's namespace list this remote: {outsiders}."
                     if outsiders
-                    else f"Searched {SEARCH_PAGES} pages under {namespace} without finding this remote."
+                    else f"Searched up to {SEARCH_PAGES} pages under {namespace} without finding this remote."
                     if cursor
                     else f"No registry entry under {namespace} lists this remote."
                 ),
@@ -580,6 +712,7 @@ def _status_checks(resolution: Resolution, entry: dict[str, Any], *, check_lates
     """The official registry status, the same whichever way the entry was found."""
     meta = _dict(_dict(entry.get("_meta")).get("io.modelcontextprotocol.registry/official"))
     status = _str(meta.get("status")) or "unknown"
+    status = status if status in _STATUS_CHECK else "unknown"
     resolution.registry_status = status
     resolution.checks.append(
         Check(
@@ -601,8 +734,21 @@ def _same_package(kind: str, left: str, right: str) -> bool:
 
 
 def is_exact_version(kind: str, version: str | None) -> bool:
-    pattern = _EXACT_NPM if kind == "npm" else _EXACT_PYPI
-    return version is not None and pattern.fullmatch(version) is not None
+    return version is not None and _EXACT[kind].fullmatch(version) is not None
+
+
+def _malformed(resolution: Resolution, summary: str) -> None:
+    """Nothing published is run after this, so the card is incomplete instead of a guess."""
+    resolution.checks.append(Check(id="metadata.malformed", status="unknown", summary=summary))
+    resolution.package = None
+
+
+def _marker(kind: str, data: dict[str, Any]) -> str | None:
+    """The registry name a release declares, as a whole token; "" if it declares several."""
+    if kind == "npm":
+        return cast(str | None, data.get("mcpName"))
+    names = set(_PYPI_MARKER.findall(data.get("description") or ""))
+    return "" if len(names) > 1 else next(iter(names), None)
 
 
 def _normal_url(url: str) -> str | None:
@@ -624,32 +770,28 @@ def _normal_url(url: str) -> str | None:
     return f"{parts.scheme}://{userinfo}{host}:{port}{parts.path or '/'}{query}"
 
 
-def _package(raw: object) -> PackageRef | None:
-    data = _dict(raw)
-    identifier = _str(data.get("identifier"))
-    if identifier is None:
-        return None
-    kind = _str(data.get("registryType")) or "other"
-    env = [
-        EnvVar(
-            name=str(e["name"]),
-            required=e.get("isRequired") is True,
-            secret=e.get("isSecret") is True,
-            has_default=e.get("default") is not None or e.get("value") is not None,
-            description=_str(e.get("description")),
-        )
-        for e in map(_dict, _list(data.get("environmentVariables")))
-        if _str(e.get("name"))
-    ]
+def _package(data: dict[str, Any]) -> PackageRef:
+    """A package of an entry that was checked as a whole."""
+    kind = data["registryType"]
+    arguments = _list(data.get("packageArguments"))
     return PackageRef(
-        registry_type=cast(Any, kind if kind in {"npm", "pypi", "oci"} else "other"),
-        identifier=identifier,
-        version=_str(data.get("version")),
-        transport=_str(_dict(data.get("transport")).get("type")),
+        registry_type=kind if kind in {"npm", "pypi", "oci"} else "other",
+        identifier=data["identifier"],
+        version=data.get("version"),
+        transport=data["transport"]["type"],
         runtime_hint=_str(data.get("runtimeHint")),
-        env=env,
-        arguments=synthetic_arguments(_list(data.get("packageArguments"))),
-        launch_arguments=synthetic_arguments(_list(data.get("packageArguments")), LAUNCH_PLACEHOLDER),
+        env=[
+            EnvVar(
+                name=e["name"],
+                required=e.get("isRequired") is True,
+                secret=e.get("isSecret") is True,
+                has_default="default" in e or "value" in e,
+                description=_str(e.get("description")),
+            )
+            for e in _list(data.get("environmentVariables"))
+        ],
+        arguments=synthetic_arguments(arguments),
+        launch_arguments=synthetic_arguments(arguments, LAUNCH_PLACEHOLDER),
     )
 
 
@@ -697,16 +839,8 @@ def schema_checks(server: dict[str, Any]) -> list[Check]:
     if not _str(server.get("description")):
         problems.append("description is missing")
     version = _str(server.get("version"))
-    if version is None or not _VERSION.fullmatch(version):
+    if version is None or version == "latest" or not _VERSION.fullmatch(version):
         problems.append("version is missing or not exact")
-    for raw in _list(server.get("packages")):
-        package = _dict(raw)
-        if not _str(package.get("identifier")) or not _str(_dict(package.get("transport")).get("type")):
-            problems.append("a package lacks identifier or transport")
-    for raw in _list(server.get("remotes")):
-        url = _str(_dict(raw).get("url")) or ""
-        if not url.startswith("https://"):
-            problems.append("a remote URL is not https")
     if not _list(server.get("packages")) and not _list(server.get("remotes")):
         problems.append("no packages or remotes")
     if problems:
@@ -759,7 +893,7 @@ def namespace_checks(name: str, repository_url: str | None, remotes: list[Remote
                 Check(
                     id="namespace.repository",
                     status="warn",
-                    summary=f"Namespace owner {owner} does not match repository {repository_url}.",
+                    summary=f"Namespace owner {owner} does not match the repository's owner.",
                 )
             )
         domain = None
@@ -783,7 +917,7 @@ def namespace_checks(name: str, repository_url: str | None, remotes: list[Remote
                 summary=(
                     f"Remote host {host} is under namespace domain {domain}."
                     if ok
-                    else f"Remote host {host} is outside namespace domain {domain}."
+                    else f"A remote host is outside namespace domain {domain}."
                 ),
             )
         )

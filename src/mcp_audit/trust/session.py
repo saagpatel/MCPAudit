@@ -41,6 +41,10 @@ _FORBIDDEN = {
     PermissionCategory.SHELL_EXEC,
     PermissionCategory.EXFILTRATION,
 }
+NOT_PUBLIC = (
+    "The registry-supplied remote host resolves to a non-public address; "
+    "not connecting. Pass the URL directly to connect anyway."
+)
 _COMBINATORS = ("$ref", "allOf", "anyOf", "oneOf", "not", "if")
 
 Snapshot = Callable[[], Awaitable["PhaseRecord"]]
@@ -331,12 +335,13 @@ async def observe_remote(
     """
     capture = ProtocolCapture(ProtocolObservation())
     tools: list[ToolInfo] = []
+    transport = PublicOnlyTransport() if public_only else None
     try:
         with anyio.fail_after(plan.startup_timeout):
             async with (
                 (
-                    BoundedHttpClient(transport=PublicOnlyTransport())
-                    if public_only
+                    BoundedHttpClient(transport=transport)
+                    if transport is not None
                     else create_mcp_http_client()
                 ) as http_client,
                 Client(
@@ -363,4 +368,9 @@ async def observe_remote(
             + (f": {redact_text(str(leaves[0]))[:160]}" if str(leaves[0]) else "")
             + "."
         )
+    if transport is not None and transport.backend.refused:
+        # As if the refusal had come before connecting, also when an earlier connection was allowed.
+        observation.status, observation.error = "skipped", NOT_PUBLIC
+        observation.tools, observation.tools_listed = [], False
+        return []
     return tools
