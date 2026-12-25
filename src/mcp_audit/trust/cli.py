@@ -7,7 +7,6 @@ import os
 import secrets
 import warnings
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import anyio
 import click
@@ -21,11 +20,10 @@ from mcp_audit.trust.resolve import (
     DEFAULT_REGISTRY_URL,
     Resolver,
     TargetError,
-    canonical_name,
     checked_url,
     default_fetcher,
     parse_target,
-    target_digest,
+    target_key,
 )
 from mcp_audit.trust.run import TrustOptions, run_trust
 from mcp_audit.trust.sandbox import (
@@ -36,8 +34,7 @@ from mcp_audit.trust.sandbox import (
     SandboxConfig,
 )
 from mcp_audit.trust.session import ExercisePlan
-from mcp_audit.trust.shown import shown, without_logs
-from mcp_audit.trust.verdict import key_of
+from mcp_audit.trust.shown import without_logs
 
 EXIT_CODES = {"no_mismatches_observed": 0, "review": 1, "do_not_install": 1, "incomplete": 3}
 
@@ -60,6 +57,15 @@ def _outputs(folders: list[Path], pin: Path | None) -> tuple[Path, Path, Path]:
     return card_file, page_file, pin_file
 
 
+def _place(folder: Path) -> tuple[int, int] | None:
+    """Which folder this is, whatever its name: device and file number, or None if there is none."""
+    try:
+        found = folder.stat()
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
 def _put(path: Path, text: str) -> None:
     """Replace a file, or the link in its place, by a new file that only its owner can read."""
     temporary = path.with_name(f".{path.name}.{secrets.token_hex(16)}")
@@ -67,7 +73,7 @@ def _put(path: Path, text: str) -> None:
     try:
         with open(opened, "w", encoding="utf-8") as file:
             file.write(text)
-        os.replace(temporary, path)
+        temporary.replace(path)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
@@ -164,13 +170,10 @@ def trust(
                 param_hint="--pin",
             ) from None
     # The folder depends on the target alone, so the next run finds it again.
-    readable = canonical_name(checked)
-    if checked.kind == "url":
-        readable = urlsplit(readable).hostname or ""
-    folder = f"{key_of(shown(readable))}-{target_digest(checked)[:16]}"
     base = Path("mcp-audit-trust")
-    folders = [out_dir] if out_dir else [base, base / folder]
+    folders = [out_dir] if out_dir else [base, base / target_key(checked)]
     _outputs(folders, pin_path)
+    before = _place(folders[-1])
     options = TrustOptions(
         sandbox=SandboxConfig(
             binary=runtime,
@@ -203,14 +206,18 @@ def trust(
     payload = card.model_dump_json(by_alias=True, indent=2)
     written: list[Path] = []
     failure, refused = None, False
+    texts = [payload + "\n", html(card)]
+    if result.pin is not None:
+        texts.append(result.pin.model_dump_json(by_alias=True, indent=2) + "\n")
     try:
-        # Again, because a link can have changed during the run.
-        card_file, page_file, pin_file = _outputs(folders, pin_path)
+        _outputs(folders, pin_path)
         folders[-1].mkdir(parents=True, exist_ok=True)
-        files = {card_file: payload + "\n", page_file: html(card)}
-        if result.pin is not None:
-            files[pin_file] = result.pin.model_dump_json(by_alias=True, indent=2) + "\n"
-        for path, text in files.items():
+        before = before or _place(folders[-1])
+        for number, text in enumerate(texts):
+            # Again for each file, because the folder, or a link in it, can have changed.
+            path = _outputs(folders, pin_path)[number]
+            if _place(folders[-1]) != before:
+                raise click.BadParameter("The output folder was replaced. The new one gets no file.")
             _put(path, text)
             written.append(path)
     except click.BadParameter as exc:
@@ -222,11 +229,13 @@ def trust(
     if as_json:
         click.echo(json.dumps(json.loads(payload), indent=2))
     else:
-        paths = ", ".join(str(path) for path in written) or "nothing"
+        paths = "not every file" if refused else ", ".join(str(path) for path in written) or "nothing"
         # An output that is not UTF-8 gets "?" for what it cannot print, never an error.
         encoding = click.get_text_stream("stdout").encoding or "utf-8"
         text = f"{terminal(card)}\n\nWritten: {paths}"
         click.echo(text.encode(encoding, "replace").decode(encoding))
+    if result.pin is None and (folders[-1] / "pin.json").exists():
+        click.echo("This run made no pin. The pin.json in the folder is from an earlier run.", err=as_json)
     if failure:
         click.echo(failure, err=True)
     if refused:

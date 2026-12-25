@@ -57,8 +57,9 @@ class Resolution(BaseModel):
 
     input: str
     kind: TargetKind
-    # From the checked target alone: the same in every run, whatever a registry answers.
+    # Both from the checked target alone: the same in every run, whatever a registry answers.
     target_sha256: str = ""
+    client_key: str = "server"
     server_name: str | None = None
     registry_listed: bool | None = None
     registry_status: str | None = None
@@ -141,6 +142,8 @@ class Observation(BaseModel):
     server_info: dict[str, str] | None = None
     tools: list[ToolSummary] = Field(default_factory=list)
     tools_listed: bool = False
+    # The address was refused, before connecting or later. What was seen until then stays as evidence.
+    refused: bool = False
     prompts: list[str] = Field(default_factory=list)
     resources: int | None = None
     phases: list[Phase] = Field(default_factory=list)
@@ -178,6 +181,8 @@ class VerdictCard(BaseModel):
     verdict: Verdict
     headline: str
     suggestions: list[Suggestion] = Field(default_factory=list)
+    # The surface_sha256 of the pin that this run made, if any.
+    pin_surface_sha256: str | None = None
 
     model_config = {"populate_by_name": True}
 
@@ -197,14 +202,12 @@ class PinnedTool(BaseModel):
     description: str | None = None
     description_sha256: str
     input_schema_sha256: str
+    other_sha256: str
     annotations: PinnedHints
 
 
 def surface_digest(tools: list[PinnedTool]) -> str:
-    surface = [
-        [t.name_sha256, t.description_sha256, t.input_schema_sha256, t.annotations.model_dump()]
-        for t in tools
-    ]
+    surface = [tool.model_dump(exclude={"name", "description"}) for tool in tools]
     return sha256(json.dumps(surface, sort_keys=True).encode()).hexdigest()
 
 

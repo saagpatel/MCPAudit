@@ -170,8 +170,8 @@ pin before you share it.
 
 - A tool or prompt whose name can't be shown in full appears as `<hidden tool …>`,
   without its description, and gets no suggested permission.
-- A tool whose name has other characters than `A-Z a-z 0-9 _ . -` gets no suggested
-  permission, because `*` could stand for every tool. The card names it.
+- A tool whose name has other characters than `A-Z a-z 0-9 _ -` gets no suggested permission:
+  `*` could stand for every tool, and a client can turn `a.b` into `a_b`. The card names it.
 - Good news needs a whole observation: the container runtime confirmed the isolation, the
   server listed its tools, answered every call and still ran at the end, and recording and
   clean-up worked. For a remote server the session was still open at the end and its list of
@@ -191,12 +191,14 @@ pin before you share it.
   up to 200 file changes per phase, mismatches first, and says how many it leaves out. All
   of them are judged before that. With more than 20,000 in a phase the run is incomplete.
 - A server that declares no tools and has none can still be a whole observation.
-- If names, descriptions, input schemas and hints of the tools match the pin passed with
-  `--pin`, a line under the claims says so.
+- If the tools match the pin passed with `--pin` in every field, a line under the claims says so.
 - A call that returned an error was answered, but doesn't count as exercised. If every
   call returned an error, the observation is not whole.
-- If the server didn't list its tools, lists a tool name twice, or a remote server's list
-  changes during the run, there is no pin.
+- If a list of prompts or resources fails, the observation is not whole.
+- If the server didn't list all its tools, lists a tool name twice, or a remote server's list
+  changes during the run, there is no pin. Tools that were listed still count for mismatches.
+- If an address turns out not to be public during the run, the card keeps what was seen
+  until then, but suggests neither the address nor a rule, and there is no pin.
 - If one declared argument can't be shown, the suggested launch entry has
   `<hidden arguments>` instead of all of them.
 - Errors name only what failed, with an exit code, HTTP status or kind of error. The
@@ -216,8 +218,8 @@ pin before you share it.
 
 A target, pin or output folder that is refused ends the command with 2, and Ctrl-C with 130.
 
-If a card file can't be written, the verdict is still shown, and a run that would have
-ended with 0 ends with 3. It ends with 2 if a link has replaced the output folder.
+If a card file can't be written, the verdict is still shown, and a run that would have ended
+with 0 ends with 3. It ends with 2 if a link or another folder has replaced the output folder.
 
 ## Mismatch rules
 
@@ -246,20 +248,24 @@ home from the start gets a `review`; the card names the files.
 ## Output
 
 By default the files go to `./mcp-audit-trust/<name>-<hash>/`. The hash comes from
-the target without its version, so the same target always gets the same folder. Use
-`--out DIR` to choose another directory.
+the target without its version, so another version gets the same folder. The client entry
+and the permissions on the card use the same `<name>-<hash>`. Use `--out DIR` to choose
+another directory.
 
 - `card.json`: the full card (`schema: mcp-audit.trust-card/2`). `--json`
   also prints it to stdout.
 - `card.html`: a small self-contained page with the main content. All
   server-provided text is escaped.
-- `pin.json`: tool names and descriptions as a card shows them, and SHA-256 hashes of
-  the target and of each original name, description and input schema
-  (`schema: mcp-audit.trust-pin/2`). Only the hashes and the annotations are compared.
-  A pin of another format, or one whose tools don't match its own hash, is refused.
+- `pin.json`: the target, tool names and descriptions as a card shows them, annotation hints,
+  and SHA-256 hashes of the target and of each tool's original name, description, input schema
+  and other fields (`schema: mcp-audit.trust-pin/2`). Only the hashes and the hints are
+  compared. A pin of another format, or one whose tools don't match its own hash, is refused.
 
-Only you can read these files (mode `0600`). Two runs of one target at the same time can leave
-the card of one and the pin of the other.
+On macOS and Linux only you can read these files (mode `0600`); on Windows the folder's
+permissions decide. Two runs of one target at the same time can leave the card of one and the
+pin of the other. The card's `pin_surface_sha256` is the `surface_sha256` of the pin that its
+run made, or `null`. If they agree, the tools are the same; that doesn't show that both files
+come from one run.
 
 The card ends with suggested lines to paste yourself after review:
 
@@ -273,20 +279,26 @@ The card ends with suggested lines to paste yourself after review:
 ## Detecting drift later
 
 Keep the `pin.json` somewhere safe. Rerun with the earlier pin to see tools
-that were added, removed, or changed (description, schema or annotations). A
+that were added, removed, or changed in any field that the server lists for them. A
 server that drops every tool is drift too:
 
 ```sh
-cp ./mcp-audit-trust/server-*/pin.json ./server.pin.json
+cp ./mcp-audit-trust/server-4ff14f6459c2653f/pin.json ./server.pin.json
 mcp-audit trust io.github.owner/server --pin ./server.pin.json
 ```
 
-The file passed to `--pin` is never overwritten. If a card would replace it, also through a
-link, the command ends with 2 before anything starts. Every output is a new file that
-takes the place of the old one, so nothing is written through a link. The output folder
-itself can't be a link either; that also ends with 2. If the `--pin` file is the `pin.json` in the
-output directory, the new surface is written to `pin.new.json` instead, so a
-drifted surface never quietly becomes the next baseline.
+If an output would replace the file passed to `--pin`, also through a link, the command ends
+with 2 before anything starts, and it checks again before it writes. If that file is the
+`pin.json` in the output directory, the new surface is written to `pin.new.json`, so the
+baseline stays.
+
+Every output is a new file that takes the place of the old one, so nothing is written through a
+link in the folder. The output folder itself can't be a link, and one that exists at the start
+must stay the same. Both are checked at the start and before each file; if one changed, the
+command ends with 2 and writes no more.
+
+If a run makes no pin, a `pin.json` that is still in the folder is from an earlier run, and
+the output says so.
 
 ## Limits
 
