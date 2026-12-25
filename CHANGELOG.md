@@ -9,19 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `inspect` and `check` now read Codex servers from `~/.codex/config.toml` and its
-  `*.config.toml` profile files, and Claude Desktop extension servers from
-  `Claude Extensions/*/manifest.json`. Profile servers are marked as not always on,
-  and an extension switched off in its settings is marked disabled. `--connect-all`
-  does not connect to either source unless you add `--connect-sources`; a server
-  declared off is never started. `scan`, `watch` and the MCP server are unchanged.
-  New JSON fields on `inspect` servers: `always_on`, `profile`, `enabled`.
-  The "Unsupported source: Codex" line is gone.
-- `inspect` and `check` take `--from-claude-cli` (runs `claude mcp list` in an empty folder, so
-  Claude Code does not start user, plugin or managed stdio servers) and `--running` (reads the
-  process table with `ps`). What they find is listed as "seen" servers. Seen servers have no
-  launch config, are never passed to the scanner and are never connected to. Command lines are
-  redacted before anything is printed. `run_scan` now refuses anything that is not a `ServerConfig`.
+- `inspect`, `check` and `checkup` now read two more sources unless `--config` names one file:
+  Codex servers from `~/.codex/config.toml` and its `*.config.toml` profile files, and Claude
+  Desktop extension servers from `Claude Extensions/*/manifest.json`.
+  Profile servers are marked as not always on, switched-off servers as disabled. A Codex or
+  extension server that its source switches off is never started, and a switch that cannot be
+  read counts as off. A file, folder or entry that is left out is reported.
+  `--connect-all` connects to these sources only with the new `--connect-sources`, and never to
+  an extension whose launch holds a `${...}` placeholder. `scan`, `watch`, `discover` and the MCP
+  server do not read the new sources; `discover` and `watch` refuse them as a client.
+  `inspect --json` servers gain `always_on`, `profile` and `enabled`.
+- `inspect`, `check` and `checkup` take `--from-claude-cli` (runs `claude mcp list`) and
+  `--running` (runs `ps`). Both are off unless given. `claude mcp list` may start and contact the
+  servers of Claude Code. What they find is listed as "seen": a name, the source and whether a
+  known client started it. No part of a command line is kept except a recognized package or
+  server name. A process that mentions MCP in another form is listed as "(unnamed)". Lines that
+  were not understood or went over a limit are counted. Seen servers are never passed to the
+  scanner and never connected to; `run_scan` refuses anything that is not a `ServerConfig`.
+  See `docs/SOURCES.md`.
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
   install it. `TARGET` is an MCP Registry name, an npm or PyPI package, or a
   remote URL. It resolves `server.json` and checks its namespace and package
@@ -51,6 +56,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Policy results can change on upgrade.** `inspect`, `check` and `checkup` now read Codex and
+  Claude Desktop extension servers by default. Those servers, switched-off ones included, count
+  for `allow_servers`, for configuration-health findings and for exit codes. To keep the earlier
+  set, name the clients: `--client claude_code --client claude_desktop --client cursor
+  --client vscode --client windsurf`.
+- `check --connect --server ID` is now blocked only by diagnostics of that server's own client,
+  not by another client's broken file.
 - **Breaking behavior:** MCP `serve` lookup tools no longer connect to servers
   by default. Static results include a coverage warning. Pass `connect=true`
   to restore live probing of workstation-scope servers, which can start

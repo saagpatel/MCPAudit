@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+from collections import Counter
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -98,13 +99,14 @@ def _source_options(command: Callable[P, T]) -> Callable[P, T]:
         click.option(
             "--from-claude-cli",
             is_flag=True,
-            help="Also list servers from `claude mcp list` (runs that program in an empty folder). "
-            "List only: never connected.",
+            help="Also list servers from `claude mcp list`. Runs that program, which may start and "
+            "contact servers of Claude Code. What it finds is listed only.",
         ),
         click.option(
             "--running",
             is_flag=True,
-            help="Also list MCP servers found in the process table (runs ps). List only: never connected.",
+            help="Also list running processes that mention MCP (runs ps). Prints a name or a count, never "
+            "a command line. List only: never connected.",
         ),
         click.option("--details", is_flag=True, help="Show full findings and source coverage."),
     ):
@@ -190,7 +192,8 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
         click.option(
             "--connect-sources",
             is_flag=True,
-            help="Also connect to Codex and Claude extension servers with --connect-all.",
+            help="With --connect-all, also connect to Codex servers and to those extension servers whose "
+            "manifest holds no ${...} placeholder (most hold one).",
         ),
         click.option("--skip-connect", is_flag=True, hidden=True),
         click.option("--config-only", is_flag=True, hidden=True),
@@ -211,13 +214,10 @@ def _print_sightings(out: Console, result: SightingResult) -> None:
     """List sightings. They are never passed to a scan, so they are never connected."""
     for error in result.errors:
         out.print(terminal_safe(f"Warning: {error}"))
-    for item in result.sightings:
-        managed = (
-            "" if item.host_managed is None else (" | host-managed" if item.host_managed else " | standalone")
-        )
-        out.print(
-            terminal_safe(f"seen ({item.origin}): {item.name} | {item.transport} | {item.launch}{managed}")
-        )
+    for item, count in Counter(result.sightings).items():
+        notes = f" | {count} processes" if count > 1 else ""
+        notes += " | started by a known client" if item.host_managed else ""
+        out.print(terminal_safe(f"seen ({item.origin}): {item.name} | {item.transport}{notes}"))
     if result.sightings:
         out.print("Seen servers are listed only; they are never connected to.")
 
@@ -352,6 +352,8 @@ def check(
     connecting = connect or connect_all
     if connect_project_configs and not connecting:
         raise click.UsageError("--connect-project-configs requires --connect or --connect-all.")
+    if connect_sources and not connecting:
+        raise click.UsageError("--connect-sources requires --connect or --connect-all.")
     if skip_connect and connecting:
         raise click.UsageError("--skip-connect cannot be combined with --connect or --connect-all.")
     if scan_compatible_sources and (
@@ -508,9 +510,11 @@ def check(
         _print_sightings(out, sightings)
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
-            if len(selected) != 1 or sources.errors:
+            # Another client's broken file says nothing about the selected server.
+            if len(selected) != 1 or any(error.client == selected[0].client for error in sources.errors):
                 raise ValueError(
-                    "Selection must match exactly one server with no config diagnostics. Use inspect."
+                    "Selection must match exactly one server with no config diagnostics for its client. "
+                    "Use inspect."
                 )
             servers = selected
             out.print(terminal_safe(f"Connecting to {server_id} from {servers[0].config_path}."))
