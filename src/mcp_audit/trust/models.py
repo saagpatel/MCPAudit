@@ -124,6 +124,10 @@ class ToolSummary(BaseModel):
     injection: list[str] = Field(default_factory=list)
     exercised: bool = False
     skip_reason: str | None = None
+    # Hashes of the full text and input shape, so a later comparison sees changes past the
+    # shortened description. Optional: cards from older versions have none.
+    description_sha256: str | None = None
+    input_schema_sha256: str | None = None
 
 
 class Observation(BaseModel):

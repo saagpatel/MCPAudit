@@ -73,7 +73,7 @@ def html(diffs: list[TrustDiff], skipped: list[tuple[str, str]] | None = None) -
         '<meta name=viewport content="width=device-width,initial-scale=1">'
         f"<title>Trust diff</title><style>{_CSS}</style>{_GREY}</head><body><main>"
         "<h1>What the update changed</h1>"
-        f"<div class=verdict v-review><b>{escape(note)}</b></div>"
+        f'<div class="verdict v-review"><b>{escape(note)}</b></div>'
         + "\n".join(body)
         + "<p class=note>Experimental. File reads are not recorded; only tools declared read-only "
         "run, with made-up inputs.</p></main></body></html>"
