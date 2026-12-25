@@ -7,6 +7,10 @@ are built from the approved ``inputs.commit``, which can be older. This predicat
 as separate resolved dependencies so a verifier can tell the source from the controls, and
 binds the approved manifest digest and the run that built the bytes. Standard library only;
 every value comes from the environment and is validated before it is written.
+
+GitHub's attestation API refuses a predicate whose first resolved dependency is not the ref and
+commit in the signing certificate, which are those of the current run. On a resume that commit
+is neither the release commit nor the original controls, so it gets an entry of its own.
 """
 
 from __future__ import annotations
@@ -47,6 +51,7 @@ def build_predicate(env: dict[str, str]) -> dict[str, object]:
     version = _require(env, "RELEASE_VERSION", VERSION)
     release_commit = _require(env, "RELEASE_COMMIT", COMMIT)
     control_sha = _require(env, "CONTROL_SHA", COMMIT)
+    signing_sha = _require(env, "GITHUB_SHA", COMMIT)
     manifest_sha256 = _require(env, "MANIFEST_SHA256", SHA256)
     build_run_id = _require(env, "BUILD_RUN_ID", RUN_ID)
     run_id = _require(env, "GITHUB_RUN_ID", RUN_ID)
@@ -72,6 +77,12 @@ def build_predicate(env: dict[str, str]) -> dict[str, object]:
             },
             "resolvedDependencies": [
                 {
+                    "uri": f"git+{repo_url}@{workflow['ref']}",
+                    "name": "signing-workflow",
+                    "digest": {"gitCommit": signing_sha},
+                    "annotations": {"role": "commit of the run that signed; GitHub requires it first"},
+                },
+                {
                     "uri": f"git+{repo_url}",
                     "name": "release-source",
                     "digest": {"gitCommit": release_commit},
@@ -86,7 +97,7 @@ def build_predicate(env: dict[str, str]) -> dict[str, object]:
             ],
         },
         "runDetails": {
-            "builder": {"id": "https://github.com/actions/runner/github-hosted"},
+            "builder": {"id": f"{server}/{workflow[0]}"},
             "metadata": {"invocationId": f"{repo_url}/actions/runs/{run_id}/attempts/{attempt}"},
             "byproducts": [{"name": "release-manifest.json", "digest": {"sha256": manifest_sha256}}],
         },
@@ -103,8 +114,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"::error::{exc}", file=sys.stderr)
         return 1
     args.output.write_text(json.dumps(predicate, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"provenance predicate: release-source {predicate_commit(predicate, 'release-source')}")
-    print(f"provenance predicate: release-controls {predicate_commit(predicate, 'release-controls')}")
+    for name in ("signing-workflow", "release-source", "release-controls"):
+        print(f"provenance predicate: {name} {predicate_commit(predicate, name)}")
     return 0
 
 
