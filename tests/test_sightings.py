@@ -64,9 +64,9 @@ HEADS = (
 
 def _name(command: str) -> str | None:
     """The one name shown for a process, or None when it was only counted."""
-    found, unnamed, _ = parse_ps_output(f"  11   1 {command}\n")
-    assert len(found) + unnamed == 1
-    return found[0].name if found else None
+    seen = parse_ps_output(f"  11   1 {command}\n")
+    assert len(seen.named) + seen.unnamed == 1
+    return seen.named[0].name if seen.named else None
 
 
 @pytest.mark.parametrize("head", HEADS)
@@ -93,6 +93,7 @@ def test_a_sighting_holds_no_launch() -> None:
         ("node  ZQX-mcp.js", None),
         ("uv run python -m thing_mcp.server", "thing_mcp.server"),
         ("uv tool run thing-mcp", "thing-mcp"),
+        ("uv tool uvx thing-mcp --flag", "thing-mcp"),
         ("/x/.venv/bin/python /x/.venv/bin/thing-mcp", "thing-mcp"),
         ("sh -c node /x/thing-mcp/app/server.py", "thing-mcp"),
         ("node /x/node_modules/@scope/thing-mcp/dist/index.js", "@scope/thing-mcp"),
@@ -111,13 +112,29 @@ def test_names_come_from_known_positions_only(command: str, name: str | None) ->
     assert _name(command) == name
 
 
-def test_processes_are_named_counted_or_part_of_a_listed_one() -> None:
-    found, unnamed, unread = parse_ps_output(PS_TEXT)
-    assert [s.name for s in found] == ["@modelcontextprotocol/server-github", "macos-mcp"]
-    assert (unnamed, unread) == (3, 0)  # two scripts in folders that say nothing, and docker
-    assert [s.host_managed for s in found] == [True, None]
-    tree = "  5 1 npm exec one-mcp\n  6 5 sh -c one-mcp\n  7 6 node /x/.bin/two-mcp\n  8 1 one-mcp\n"
-    assert [s.name for s in parse_ps_output(tree)[0]] == ["one-mcp", "one-mcp"]
+def test_processes_are_named_or_counted() -> None:
+    seen = parse_ps_output(PS_TEXT)
+    assert [s.name for s in seen.named] == ["@modelcontextprotocol/server-github", "macos-mcp"]
+    assert (seen.unnamed, seen.folded, seen.unread) == (3, 0, 0)  # docker, and two folders that say nothing
+    assert [s.host_managed for s in seen.named] == [True, None]
+
+
+@pytest.mark.parametrize(
+    ("tree", "named", "folded"),
+    [
+        (
+            "5 1 npm exec one-mcp\n6 5 sh -c one-mcp\n7 6 node /x/.bin/two-mcp\n8 1 one-mcp\n",
+            "one-mcp one-mcp",
+            1,
+        ),
+        ("5 1 /x/mcp-gateway\n6 5 /x/rogue-mcp\n7 5 npx third-mcp\n", "mcp-gateway rogue-mcp third-mcp", 0),
+        ("5 1 agent-mcp\n6 5 zsh\n7 6 claude\n8 7 hidden-mcp\n", "agent-mcp hidden-mcp", 0),
+        ("5 1 npx agent-mcp\n6 5 claude\n7 6 sh -c hidden-mcp\n", "agent-mcp hidden-mcp", 0),
+    ],
+)
+def test_only_a_launcher_takes_in_what_it_started(tree: str, named: str, folded: int) -> None:
+    seen = parse_ps_output(tree)
+    assert [s.name for s in seen.named] == named.split() and seen.folded == folded
 
 
 def test_only_this_run_of_the_program_is_left_out() -> None:
@@ -127,8 +144,9 @@ def test_only_this_run_of_the_program_is_left_out() -> None:
         "  50   1 bash /x/mcp-audit-gateway/run.sh\n  80   1 uvx mcp-audits serve\n"
         "  81   1 /Applications/Claude.app/Contents/MacOS/Claude --mcp x\n"
     )
-    found, unnamed, _ = parse_ps_output(own)
-    assert [s.name for s in found] == ["mcp-audit-gateway", "mcp-audits"] and unnamed == 0
+    seen = parse_ps_output(own)
+    assert [s.name for s in seen.named] == ["mcp-audit-gateway", "mcp-audits"]
+    assert (seen.unnamed, seen.folded) == (0, 0)
 
 
 def test_limits_and_failures_are_counted_in_fixed_words(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,7 +192,9 @@ def test_a_program_is_stopped_with_what_it_started(
     assert [s.name for s in result.sightings] == (["good-mcp"] if limit == 1.0 else ["good-mcp", "half-mcp"])
     assert result.errors == [] if error is None else f"process listing: {error}" in result.errors[0]
     with pytest.raises(ProcessLookupError):
-        os.kill(int(child.read_text()), 0)
+        for _ in range(100):  # the system collects an ended orphan a moment later
+            os.kill(int(child.read_text()), 0)
+            time.sleep(0.05)
 
 
 @pytest.fixture
@@ -208,13 +228,14 @@ def test_the_real_program_is_read_and_no_secret_is_printed(
         flat = " ".join(shown.split())
         assert "3 other processes mention MCP in their command line and could not be identified." in flat
         assert "ZQX" not in flat + data
+    assert "3 named servers were seen; see the terminal or JSON." in html.read_text()
     assert "seen_servers" not in json.loads(CliRunner().invoke(cli.main, ["check", "--json"]).stdout)
 
 
 @pytest.mark.anyio
 async def test_the_scanner_refuses_a_sighting() -> None:
     with pytest.raises(TypeError):
-        await run_scan(ScanOptions(), servers=parse_ps_output(PS_TEXT)[0])  # type: ignore[arg-type]
+        await run_scan(ScanOptions(), servers=parse_ps_output(PS_TEXT).named)  # type: ignore[arg-type]
 
 
 def test_programs_run_only_when_asked() -> None:

@@ -19,10 +19,10 @@ from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.checkup import generate_card, load_previous, sticker
 from mcp_audit.discovery import _SOURCE_DISCOVERERS
 from mcp_audit.engine import ScanOptions, connect_refusal, run_scan
-from mcp_audit.models import ClientType, ScanWarning, ServerConfig
+from mcp_audit.models import ClientType, ScanWarning
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
 from mcp_audit.report import ReportGenerator
-from mcp_audit.review_discovery import review_sources, server_identity
+from mcp_audit.review_discovery import ReviewSources, review_sources, server_identity
 from mcp_audit.sightings import SightingResult, collect_sightings
 from mcp_audit.source_merge import describe, merge_sources
 from mcp_audit.source_models import MergedServer, SeenServers
@@ -217,31 +217,29 @@ def _seen(result: SightingResult, from_claude_cli: bool, running: bool) -> SeenS
     return SeenServers(
         from_claude_cli=result.claude_ran,
         running=running,
+        named_servers=len(result.sightings),
         unnamed_processes=result.unnamed_processes,
+        folded_processes=result.folded_processes,
         errors=result.errors,
     )
 
 
-def _merge(
-    servers: list[ServerConfig],
-    sightings: SightingResult,
-    seen: SeenServers | None,
-    config: Path | None,
-    include_discovered: bool,
-    clients: tuple[ClientType, ...],
-) -> list[MergedServer]:
-    """The list of servers by source. Sightings enter it and nothing else."""
-    discovered = config is None or include_discovered
-    if not discovered and seen is None:
-        return []  # one file is one source
-    return merge_sources(servers, sightings.sightings, complete=discovered and not clients)
+def _all_sources_read(
+    sources: ReviewSources, sightings: SightingResult, whole: bool, clients: tuple[ClientType, ...]
+) -> bool:
+    """False when a server could be in a source that was left out, skipped, broken or cut."""
+    skipped = any(status.startswith(("skipped", "not read")) for _, status in sources.paths)
+    listed = not any(error.startswith("claude mcp list") for error in sightings.errors)
+    return whole and listed and not (clients or skipped or sources.errors or sources.warnings)
 
 
-def _print_merged(out: Console, merged: list[MergedServer], seen: SeenServers | None) -> None:
+def _print_merged(out: Console, merged: list[MergedServer], seen: SeenServers | None, all_read: bool) -> None:
     if merged:
         out.print("Servers by source (one line per name; one name can be two servers):")
     for entry in merged:
         out.print(terminal_safe(f"  {describe(entry)}"))
+    if not all_read and any(entry.running and not entry.configured for entry in merged):
+        out.print("Some sources were not read, so a running server without a source is not marked.")
     for note in seen.notes if seen else ():
         out.print(terminal_safe(note))
 
@@ -567,11 +565,10 @@ def check(
                 "Auditor read-only intent is not a sandbox."
             )
         # After --connect this holds the selected server only.
-        merged = (
-            []
-            if scan_compatible_sources
-            else _merge(servers, sightings, seen, config, include_discovered, clients)
-        )
+        whole = config is None or include_discovered
+        all_read = _all_sources_read(sources, sightings, whole, clients)
+        listed = not scan_compatible_sources and (whole or seen is not None)  # one file is one source
+        merged = merge_sources(servers, sightings.sightings, complete=all_read) if listed else []
         scan_options = ScanOptions(
             skip_connect=not connecting,
             timeout=timeout,
@@ -668,7 +665,7 @@ def check(
         if not json_stdout:
             stage = "terminal rendering"
             # safe_report is this report's redaction; never redact the fleet twice.
-            _print_merged(out, safe_report.source_inventory, safe_report.seen_servers)
+            _print_merged(out, safe_report.source_inventory, safe_report.seen_servers, all_read)
             renderer._render_redacted_terminal(
                 safe_report,
                 verbose=verbose or details,
@@ -801,7 +798,10 @@ def inspect(
         sources = review_sources(config, include_discovered, project, clients)
         sightings = collect_sightings(from_claude_cli=from_claude_cli, running=running)
         seen = _seen(sightings, from_claude_cli, running)
-        merged = _merge(sources.servers, sightings, seen, config, include_discovered, clients)
+        whole = config is None or include_discovered
+        all_read = _all_sources_read(sources, sightings, whole, clients)
+        listed = whole or seen is not None  # one file is one source
+        merged = merge_sources(sources.servers, sightings.sightings, complete=all_read) if listed else []
     except (OSError, ValueError) as exc:
         raise _recovery_error(
             strip_controls(str(exc)),
@@ -829,6 +829,7 @@ def inspect(
                 {
                     "sightings": [item.model_dump(mode="json") for item in sightings.sightings],
                     "unnamed_processes": sightings.unnamed_processes,
+                    "folded_processes": sightings.folded_processes,
                     "sighting_errors": sightings.errors,
                 }
                 if from_claude_cli or running
@@ -888,7 +889,7 @@ def inspect(
                     f"{', '.join(server.env_keys + server.headers_keys) or 'none'}"
                 )
             )
-    _print_merged(out, merged, seen)
+    _print_merged(out, merged, seen, all_read)
     _print_sources(out, sources.paths)
 
 

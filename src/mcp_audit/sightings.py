@@ -10,6 +10,7 @@ text, never the output that failed.
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import selectors
@@ -50,6 +51,7 @@ class SightingResult:
     sightings: list[Sighting] = field(default_factory=list)
     claude_ran: bool = False
     unnamed_processes: int = 0  # they mention MCP in their command line and could not be identified
+    folded_processes: int = 0  # part of a listed launcher, but with another name
     errors: list[str] = field(default_factory=list)
 
 
@@ -142,11 +144,8 @@ _PACKAGE = re.compile(r"(?:@[\w.-]+/)?\w[\w.-]*(?=$|@|==|\[)")
 _PYTHON = re.compile(r"python[\d.]*")
 _SHELLS = {"sh", "bash", "zsh", "dash"}
 _OWN_NAMES = {"mcp-audit", "mcp-audits"}
-_PACKAGE_RUNNERS: dict[str, list[str]] = {
-    "npx": [],
-    "bunx": [],
-    "pnpx": [],
-    "uvx": [],
+_PACKAGE_RUNNERS: dict[str, list[str]] = {name: [] for name in ("npx", "bunx", "pnpx", "uvx")}
+_PACKAGE_RUNNERS |= {
     "npm": ["exec"],
     "pnpm": ["dlx"],
     "yarn": ["dlx"],
@@ -210,10 +209,19 @@ def process_name(command: str) -> str | None:
     return name if name and len(name) <= MAX_NAME_CHARS else None
 
 
-def launch_name(argv: list[str]) -> str | None:
-    """The name `process_name` would show for a configured command and its arguments."""
-    name = _name_in(argv[:16])
-    return redact_text(name) if name and len(name) <= MAX_NAME_CHARS else None
+def launch_names(argv: list[str]) -> set[str]:
+    """The names a configured command can show in the process table."""
+    if argv and argv[0].rsplit("/", 1)[-1] == "env":
+        argv = list(itertools.dropwhile(lambda word: "=" in word, argv[1:]))
+    forms = [argv]
+    for index, word in enumerate(argv[:16]):
+        if word in ("--directory", "--project"):  # uv: the program comes after it
+            forms.append(argv[:index] + argv[index + 2 :])
+        elif word == "--from":  # uvx --from PACKAGE PROGRAM: either can show
+            forms.append(argv[index + 2 :])
+    # Joined as ps joins them, so both sides follow the same rules.
+    names = {process_name(" ".join(form)) for form in forms}
+    return {redact_text(name) for name in names if name}
 
 
 def _name_in(words: list[str]) -> str | None:
@@ -228,11 +236,13 @@ def _name_in(words: list[str]) -> str | None:
             if rest and rest[0] in _PACKAGE_FLAGS.get(base, _NPM_PACKAGE_FLAGS):
                 rest = rest[1:]
             return _package_name(rest[0]) if rest else None
-        if base == "uv" and rest[:1] == ["run"]:
+        if base == "uv" and rest[:2] == ["tool", "uvx"]:
+            words = rest[1:]  # how a running uvx shows itself
+        elif base == "uv" and rest[:1] == ["run"]:
             words = rest[1:]
         elif base == "uv" and rest[:1] == ["--directory"] and rest[2:3] == ["run"]:
             words = rest[3:]
-        elif base in _SHELLS and rest[:1] == ["-c"]:
+        elif base in _SHELLS and rest[:1] in (["-c"], ["-lc"]):
             words = rest[1:]
         elif _PYTHON.fullmatch(base) and (rest := _after_flags(rest, _PYTHON_FLAGS))[:1] == ["-m"]:
             module = rest[1] if len(rest) > 1 else ""
@@ -294,34 +304,54 @@ def _own_pids(table: Table) -> set[str]:
     return own
 
 
-def parse_ps_output(text: str) -> tuple[list[Sighting], int, int]:
-    """Named processes, how many mention MCP without a certain name, and how many rows were not understood.
+def _started_for(pid: str, names: dict[str, str | None], table: Table) -> str | None:
+    """The name of the listed launcher this process runs for, seen through launchers only.
+
+    Any other program, an MCP gateway or a client included, starts servers of its own.
+    """
+    for parent in _parents(pid, table):
+        if not _is_launcher(table[parent][1]):
+            return None
+        if name := names.get(parent):
+            return name
+    return None
+
+
+@dataclass
+class Processes:
+    named: list[Sighting] = field(default_factory=list)
+    unnamed: int = 0
+    folded: int = 0
+    unread: int = 0
+
+
+def parse_ps_output(text: str) -> Processes:
+    """Sort the processes that mention MCP into named, unnamed and folded into a listed launcher.
 
     One row is one process: ps on macOS prints a line break in an argument as ``\\012``.
     """
     table: Table = {}
-    unread = 0
+    result = Processes()
     for line in text.split("\n"):
         row = _PID_ROW.fullmatch(line)
         if row and row.group(1) not in table:
             table[row.group(1)] = (row.group(2), row.group(3))
         elif line.strip():
-            unread += 1
+            result.unread += 1
     if not table:
         raise ValueError("process listing had no rows")
     own = _own_pids(table)
-    mentions = {p: process_name(c) for p, (_, c) in table.items() if p not in own and _mentions_mcp(c)}
-    found: list[Sighting] = []
-    unnamed = 0
-    for pid, name in mentions.items():
-        if any(mentions.get(parent) for parent in _parents(pid, table)):
-            continue  # part of a server that is listed: `npx` starts a shell, which starts the script
-        if name:
+    names = {p: process_name(c) for p, (_, c) in table.items() if p not in own and _mentions_mcp(c)}
+    for pid, name in names.items():
+        launcher = _started_for(pid, names, table)
+        if launcher:  # `npx` starts a shell, which starts the script: one server
+            result.folded += name != launcher
+        elif name:
             managed = _host_managed(pid, table)
-            found.append(Sighting(name=redact_text(name), origin="process", host_managed=managed))
+            result.named.append(Sighting(name=redact_text(name), origin="process", host_managed=managed))
         elif not _HOST.match(table[pid][1]):  # a known client is not a server
-            unnamed += 1
-    return found, unnamed, unread
+            result.unnamed += 1
+    return result
 
 
 def _run_ps() -> ProgramOutput:
@@ -341,10 +371,12 @@ def collect_sightings(
     if running:
         output = (ps_runner or _run_ps)()
         try:
-            found, result.unnamed_processes, unread = parse_ps_output(output.text)
+            seen = parse_ps_output(output.text)
         except ValueError:
-            found, unread = [], None
-        _record(result, "process listing", output, found, unread)
+            _record(result, "process listing", output, [], None)
+        else:
+            result.unnamed_processes, result.folded_processes = seen.unnamed, seen.folded
+            _record(result, "process listing", output, seen.named, seen.unread)
     if from_claude_cli:
         from mcp_audit.claude_list import parse_claude_mcp_list, run_claude_mcp_list
 
@@ -353,8 +385,9 @@ def collect_sightings(
         try:
             found, unread = parse_claude_mcp_list(output.text)
         except ValueError:
-            found, unread = [], None
-        _record(result, "claude mcp list", output, found, unread)
+            _record(result, "claude mcp list", output, [], None)
+        else:
+            _record(result, "claude mcp list", output, found, unread)
     return result
 
 

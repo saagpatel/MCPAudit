@@ -14,8 +14,8 @@ from pathlib import PurePath
 
 from mcp_audit.models import ServerConfig
 from mcp_audit.redaction import redact_text
-from mcp_audit.sightings import Sighting, launch_name
-from mcp_audit.source_models import MergedServer, SourceRef
+from mcp_audit.sightings import Sighting, launch_names
+from mcp_audit.source_models import MayBe, MergedServer, SourceRef
 
 
 def merge_sources(
@@ -23,11 +23,11 @@ def merge_sources(
 ) -> list[MergedServer]:
     """Group configured servers and sightings by exact name, ordered by name.
 
-    ``complete`` is False when ``--config`` or ``--client`` left sources out; then a
-    missing name says nothing.
+    ``complete`` is False when some source was left out or not read; then a missing
+    name says nothing.
     """
     groups: dict[object, MergedServer] = {}
-    started_as: dict[str, set[str]] = {}
+    started_as: dict[str, dict[str, bool]] = {}  # program name: entries, and whether all are off
     for server in servers:
         ref = SourceRef(
             kind=server.client.value,
@@ -37,9 +37,10 @@ def merge_sources(
         )
         name = redact_text(server.name)
         groups.setdefault(server.name, MergedServer(name=name)).sources.append(ref)
-        launch = launch_name([server.command or "", *server.args])
-        if launch:
-            started_as.setdefault(launch, set()).add(name)
+        off = server.enabled is False
+        for launch in launch_names([server.command or "", *server.args]):
+            entries = started_as.setdefault(launch, {})
+            entries[name] = off and entries.get(name, True)
     for index, sighting in enumerate(sightings):
         # Two hidden names are not known to be one.
         key = index if "<redacted>" in sighting.name else sighting.name
@@ -56,21 +57,29 @@ def merge_sources(
         entry.configured = any(ref.enabled is not False for ref in named)
         if entry.running and not entry.configured:
             if not named:
-                entry.may_be = sorted(started_as.get(entry.name, ()))
+                entries = started_as.get(entry.name, {})
+                entry.may_be = [MayBe(name=name, switched_off=entries[name]) for name in sorted(entries)]
             if complete and not entry.may_be:
-                entry.note = "switched off in every source that has this name" if named else NO_SOURCE
+                entry.note = "switched_off" if named else "no_source"
     return sorted(groups.values(), key=lambda entry: (entry.name.lower(), entry.name))
 
 
-NO_SOURCE = "no source has this name"
+_NOTES = {
+    "no_source": "no source has this name",
+    "switched_off": "switched off in every source that has this name",
+}
 
 
 def describe(entry: MergedServer) -> str:
     """One terminal line. Config files show their file name only."""
     places = ", ".join(_place(ref) for ref in entry.sources)
     if entry.may_be:
-        return f"{entry.name}: {places}  [may be {', '.join(f'`{name}`' for name in entry.may_be)}]"
-    return f"{entry.name}: {places}" + (f"  [running, {entry.note}]" if entry.note else "")
+        names = ", ".join(
+            f"`{item.name}`" + (", which is switched off" if item.switched_off else "")
+            for item in entry.may_be
+        )
+        return f"{entry.name}: {places}  [may be {names}]"
+    return f"{entry.name}: {places}" + (f"  [running, {_NOTES[entry.note]}]" if entry.note else "")
 
 
 def _place(ref: SourceRef) -> str:

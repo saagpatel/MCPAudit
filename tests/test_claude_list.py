@@ -30,12 +30,13 @@ def test_claude_list_transports_and_statuses() -> None:
     assert unread == 0 and [s.transport for s in found] == kinds
     odd = (
         "a: x - \x1b[32m✓\x1b[0m Connected\nb: x - ⚠\ufe0f Something new: 3\n"
-        "c: x - ✗ Failed: timeout\nd: x - ○ Disabled\ne: x - - Disabled\n"
+        "c: x - ✗ Failed: timeout\nd: x - ○ Disabled\ne: x - - Disabled\nf: x - ✗ Failed, tool disabled\n"
     )
     found, unread = parse_claude_mcp_list(odd)
     assert [(s.name, s.enabled) for s in found] == [
         *((name, None) for name in "abc"),
         *((name, False) for name in "de"),
+        ("f", None),
     ]
     assert unread == 0
     two_part = (

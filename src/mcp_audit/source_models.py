@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 CLAUDE_LIST_NOTE = (
@@ -10,11 +12,16 @@ CLAUDE_LIST_NOTE = (
 
 
 class SeenServers(BaseModel):
-    """What looking for seen servers did. None of it is a finding, so it changes no grade or estimate."""
+    """Counts and problems from looking for seen servers; the names are listed elsewhere.
+
+    None of it is a finding, so it changes no grade or estimate.
+    """
 
     from_claude_cli: bool = False  # `claude mcp list` ran
     running: bool = False  # `ps` ran
+    named_servers: int = 0
     unnamed_processes: int = 0
+    folded_processes: int = 0  # part of a listed launcher, but with another name
     errors: list[str] = Field(default_factory=list)
 
     @property
@@ -25,6 +32,11 @@ class SeenServers(BaseModel):
             notes.append(
                 f"{self.unnamed_processes} other processes mention MCP in their command line and could "
                 "not be identified. Many may not be servers."
+            )
+        if self.folded_processes:
+            notes.append(
+                f"{self.folded_processes} processes with another name run under a listed launcher and count "
+                "as part of it."
             )
         return notes + [f"Incomplete: {error}." for error in self.errors]
 
@@ -40,6 +52,13 @@ class SourceRef(BaseModel):
     count: int = 1  # processes, or lines of `claude mcp list`, that this stands for
 
 
+class MayBe(BaseModel):
+    """A configured entry that starts a program of the running server's name."""
+
+    name: str
+    switched_off: bool = False
+
+
 class MergedServer(BaseModel):
     """A server name and every source that has it. Two servers can share one name."""
 
@@ -47,5 +66,5 @@ class MergedServer(BaseModel):
     sources: list[SourceRef] = Field(default_factory=list)
     configured: bool = False  # a settings file or Claude Code's own list has it, not switched off
     running: bool = False
-    may_be: list[str] = Field(default_factory=list)  # configured names that start a program of this name
-    note: str | None = None  # fixed text about a running server that nothing configured explains
+    may_be: list[MayBe] = Field(default_factory=list)
+    note: Literal["no_source", "switched_off"] | None = None  # a running server that nothing explains

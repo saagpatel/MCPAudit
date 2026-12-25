@@ -1235,6 +1235,25 @@
       "title": "LLMAnalysisSummary",
       "type": "object"
     },
+    "MayBe": {
+      "description": "A configured entry that starts a program of the running server's name.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "switched_off": {
+          "default": false,
+          "title": "Switched Off",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "MayBe",
+      "type": "object"
+    },
     "MergedServer": {
       "description": "A server name and every source that has it. Two servers can share one name.",
       "properties": {
@@ -1261,7 +1280,7 @@
         },
         "may_be": {
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/MayBe"
           },
           "title": "May Be",
           "type": "array"
@@ -1269,6 +1288,10 @@
         "note": {
           "anyOf": [
             {
+              "enum": [
+                "no_source",
+                "switched_off"
+              ],
               "type": "string"
             },
             {
@@ -2464,7 +2487,7 @@
       "type": "object"
     },
     "SeenServers": {
-      "description": "What looking for seen servers did. None of it is a finding, so it changes no grade or estimate.",
+      "description": "Counts and problems from looking for seen servers; the names are listed elsewhere.\n\nNone of it is a finding, so it changes no grade or estimate.",
       "properties": {
         "from_claude_cli": {
           "default": false,
@@ -2476,9 +2499,19 @@
           "title": "Running",
           "type": "boolean"
         },
+        "named_servers": {
+          "default": 0,
+          "title": "Named Servers",
+          "type": "integer"
+        },
         "unnamed_processes": {
           "default": 0,
           "title": "Unnamed Processes",
+          "type": "integer"
+        },
+        "folded_processes": {
+          "default": 0,
+          "title": "Folded Processes",
           "type": "integer"
         },
         "errors": {

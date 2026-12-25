@@ -63,9 +63,9 @@ def test_a_configured_server_that_runs_gives_no_alarm(home: Path) -> None:
             "github": ([], None),
             "remote": ([], None),
             "personal-ops": ([], None),
-            "personal-ops-mcp": (["personal-ops"], None),
-            "@modelcontextprotocol/server-github": (["github"], None),
-            "@acme-private/payroll-mcp": ([], "no source has this name"),
+            "personal-ops-mcp": ([{"name": "personal-ops", "switched_off": False}], None),
+            "@modelcontextprotocol/server-github": ([{"name": "github", "switched_off": False}], None),
+            "@acme-private/payroll-mcp": ([], "no_source"),
         }
     text = " ".join(CliRunner().invoke(cli.main, ["inspect", "--running"]).output.split())
     assert "server-github: process [may be `github`]" in text
@@ -98,7 +98,51 @@ def test_left_out_sources_give_no_note(home: Path, tmp_path: Path) -> None:
     for narrow in (["--client", "cursor"], ["--config", str(config)]):
         assert {note for _, note in _notes(_json("check", "--running", *narrow)).values()} == {None}
     whole = _json("check", "--running", "--config", str(config), "--include-discovered")
-    assert _notes(whole)["@acme-private/payroll-mcp"][1] == "no source has this name"
+    assert _notes(whole)["@acme-private/payroll-mcp"][1] == "no_source"
+
+
+@pytest.mark.parametrize("gap", ["broken file", "other project", "unread layer", "failed list"])
+def test_a_source_that_was_not_read_gives_no_note(
+    home: Path, monkeypatch: pytest.MonkeyPatch, gap: str
+) -> None:
+    if gap == "broken file":
+        (home / ".cursor").mkdir()
+        (home / ".cursor" / "mcp.json").write_text("{broken")
+    elif gap == "other project":
+        config = json.loads((home / ".claude.json").read_text())
+        (home / ".claude.json").write_text(json.dumps({**config, "projects": {"/x/other": {}}}))
+    elif gap == "unread layer":
+        (home / ".codex" / "managed_config.toml").write_text("")
+    else:
+        monkeypatch.setattr(
+            claude_list, "run_claude_mcp_list", lambda: ProgramOutput(None, "", timed_out=True)
+        )
+    flags = ["--running", "--from-claude-cli"]
+    assert {note for _, note in _notes(_json("check", *flags)).values()} == {None}
+    text = " ".join(CliRunner().invoke(cli.main, ["inspect", *flags]).output.split())
+    assert "Some sources were not read" in text and "no source has this name" not in text
+
+
+@pytest.mark.parametrize(
+    "launch",
+    [
+        ("bash", "-c", "npx -y thing-mcp --x"),
+        ("bash", "-lc", "npx -y thing-mcp"),
+        ("uv", "run", "--directory", "/x/My Folder", "thing-mcp"),
+        ("uv", "--directory", "/x", "run", "python", "-m", "thing_mcp"),
+        ("/usr/bin/env", "A=1", "B=two words", "npx", "thing-mcp"),
+        ("uvx", "--from", "git+https://h.example.test/x", "thing-mcp"),
+    ],
+)
+def test_launch_forms_lead_back_to_the_entry(launch: tuple[str, ...]) -> None:
+    name = "thing_mcp" if "-m" in launch else "thing-mcp"
+    thing = _server("thing", *launch)
+    entry = merge_sources([thing], [Sighting(name=name, origin="process")])[-1]
+    assert "[may be `thing`]" in describe(entry)
+    off = merge_sources(
+        [thing.model_copy(update={"enabled": False})], [Sighting(name=name, origin="process")]
+    )
+    assert "[may be `thing`, which is switched off]" in describe(off[-1])
 
 
 def _server(name: str, command: str, *args: str) -> ServerConfig:
@@ -129,7 +173,7 @@ def test_a_switched_off_server_does_not_count_as_configured() -> None:
     off = Sighting(name="x-mcp", origin="claude_cli", enabled=False)
     running = Sighting(name="x-mcp", origin="process")
     entry = merge_sources([], [off, running])[0]
-    assert not entry.configured and entry.note == "switched off in every source that has this name"
+    assert not entry.configured and entry.note == "switched_off"
     assert "claude_cli (disabled)" in describe(entry)
     assert merge_sources([_server("x-mcp", "y")], [off, running])[0].note is None
 
@@ -192,7 +236,7 @@ def test_planted_secrets_reach_no_output(home: Path, tmp_path: Path) -> None:
 
 def test_redact_hides_every_name_and_keeps_the_fixed_words(home: Path) -> None:
     servers = {
-        name: {"command": "tool"} for name in ("process", "a", "codex", "cursor", "@acme-private/other")
+        name: {"command": "tool"} for name in ("process", "a", "source", "no_source", "@acme-private/other")
     }
     (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
     text = json.dumps(report := _json("check", "--running", "--redact"))
@@ -201,6 +245,7 @@ def test_redact_hides_every_name_and_keeps_the_fixed_words(home: Path) -> None:
     assert all(entry["name"].startswith("server-") for entry in inventory)  # type: ignore[attr-defined]
     kinds = {ref["kind"] for entry in inventory for ref in entry["sources"]}  # type: ignore[attr-defined]
     assert kinds == {"claude_code", "codex", "process"}
+    assert "no_source" in {entry["note"] for entry in inventory}  # type: ignore[attr-defined]
 
 
 def test_redact_works_when_a_server_is_named_like_a_report_word(home: Path) -> None:
