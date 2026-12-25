@@ -167,6 +167,10 @@ pin before you share it.
 
 - A tool or prompt whose name can't be shown in full appears as `<hidden tool …>`,
   without its description, and gets no suggested permission.
+- A tool whose name has other characters than `A-Z a-z 0-9 _ . -` gets no suggested
+  permission, because `*` could stand for every tool. The card names it.
+- If the server didn't run, didn't list its tools or lists a tool name twice, the card
+  suggests no rules, and there is no pin.
 - If one declared argument can't be shown, the suggested launch entry has
   `<hidden arguments>` instead of all of them.
 - Errors name only what failed, with an exit code, HTTP status or kind of error. The

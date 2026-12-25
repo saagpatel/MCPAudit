@@ -6,8 +6,10 @@ import json
 import logging
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import anyio
 import pytest
 from click.testing import CliRunner
 
@@ -28,7 +30,7 @@ from mcp_audit.trust.models import (
 from mcp_audit.trust.render import html, terminal
 from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE, Resolver
 from mcp_audit.trust.run import TrustOptions, TrustResult, run_trust
-from mcp_audit.trust.sandbox import RuntimeUnavailable, Sandbox, SandboxConfig, parse_sink_log
+from mcp_audit.trust.sandbox import PhaseRecord, RuntimeUnavailable, Sandbox, SandboxConfig, parse_sink_log
 from mcp_audit.trust.session import ExercisePlan, summarize_tool
 from mcp_audit.trust.shown import HIDDEN_ARGUMENTS, shown, shown_name, without_logs
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
@@ -178,9 +180,17 @@ def test_a_hidden_tool_gets_no_permission_and_no_description(name: str) -> None:
     card = build_card(_resolved(), observation, [], None)
     rules = json.loads(card.suggestions[1].body)["permissions"]
     assert rules == {"allow": ["mcp__notes__t"], "ask": [], "deny": []}
-    assert "name is hidden: 1" in (card.suggestions[1].note or "")
+    assert card.suggestions[2].title == "No rule suggested" and "<hidden tool" in card.suggestions[2].body
     pin = build_pin(_resolved(), observation, tools)
     assert json.dumps(name)[1:-1] not in _all(card) + pin.model_dump_json()
+
+
+@pytest.mark.parametrize("name", ["*", "a*", "a b", "a(b)", "a:b"])
+def test_a_name_that_could_be_a_pattern_gets_no_rule(name: str) -> None:
+    observation = _observed(_reader(name), phases=[Phase(name="x", tool=name, is_error=False)])
+    card = build_card(_resolved(), observation, [], None)
+    assert json.loads(card.suggestions[1].body)["permissions"] == {"allow": [], "ask": [], "deny": []}
+    assert card.suggestions[2].title == "No rule suggested" and name in card.suggestions[2].body
 
 
 def test_two_hidden_tools_are_not_confused() -> None:
@@ -378,6 +388,40 @@ async def test_client_output_is_never_repeated_and_leftovers_are_named(
     assert ("rmi -f mcp-audit-trust-run:" in calls) == (fail != "--name")
 
 
+@pytest.mark.parametrize(
+    ("kind", "stderr", "advised"),
+    [("npm", "", False), ("pypi", "no such image", False), ("pypi", "No matching distribution found", True)],
+)
+async def test_source_builds_are_advised_only_if_a_wheel_is_missing(
+    tmp_path: Path, kind: Any, stderr: str, advised: bool
+) -> None:
+    config = _client(tmp_path, stderr, "--name")
+    package = PackageRef(registry_type=kind, identifier="x", version="1.0.0")
+    observation, _, _ = await run.observe_container(package, TrustOptions(sandbox=config))
+    assert ("--allow-install-scripts" in (observation.error or "")) == advised
+
+
+async def test_a_server_that_never_ran_gets_no_good_news(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def nothing(*_: Any) -> Any:
+        return PhaseRecord([], 0, [], True)
+
+    async def failed(*_: Any) -> list[ToolInfo]:
+        return []
+
+    for name in ("start_sink", "stop_server", "snapshot"):
+        monkeypatch.setattr(Sandbox, name, nothing)
+    monkeypatch.setattr(run, "observe_stdio", failed)
+    package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
+    options = TrustOptions(sandbox=_client(tmp_path, "", "none"))
+    observation, _, _ = await run.observe_container(package, options)
+    card = build_card(_resolved(), observation, [], None)
+    assert [found.title for found in card.suggestions] == ["Pinned launch entry", "No rule suggested"]
+    assert "no writes" not in terminal(card) and "deny" not in terminal(card)
+    assert "Nothing was observed" in terminal(card) and card.verdict == "incomplete"
+
+
 async def test_isolation_facts_are_our_own_words(tmp_path: Path, home: str) -> None:
     async with Sandbox(_client(tmp_path, home, "none")) as sandbox:
         facts = await sandbox.attest()
@@ -395,6 +439,48 @@ async def test_a_runtime_that_reports_no_linux_is_not_quoted(tmp_path: Path) -> 
 
 
 # Errors of a session, and logs -------------------------------------------------------
+
+
+@pytest.mark.parametrize("remote", [True, False])
+@pytest.mark.parametrize("names", [["t"], ["t", "t"]])
+async def test_a_hang_keeps_the_tools_and_a_repeated_name_drops_them(
+    monkeypatch: pytest.MonkeyPatch, names: list[str], remote: bool
+) -> None:
+    class Server:
+        server_capabilities = SimpleNamespace(prompts=True, resources=None)
+
+        def __init__(self, *_: Any, **__: Any) -> None: ...
+
+        async def __aenter__(self) -> Server:
+            return self
+
+        async def __aexit__(self, *_: object) -> None: ...
+
+        async def list_tools(self, cursor: str | None) -> Any:
+            tools = [session.SdkTool(name=name, input_schema={}) for name in names]
+            return SimpleNamespace(tools=tools, next_cursor=None)
+
+        async def list_prompts(self, cursor: str | None) -> Any:
+            await anyio.sleep_forever()
+
+    async def snapshot() -> PhaseRecord:
+        return PhaseRecord([], 0, [], True)
+
+    monkeypatch.setattr(session, "Client", Server)
+    monkeypatch.setattr(session, "observe_session", lambda _: session.ProtocolObservation())
+    observation, plan = Observation(mode="outside", status="failed"), ExercisePlan(startup_timeout=0.05)
+    if remote:
+        url = "http://127.0.0.1:9/mcp"
+        tools = await session.observe_remote(url, plan, observation, public_only=False)
+    else:
+        params = session.StdioServerParameters(command="unused")
+        tools = await session.observe_stdio(params, snapshot, plan, observation)
+    twice = len(names) == 2
+    assert len(tools) == len(observation.tools) == (0 if twice else 1)
+    assert (observation.tools_listed, observation.status) == (
+        (False, "failed") if twice else (True, "partial")
+    )
+    assert any("lists a tool name twice" in limit for limit in observation.limits) == twice
 
 
 async def test_a_session_error_names_only_its_kind(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -427,9 +427,11 @@ class Sandbox:
             check=False,
         )
         if result.returncode != 0:
+            # pip's sentence is only looked for, not shown. npm skips blocked scripts without failing.
+            no_wheel = package.registry_type == "pypi" and b"No matching distribution found" in result.stderr
             hint = (
-                " Install scripts and source builds are disabled; --allow-install-scripts enables them."
-                if not self.config.allow_install_scripts
+                " A wheel is missing and source builds are disabled; --allow-install-scripts enables them."
+                if no_wheel and not self.config.allow_install_scripts
                 else ""
             )
             raise SandboxError(f"Package install failed (exit code {result.returncode}).{hint}")

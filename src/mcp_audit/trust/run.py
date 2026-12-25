@@ -116,6 +116,8 @@ async def observe_container(
         try:
             await sandbox.stop_server()
             record = await sandbox.snapshot()
+            if not (observation.tools_listed or record.changes or record.network):
+                return observation, tools, command  # "Nothing" would read as good news here.
             observation.phases.append(
                 Phase(
                     name="shutdown",

@@ -50,6 +50,10 @@ _COMBINATORS = ("$ref", "allOf", "anyOf", "oneOf", "not", "if")
 Snapshot = Callable[[], Awaitable["PhaseRecord"]]
 
 
+class DuplicateToolName(Exception):
+    """Two tools of one name: neither a call, a rule nor a pin could tell them apart."""
+
+
 class _Unsynthesizable(Exception):
     pass
 
@@ -208,12 +212,18 @@ async def _list_all(fetch: Callable[..., Awaitable[Any]], attr: str) -> list[Any
     raise RuntimeError(f"{attr} listing exceeded {MAX_PAGES} pages")
 
 
-async def _inspect(client: Client, capture: ProtocolCapture, observation: Observation) -> list[ToolInfo]:
+async def _inspect(client: Client, observation: Observation, tools: list[ToolInfo]) -> None:
+    """Fill the caller's list, so that a failure after the listing doesn't lose the tools."""
     session = observe_session(client)
     observation.protocol_version = session.negotiated_version
     observation.protocol_era = session.era
     observation.server_info = session.server_info
-    tools = [convert_tool(t) for t in await _list_all(client.list_tools, "tools")]
+    listed = [convert_tool(t) for t in await _list_all(client.list_tools, "tools")]
+    if len({tool.name for tool in listed}) < len(listed):
+        observation.limits.append("The server lists a tool name twice, so nothing it lists was used.")
+        raise DuplicateToolName
+    observation.tools = [summarize_tool(t) for t in listed]
+    tools.extend(listed)
     observation.tools_listed = True
     capabilities = client.server_capabilities
     if capabilities.prompts is not None:
@@ -227,8 +237,6 @@ async def _inspect(client: Client, capture: ProtocolCapture, observation: Observ
             observation.resources = len(await _list_all(client.list_resources, "resources"))
         except Exception as exc:  # noqa: BLE001 - recorded as a coverage gap
             observation.limits.append(f"Resource listing failed ({type(exc).__name__}).")
-    observation.tools = [summarize_tool(t) for t in tools]
-    return tools
 
 
 async def _record(observation: Observation, phase: Phase, snapshot: Snapshot, settle: float) -> None:
@@ -259,7 +267,7 @@ async def observe_stdio(
                     if after_start is not None:
                         await after_start()
                     with anyio.fail_after(plan.startup_timeout):
-                        tools = await _inspect(client, capture, observation)
+                        await _inspect(client, observation, tools)
                     await _record(observation, Phase(name="startup"), snapshot, plan.settle_seconds)
                     await _exercise(client, tools, plan, observation, snapshot)
             unchecked = [p.name for p in observation.phases if not p.rewrites_checked]
@@ -348,14 +356,12 @@ async def observe_remote(
                     client_info=CLIENT_INFO,
                 ) as client,
             ):
-                tools = await _inspect(client, capture, observation)
-        for summary in observation.tools:
-            summary.skip_reason = "remote server: tools are not called from outside"
+                await _inspect(client, observation, tools)
         observation.status = "complete"
     except Exception as exc:  # noqa: BLE001 - recorded on the card
         leaves = _leaves(exc)
         codes = sorted({str(code) for e in leaves if isinstance(code := _status_code(e), int)})
-        observation.status = "failed"
+        observation.status = "partial" if observation.tools_listed else "failed"
         observation.error = (
             f"The remote answered HTTP {', '.join(codes)}; its surface could not be listed without "
             "credentials or payment."
@@ -364,6 +370,8 @@ async def observe_remote(
             + (f", HTTP {', '.join(codes)}" if codes else "")
             + ")."
         )
+    for summary in observation.tools:
+        summary.skip_reason = "remote server: tools are not called from outside"
     if transport is not None and transport.backend.refused:
         # As if the refusal had come before connecting, also when an earlier connection was allowed.
         observation.status, observation.error = "skipped", NOT_PUBLIC
