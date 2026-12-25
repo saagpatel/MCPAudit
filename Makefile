@@ -6,6 +6,7 @@ TEST_JOBS ?= 4
 # one at a time after the rest. Add a test file here if it does either.
 TIMING_TESTS := tests/labs/test_conformance_probe.py \
 	tests/labs/test_safeforge_runtime.py \
+	tests/proof/test_proof_attempt_evidence.py \
 	tests/proof/test_proof_before_action.py \
 	tests/test_agent_text.py \
 	tests/test_analysis_budget.py \
@@ -17,6 +18,7 @@ TIMING_TESTS := tests/labs/test_conformance_probe.py \
 	tests/test_canary_observe.py \
 	tests/test_check_cli.py \
 	tests/test_check_parity.py \
+	tests/test_ci_postgres_guard.py \
 	tests/test_connect_all.py \
 	tests/test_connector.py \
 	tests/test_coverage.py \
@@ -43,6 +45,21 @@ TIMING_TESTS := tests/labs/test_conformance_probe.py \
 	tests/test_terminal_text.py \
 	tests/test_transport_hygiene.py \
 	tests/test_watcher.py
+
+# $(call run_tests,OPTIONS,PATH). Two sessions: the second also runs when tests failed in the first
+# (exit 1), but not after an interrupt or a usage error. A selection or a report given in
+# PYTEST_ADDOPTS needs one session, so any value there runs everything serially in one.
+ifeq ($(strip $(PYTEST_ADDOPTS)),)
+define run_tests
+status=0; \
+uv run --locked pytest $(2) $(1) -n $(TEST_JOBS) $(addprefix --ignore=,$(TIMING_TESTS)) || status=$$?; \
+if [ $$status -gt 1 ]; then exit $$status; fi; \
+uv run --locked pytest $(1) -n 0 $(TIMING_TESTS) || status=$$?; \
+exit $$status
+endef
+else
+run_tests = uv run --locked pytest $(2) $(1) -n 0
+endif
 
 # Default target
 help:
@@ -95,12 +112,10 @@ check:
 	uv run --locked ruff check .
 	uv run --locked ruff format --check
 	uv run --locked mypy .
-	uv run --locked pytest -q -n $(TEST_JOBS) $(addprefix --ignore=,$(TIMING_TESTS))
-	uv run --locked pytest -q -n 0 $(TIMING_TESTS)
+	$(call run_tests,-q)
 
 test:
-	uv run --locked pytest tests/ -v -n $(TEST_JOBS) $(addprefix --ignore=,$(TIMING_TESTS))
-	uv run --locked pytest -v -n 0 $(TIMING_TESTS)
+	$(call run_tests,-v,tests/)
 
 lint:
 	uv run --locked ruff check .
