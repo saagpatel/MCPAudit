@@ -376,12 +376,21 @@ class Sandbox:
 
     async def __aexit__(self, *exc: object) -> None:
         with anyio.CancelScope(shield=True):
-            try:
-                await self.docker("rm", "-f", self.server, self.sink, self.installer, check=False, timeout=60)
-                if self._image_made:
-                    await self.docker("rmi", "-f", self.image, check=False, timeout=60)
-            except SandboxError as error:  # A card with a gap is worth more than none.
-                self.note(f"Cleaning up failed: {error} Containers named mcp-audit-trust-* can be left.")
+            await self._remove("rm", self.server, self.sink, self.installer)
+            if self._image_made:
+                await self._remove("rmi", self.image)
+
+    async def _remove(self, verb: str, *names: str) -> None:
+        """Remove what was made. A failure goes into the card, because a lost card helps nobody."""
+        try:
+            result = await self.docker(verb, "-f", *names, check=False, timeout=60)
+            lines = [line for line in result.stderr.splitlines() if b"no such" not in line.lower()]
+            if result.returncode == 0 or (result.stderr.strip() and not lines):
+                return
+            reason = error_tail(b"\n".join(lines), 3) or f"exit code {result.returncode}"
+        except SandboxError as error:
+            reason = str(error)
+        self.note(f"Cleaning up failed, so some of these can be left: {', '.join(names)}. {reason}")
 
     async def prepare(self, package: PackageRef) -> Prepared:
         """Install the package into a fresh container and commit it as the run image."""

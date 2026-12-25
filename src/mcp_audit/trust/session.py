@@ -235,21 +235,22 @@ async def _record(observation: Observation, phase: Phase, snapshot: Snapshot, se
     observation.phases.append(phase)
 
 
+_log_switches: list[int] = []
+
+
 @contextmanager
-def _without_library_logs() -> Iterator[None]:
-    """The SDK and its HTTP client log raw server text and addresses. The card says what matters."""
-    loggers = [logging.getLogger(name) for name in ("mcp", "client", "httpx2", "httpcore2")]
-    before = [logger.propagate for logger in loggers]
-    nowhere = logging.NullHandler()
-    for logger in loggers:
-        logger.addHandler(nowhere)
-        logger.propagate = False
+def _without_logs() -> Iterator[None]:
+    """The SDK and its HTTP client log raw server text and addresses. The card says what matters.
+
+    This is the only switch that comes before every handler, on whichever logger it sits.
+    """
+    _log_switches.append(logging.root.manager.disable)
+    logging.disable(logging.CRITICAL)
     try:
         yield
     finally:
-        for logger, propagate in zip(loggers, before, strict=True):
-            logger.removeHandler(nowhere)
-            logger.propagate = propagate
+        # Of overlapping sessions the last one to end restores what the first one found.
+        logging.disable(_log_switches.pop())
 
 
 async def observe_stdio(
@@ -263,7 +264,7 @@ async def observe_stdio(
     capture = ProtocolCapture(ProtocolObservation())
     tools: list[ToolInfo] = []
     with (
-        _without_library_logs(),
+        _without_logs(),
         tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errlog,
     ):
         budget = plan.startup_timeout + plan.max_calls * (plan.call_timeout + plan.settle_seconds + 5) + 30
@@ -355,7 +356,7 @@ async def observe_remote(
     capture = ProtocolCapture(ProtocolObservation())
     tools: list[ToolInfo] = []
     try:
-        with _without_library_logs(), anyio.fail_after(plan.startup_timeout):
+        with _without_logs(), anyio.fail_after(plan.startup_timeout):
             async with (
                 (
                     BoundedHttpClient(transport=PublicOnlyTransport())

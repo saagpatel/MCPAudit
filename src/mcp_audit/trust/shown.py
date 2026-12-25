@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from typing import Any, cast
 
 from mcp_audit.redaction import redact_argv, redact_data, redact_text
-from mcp_audit.trust.models import Suggestion, TrustPin, VerdictCard
+from mcp_audit.trust.models import TrustPin, VerdictCard
 from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE
 
 HIDDEN_NOTE = (
@@ -32,13 +32,30 @@ def shown_pin(pin: TrustPin) -> TrustPin:
 
 
 def shown_card(card: VerdictCard) -> VerdictCard:
-    data = _shown(card.model_dump(mode="json", by_alias=True))
-    data["target"]["input"] = _spec(card.target.input)
-    if (package := card.target.package) is not None:
-        data["target"]["package"]["arguments"] = _arguments(package.arguments)
-        data["target"]["package"]["launch_arguments"] = _arguments(package.launch_arguments)
+    # A tool's name can look harmless inside a longer text, so its own check counts everywhere.
+    names = {tool.name: redact_text(tool.name) for tool in card.observation.tools}
+    hidden = sorted((name for name in names if names[name] != name), key=len, reverse=True)
+
+    def renamed(value: Any) -> Any:
+        if isinstance(value, str):
+            for name in hidden:
+                value = value.replace(name, names[name])
+            return value
+        if isinstance(value, dict):
+            return {key: renamed(item) for key, item in value.items()}
+        return [renamed(item) for item in value] if isinstance(value, list) else value
+
+    raw = renamed(card.model_dump(mode="json", by_alias=True))
+    data = _shown(raw)
+    data["target"]["input"] = _spec(raw["target"]["input"])
+    if (package := raw["target"]["package"]) is not None:
+        data["target"]["package"]["arguments"] = _arguments(package["arguments"])
+        data["target"]["package"]["launch_arguments"] = _arguments(package["launch_arguments"])
     for suggestion, shown in zip(card.suggestions, data["suggestions"], strict=True):
-        shown["body"] = _body(suggestion)
+        if suggestion.format == "json":
+            shown["body"] = _body(renamed(json.loads(suggestion.body)))
+        else:
+            shown["body"] = redact_text(renamed(suggestion.body))
     result = VerdictCard.model_validate(data)
     if result != card:
         result.observation.limits.append(HIDDEN_NOTE)
@@ -50,10 +67,14 @@ def _shown(value: Any) -> Any:
 
 
 def _keep_own(raw: Any, shown: Any) -> Any:
-    """Put back the placeholders that `trust` wrote itself, alone or as `name=placeholder`."""
+    """Put back the placeholders that `trust` wrote itself, alone or as `name=placeholder`.
+
+    In the second form only if nothing but the placeholder was hidden, so that nothing else
+    comes back: a word hidden because of the flag before it stays hidden.
+    """
     if isinstance(raw, str):
         name, _, value = raw.rpartition("=")
-        return raw if value in _OWN and redact_text(name) == name else shown
+        return raw if raw in _OWN or (value in _OWN and shown == f"{name}=<redacted>") else shown
     if isinstance(raw, dict) and isinstance(shown, dict):
         return {key: _keep_own(*pair) for key, *pair in zip(shown, raw.values(), shown.values(), strict=True)}
     if isinstance(raw, list) and isinstance(shown, list):
@@ -72,10 +93,7 @@ def _arguments(arguments: Sequence[str]) -> list[str]:
     return cast(list[str], _keep_own([*arguments], redact_argv([*arguments])))
 
 
-def _body(suggestion: Suggestion) -> str:
-    if suggestion.format != "json":
-        return redact_text(suggestion.body)
-    data = cast(dict[str, Any], json.loads(suggestion.body))
+def _body(data: dict[str, Any]) -> str:
     if "mcpServers" in data:
         servers = {redact_text(key): _entry(entry) for key, entry in data["mcpServers"].items()}
         return json.dumps({"mcpServers": servers}, indent=2)

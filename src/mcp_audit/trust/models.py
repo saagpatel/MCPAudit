@@ -176,8 +176,8 @@ class VerdictCard(BaseModel):
 
 class PinnedTool(BaseModel):
     name: str
-    # Two names can look the same once credentials are hidden in them.
-    name_sha256: str
+    # Two names can look the same once credentials are hidden in them. None in the first pins.
+    name_sha256: str | None = None
     description: str | None = None
     description_sha256: str
     input_schema_sha256: str
@@ -190,6 +190,7 @@ class TrustPin(BaseModel):
     target: str
     server_name: str | None = None
     package: str | None = None
+    server_sha256: str | None = None
     version: str | None = None
     protocol_version: str | None = None
     surface_sha256: str

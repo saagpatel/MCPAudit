@@ -286,6 +286,7 @@ def _permissions(key: str, observation: Observation, found: list[Mismatch]) -> S
             and tool.name in clean
             and tool.name not in effects
             # A rule with a hidden name could be completed for the wrong tool.
+            and redact_text(tool.name) == tool.name
             and redact_text(rule) == rule
         ):
             allow.append(rule)
@@ -357,11 +358,15 @@ def _schema_hash(schema: object) -> str:
     return sha256(json.dumps(schema, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
+def _sha(text: str) -> str:
+    return sha256(text.encode()).hexdigest()
+
+
 def build_pin(resolution: Resolution, observation: Observation, tools: list[ToolInfo]) -> TrustPin:
     pinned = [
         PinnedTool(
             name=tool.name,
-            name_sha256=sha256(tool.name.encode()).hexdigest(),
+            name_sha256=_sha(tool.name),
             description=redact_text(tool.description or "") or None,
             description_sha256=sha256((tool.description or "").encode()).hexdigest(),
             input_schema_sha256=_schema_hash(tool.input_schema or {}),
@@ -380,11 +385,13 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
         ).encode()
     ).hexdigest()
     package = resolution.package
+    package_name = f"{package.registry_type}:{package.identifier}" if package else None
     return TrustPin(
         created_at=utc_now(),
         target=resolution.input,
         server_name=resolution.server_name,
-        package=f"{package.registry_type}:{package.identifier}" if package else None,
+        package=package_name,
+        server_sha256=_sha(resolution.server_name or package_name or resolution.input),
         version=package.version if package else resolution.server_version,
         protocol_version=observation.protocol_version,
         surface_sha256=surface,
@@ -394,21 +401,20 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
 
 def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
     """Drift between an earlier pin and this run's surface."""
-    before_id = previous.server_name or previous.package
-    after_id = current.server_name or current.package
-    if before_id != after_id:
+    before_id = previous.server_name or previous.package or previous.target
+    after_id = current.server_name or current.package or current.target
+    if (previous.server_sha256 or _sha(before_id)) != (current.server_sha256 or _sha(after_id)):
         return [
             Mismatch(
                 severity="info",
                 rule="TBC-PIN-OTHER-SERVER",
-                summary=f"The --pin file is for {before_id or 'an unnamed server'}, "
-                f"not {after_id or 'this one'}; drift was not compared.",
+                summary=f"The --pin file is for {before_id}, not {after_id}; drift was not compared.",
             )
         ]
     if previous.surface_sha256 == current.surface_sha256:
         return []
-    before = {t.name_sha256: t for t in previous.tools}
-    after = {t.name_sha256: t for t in current.tools}
+    before = {t.name_sha256 or _sha(t.name): t for t in previous.tools}
+    after = {t.name_sha256 or _sha(t.name): t for t in current.tools}
     found: list[Mismatch] = []
     for name in sorted(after[key].name for key in after.keys() - before.keys()):
         found.append(

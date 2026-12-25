@@ -930,7 +930,8 @@ async def test_unparsable_attestation_does_not_fail_the_session(monkeypatch: pyt
 def test_pin_from_another_server_is_not_compared() -> None:
     tools = [ToolInfo(name="list_notes", description="List.", input_schema={"type": "object"})]
     mine = build_pin(resolution(), observation([]), tools)
-    other = mine.model_copy(update={"server_name": "io.github.someone/else", "surface_sha256": "x"})
+    elsewhere = resolution().model_copy(update={"server_name": "io.github.someone/else"})
+    other = build_pin(elsewhere, observation([]), [])
     drift = compare_pin(other, mine)
     assert [(m.rule, m.severity) for m in drift] == [("TBC-PIN-OTHER-SERVER", "info")]
 

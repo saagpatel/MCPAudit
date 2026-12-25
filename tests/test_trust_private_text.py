@@ -42,7 +42,7 @@ from mcp_audit.trust.sandbox import (
     SandboxConfig,
     without_private_text,
 )
-from mcp_audit.trust.session import ExercisePlan, observe_remote, observe_stdio
+from mcp_audit.trust.session import ExercisePlan, _without_logs, observe_remote, observe_stdio
 from mcp_audit.trust.shown import shown_card, shown_pin
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch, registry_routes, server_json
@@ -208,6 +208,25 @@ def test_an_earlier_pin_brings_no_credential_back() -> None:
         assert SECRET not in card.model_dump_json() + html(card) + terminal(card)
 
 
+def test_a_pin_belongs_to_one_server_even_if_its_name_is_hidden() -> None:
+    urls = [f"https://mcp.example.com/{key}/mcp" for key in (SECRET, SECRET + "7")]
+    pins = [shown_pin(_pin(Resolution(input=url, kind="url"), "t")) for url in urls]
+    assert pins[0].target == pins[1].target and SECRET not in pins[0].model_dump_json()
+    assert compare_pin(pins[0], pins[0]) == []
+    assert [mismatch.rule for mismatch in compare_pin(pins[0], pins[1])] == ["TBC-PIN-OTHER-SERVER"]
+
+
+def test_a_pin_of_the_first_format_still_compares() -> None:
+    old = _pin(_resolved(), "t", SECRET).model_dump(mode="json", by_alias=True)
+    del old["server_sha256"]
+    for tool in old["tools"]:
+        del tool["name_sha256"]
+    previous = TrustPin.model_validate(old)
+    assert compare_pin(previous, shown_pin(_pin(_resolved(), "t", SECRET))) == []
+    found = compare_pin(previous, shown_pin(_pin(_resolved(), "t", SECRET + "7")))
+    assert [mismatch.summary.split()[1] for mismatch in found] == ["added", "removed"]
+
+
 def test_a_rename_between_hidden_names_is_drift() -> None:
     res = _resolved()
     old, same, new = (shown_pin(_pin(res, name)) for name in (SECRET, SECRET, SECRET + "7"))
@@ -235,6 +254,28 @@ def test_hidden_names_change_no_verdict_and_no_permission(swap: bool) -> None:
     observation.phases = [_phase(writer)]
     rules = json.loads(build_card(_resolved(), observation, [], None).suggestions[1].body)["permissions"]
     assert rules["allow"] == [] and len(rules["ask"]) == 2
+
+
+def test_a_name_hidden_alone_is_hidden_inside_longer_texts_too() -> None:
+    name = "Bearer abcdefghijklmnop"
+    observation = Observation(
+        mode="container",
+        status="complete",
+        tools=[ToolSummary(name=name, read_only_hint=True)],
+        phases=[_phase(name)],
+    )
+    raw = build_card(_resolved(), observation, [], None)
+    assert json.loads(raw.suggestions[1].body)["permissions"]["allow"] == []
+    card = shown_card(raw)
+    assert "abcdefghijklmnop" not in card.model_dump_json() + html(card) + terminal(card)
+
+
+def test_a_placeholder_brings_nothing_else_back() -> None:
+    private = f"correcthorse={LAUNCH_PLACEHOLDER}"
+    res = _resolved(launch_arguments=["--password", private, f"--api-key={LAUNCH_PLACEHOLDER}"])
+    card = shown_card(build_card(res, Observation(mode="none", status="skipped"), [], None))
+    assert "correcthorse" not in card.model_dump_json()
+    assert f"--api-key={LAUNCH_PLACEHOLDER}" in card.suggestions[0].body
 
 
 @pytest.mark.parametrize("form", ["{}", "registry:{}", "npm:{}!", "pypi:{}!", "npm:x@{}!", "pypi:x=={}!"])
@@ -308,17 +349,25 @@ async def test_library_log_lines_with_server_text_are_not_printed(
         return PhaseRecord([], 0, [], True)
 
     observation = Observation(mode="container", status="failed")
-    before = [logging.getLogger(name).propagate for name in ("mcp", "client")]
     handler = logging.StreamHandler()
-    logging.getLogger().addHandler(handler)
+    loggers = [logging.getLogger(name) for name in ("", "client", "mcp.client.stdio")]
+    for logger in loggers:
+        logger.addHandler(handler)
     try:
         params = StdioServerParameters(command=sys.executable, args=[str(server)])
         await observe_stdio(params, snapshot, ExercisePlan(startup_timeout=5), observation)
     finally:
-        logging.getLogger().removeHandler(handler)
+        for logger in loggers:
+            logger.removeHandler(handler)
     assert observation.status == "complete"
     assert SECRET not in "".join(capfd.readouterr())
-    assert before == [logging.getLogger(name).propagate for name in ("mcp", "client")]
+    assert logging.root.manager.disable == logging.NOTSET
+    first, second = _without_logs(), _without_logs()
+    with first:
+        second.__enter__()
+    assert not logging.getLogger("mcp").isEnabledFor(logging.CRITICAL)
+    second.__exit__(None, None, None)
+    assert logging.root.manager.disable == logging.NOTSET
 
 
 @pytest.mark.parametrize("gone_after", ["version", "commit"])
@@ -336,3 +385,20 @@ async def test_a_client_that_disappears_still_gives_a_card(tmp_path: Path, gone_
     assert observation.error is not None and "docker could not be started" in observation.error
     assert any("Cleaning up failed" in limit for limit in observation.limits)
     assert str(tmp_path) not in observation.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("answer", "left"), [("Error: No such container: x", []), ("daemon says no", ["-server-", "-run:"])]
+)
+async def test_a_refused_clean_up_is_named_piece_by_piece(
+    tmp_path: Path, answer: str, left: list[str]
+) -> None:
+    client = tmp_path / "docker"
+    client.write_text(f"#!/bin/sh\necho {answer!r} >&2\nexit 1\n")
+    client.chmod(0o755)
+    notes: list[str] = []
+    sandbox = Sandbox(SandboxConfig(binary=str(client)), notes.append)
+    sandbox._image_made = True
+    await sandbox.__aexit__()
+    assert len(notes) == len(left)
+    assert all(piece in note and answer in note for piece, note in zip(left, notes, strict=True))

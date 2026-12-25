@@ -118,7 +118,8 @@ Cards, terminal output and pins go through the same credential check as every ot
 report. What looks like a credential is shown as `<redacted>`, also in a suggested line.
 The check can hide too much: the value behind a flag such as `--token-file` is hidden
 although it is only a path. A tool whose name is hidden is never suggested under
-`allow`. Log lines of the MCP library are not shown, because they can repeat server text.
+`allow`. Log lines are switched off while a server is observed, also with
+`--debug`, because they can repeat server text.
 Your home folder's path is removed from error text. Other private details, such as the
 address of a proxy, can remain: read a card before you share it.
 
