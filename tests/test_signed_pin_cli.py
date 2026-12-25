@@ -334,7 +334,7 @@ def test_plain_pin_cannot_resign_hashes_from_failed_baseline(
     synthetic_config.write_text('{"mcpServers": {"fixture": {"command": "fixture"}}}\n')
 
     async def fake_scan(options: ScanOptions, *args: object, **kwargs: object) -> AuditReport:
-        assert options.config_only and options.extra_config == str(synthetic_config)
+        assert not options.config_only and options.extra_config == str(synthetic_config)
         return AuditReport(
             scan_timestamp=datetime.now(UTC),
             hostname="test-host",
@@ -357,7 +357,6 @@ def test_plain_pin_cannot_resign_hashes_from_failed_baseline(
             "fixture",
             "--config",
             str(synthetic_config),
-            "--config-only",
             "--pin-file",
             str(pin_file),
         ],
