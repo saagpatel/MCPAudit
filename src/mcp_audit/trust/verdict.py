@@ -285,6 +285,8 @@ def _permissions(key: str, observation: Observation, found: list[Mismatch]) -> S
             and tool.read_only_hint is True
             and tool.name in clean
             and tool.name not in effects
+            # A rule with a hidden name could be completed for the wrong tool.
+            and redact_text(rule) == rule
         ):
             allow.append(rule)
         else:
@@ -359,6 +361,7 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
     pinned = [
         PinnedTool(
             name=tool.name,
+            name_sha256=sha256(tool.name.encode()).hexdigest(),
             description=redact_text(tool.description or "") or None,
             description_sha256=sha256((tool.description or "").encode()).hexdigest(),
             input_schema_sha256=_schema_hash(tool.input_schema or {}),
@@ -404,19 +407,19 @@ def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
         ]
     if previous.surface_sha256 == current.surface_sha256:
         return []
-    before = {t.name: t for t in previous.tools}
-    after = {t.name: t for t in current.tools}
+    before = {t.name_sha256: t for t in previous.tools}
+    after = {t.name_sha256: t for t in current.tools}
     found: list[Mismatch] = []
-    for name in sorted(after.keys() - before.keys()):
+    for name in sorted(after[key].name for key in after.keys() - before.keys()):
         found.append(
             Mismatch(severity="medium", rule="TBC-DRIFT", tool=name, summary="Tool added since the pin.")
         )
-    for name in sorted(before.keys() - after.keys()):
+    for name in sorted(before[key].name for key in before.keys() - after.keys()):
         found.append(
             Mismatch(severity="low", rule="TBC-DRIFT", tool=name, summary="Tool removed since the pin.")
         )
-    for name in sorted(before.keys() & after.keys()):
-        old, new = before[name], after[name]
+    for key in sorted(before.keys() & after.keys(), key=lambda key: after[key].name):
+        old, new = before[key], after[key]
         changed = [
             label
             for label, differs in (
@@ -431,7 +434,7 @@ def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
                 Mismatch(
                     severity="medium",
                     rule="TBC-DRIFT",
-                    tool=name,
+                    tool=new.name,
                     summary=f"{', '.join(changed).capitalize()} changed since the pin.",
                 )
             )

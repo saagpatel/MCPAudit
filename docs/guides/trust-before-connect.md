@@ -153,9 +153,9 @@ choose another directory.
   also prints it to stdout.
 - `card.html`: a small self-contained page with the same content. All
   server-provided text is escaped.
-- `pin.json`: tool names, redacted descriptions, and SHA-256 hashes of each
-  description, input schema and annotation set (`schema:
-  mcp-audit.trust-pin/1`).
+- `pin.json`: tool names and descriptions with credentials hidden, the annotations,
+  and SHA-256 hashes of each real name, description and input schema (`schema:
+  mcp-audit.trust-pin/1`). A rename shows as drift even if both names are hidden.
 
 The card ends with suggested lines to paste yourself after review:
 

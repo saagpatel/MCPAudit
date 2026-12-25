@@ -2,19 +2,39 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
+from click.testing import CliRunner
 
+from mcp_audit.cli import main
 from mcp_audit.models import ToolInfo
 from mcp_audit.trust import run
-from mcp_audit.trust.models import EnvVar, Observation, PackageRef, ToolSummary
+from mcp_audit.trust.models import (
+    EnvVar,
+    FileChange,
+    Observation,
+    PackageRef,
+    Phase,
+    Resolution,
+    ToolSummary,
+    TrustPin,
+)
 from mcp_audit.trust.render import html, terminal
-from mcp_audit.trust.resolve import Resolver, TargetError, parse_target
+from mcp_audit.trust.resolve import (
+    LAUNCH_PLACEHOLDER,
+    SYNTHETIC_VALUE,
+    Resolver,
+    TargetError,
+    parse_target,
+)
 from mcp_audit.trust.run import TrustOptions, run_trust, synthetic_env
 from mcp_audit.trust.sandbox import WITHHELD, RuntimeUnavailable, Sandbox, SandboxConfig, without_private_text
 from mcp_audit.trust.session import ExercisePlan, observe_remote
+from mcp_audit.trust.shown import shown_card, shown_pin
+from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch, registry_routes, server_json
 
 SECRET = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz123456"
@@ -89,7 +109,9 @@ async def test_a_long_remote_error_is_left_out(monkeypatch: pytest.MonkeyPatch) 
             f"warning: http://u:{SECRET}@p.example.test\n5.0.0-dev linux/amd64\nbye",
             "docker 5.0.0-dev linux/amd64",
         ),
+        ("27.3.1 linux/arm64\r", "docker 27.3.1 linux/arm64"),
         ("27.3.1 windows/amd64", None),
+        (f"27.3.1-{SECRET} windows/amd64", None),
         (f"{SECRET} linux/amd64", None),
         ("", None),
     ],
@@ -130,3 +152,95 @@ def test_required_proxy_variables_stay_empty() -> None:
         registry_type="npm", identifier="x", env=[EnvVar(name=name, required=True) for name in names]
     )
     assert list(synthetic_env(package)) == ["TOKEN"]
+
+
+def _phase(tool: str, **values: Any) -> Phase:
+    return Phase(name=f"call {tool}", tool=tool, is_error=False, **values)
+
+
+def _resolved(**package: Any) -> Resolution:
+    ref = PackageRef(registry_type="npm", identifier="notes-mcp", version="1.0.0", **package)
+    return Resolution(input=NAME, kind="registry", server_name=NAME, package=ref)
+
+
+def test_a_separate_flag_hides_its_value_but_not_our_placeholders() -> None:
+    plain = "correcthorse"
+    arguments = ["--password", plain, "--token", SYNTHETIC_VALUE, "--root", "/data"]
+    launch = ["--password", plain, "--token", LAUNCH_PLACEHOLDER, "--root", "/data"]
+    res = _resolved(
+        arguments=arguments, launch_arguments=launch, env=[EnvVar(name="API_TOKEN", required=True)]
+    )
+    card = shown_card(build_card(res, Observation(mode="container", status="complete"), [], None))
+    assert plain not in card.model_dump_json() + html(card) + terminal(card)
+    assert card.target.package is not None
+    assert card.target.package.arguments == ["--password", "<redacted>", *arguments[2:]]
+    entry = json.loads(card.suggestions[0].body)["mcpServers"]["notes"]
+    assert entry["args"][2:] == ["--password", "<redacted>", *launch[2:]]
+    assert entry["env"] == {"API_TOKEN": LAUNCH_PLACEHOLDER}
+    # The key of the entry is a server's name, not the label of a secret.
+    res.server_name = "io.github.example-owner/token"
+    body = build_card(res, Observation(mode="none", status="skipped"), [], None)
+    assert '"command": "npx"' in shown_card(body).suggestions[0].body
+
+
+def _pin(res: Resolution, *names: str) -> TrustPin:
+    observation = Observation(mode="container", status="complete", tools_listed=True)
+    return build_pin(res, observation, [ToolInfo(name=name) for name in names])
+
+
+def test_an_earlier_pin_brings_no_credential_back() -> None:
+    res, other = _resolved(), _resolved()
+    other.server_name = f"io.github.example-owner/{SECRET}"
+    empty = Observation(mode="container", status="complete")
+    for previous, rule in ((_pin(other, "t"), "TBC-PIN-OTHER-SERVER"), (_pin(res, "t", SECRET), "TBC-DRIFT")):
+        card = shown_card(build_card(res, empty, compare_pin(previous, shown_pin(_pin(res, "t"))), None))
+        assert [mismatch.rule for mismatch in card.mismatches] == [rule]
+        assert SECRET not in card.model_dump_json() + html(card) + terminal(card)
+
+
+def test_a_rename_between_hidden_names_is_drift() -> None:
+    res = _resolved()
+    old, same, new = (shown_pin(_pin(res, name)) for name in (SECRET, SECRET, SECRET + "7"))
+    assert old.tools[0].name == new.tools[0].name
+    assert SECRET not in old.model_dump_json() + new.model_dump_json()
+    assert compare_pin(old, same) == []
+    assert [m.summary.split()[1] for m in compare_pin(old, new)] == ["added", "removed"]
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_hidden_names_change_no_verdict_and_no_permission(swap: bool) -> None:
+    writer, reader = SECRET, "sk-proj-" + "z9y8x7w6v5u4t3s2r1q0" * 2
+    tools = [ToolSummary(name=writer, read_only_hint=True), ToolSummary(name=reader, read_only_hint=False)]
+    change = FileChange(path="/scratch/x", change="added", in_home=True)
+    observation = Observation(
+        mode="container",
+        status="complete",
+        tools=tools[::-1] if swap else tools,
+        phases=[_phase(writer, file_changes=[change]), _phase(reader)],
+    )
+    card = shown_card(build_card(_resolved(), observation, [], None))
+    assert card.verdict == "do_not_install" and card.mismatches[0].rule == "TBC-READONLY-WRITE"
+    assert writer not in card.model_dump_json() and reader not in card.model_dump_json()
+    # A clean read-only tool is allowed by name only if its name can be shown.
+    observation.phases = [_phase(writer)]
+    rules = json.loads(build_card(_resolved(), observation, [], None).suggestions[1].body)["permissions"]
+    assert rules["allow"] == [] and len(rules["ask"]) == 2
+
+
+@pytest.mark.parametrize("form", ["{}", "registry:{}", "npm:{}!", "pypi:{}!", "npm:x@{}!", "pypi:x=={}!"])
+def test_a_rejected_target_is_not_repeated(form: str) -> None:
+    result = CliRunner().invoke(main, ["trust", form.format(SECRET)])
+    assert result.exit_code == 2 and SECRET not in result.output
+
+
+async def test_a_failed_install_still_names_the_empty_proxy_variable(tmp_path: Path) -> None:
+    client = tmp_path / "docker"
+    client.write_text('#!/bin/sh\n[ "$1" = version ] && echo "1 linux/any" && exit 0\nexit 1\n')
+    client.chmod(0o755)
+    package = PackageRef(
+        registry_type="npm", identifier="x", version="1.0.0", env=[EnvVar(name="HTTPS_PROXY", required=True)]
+    )
+    options = TrustOptions(sandbox=SandboxConfig(binary=str(client)))
+    observation, _, _ = await run.observe_container(package, options)
+    assert observation.error is not None and "Package install failed" in observation.error
+    assert any("HTTPS_PROXY" in limit for limit in observation.limits)

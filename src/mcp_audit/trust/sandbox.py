@@ -154,7 +154,7 @@ def parse_stat(output: str) -> dict[str, str]:
 
 
 MAX_ERROR_BYTES = 65_536
-_RUNTIME_LINE = re.compile(r"^v?\d[\w.+~-]{0,60} (?P<os>[a-z]{1,16})/[a-z0-9_]{1,16}$", re.MULTILINE)
+_RUNTIME_LINE = re.compile(r"v?\d[\w.+~-]{0,60} (?P<os>[a-z]{1,16})/[a-z0-9_]{1,16}")
 WITHHELD = "[error output too long to check for credentials, left out]"
 
 
@@ -322,7 +322,8 @@ class Sandbox:
 
     def __init__(self, config: SandboxConfig) -> None:
         self.config = config
-        self.name = Path(config.binary).name  # Messages and cards never show where it is installed.
+        # Messages and cards never show where it is installed.
+        self.name = redact_text(Path(config.binary).name)
         resolved = shutil.which(config.binary)
         if resolved is None:
             raise RuntimeUnavailable(f"{self.name} is not installed or not on PATH.")
@@ -361,12 +362,13 @@ class Sandbox:
                 "(Docker Desktop, colima, OrbStack) or set DOCKER_CONTEXT."
             ) from exc
         # Only the line asked for is used: a wrapper could print anything else around it.
-        found = _RUNTIME_LINE.search(result.stdout.decode("utf-8", "replace"))
+        lines = result.stdout.decode("utf-8", "replace").splitlines()
+        found = next(filter(None, map(_RUNTIME_LINE.fullmatch, lines)), None)
         if found is None:
             raise RuntimeUnavailable(f"{self.name} did not report its version and platform.")
         self.runtime = f"{self.name} {found[0]}"
         if found["os"] != "linux":
-            raise RuntimeUnavailable(f"Linux containers are required; the runtime reports {self.runtime}.")
+            raise RuntimeUnavailable(f"Linux containers are required; the runtime reports {found['os']}.")
         return self
 
     async def __aexit__(self, *exc: object) -> None:

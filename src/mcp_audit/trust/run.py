@@ -5,21 +5,18 @@ from __future__ import annotations
 import ipaddress
 import socket
 from dataclasses import dataclass, field
-from typing import TypeVar
 from urllib.parse import urlsplit
 
 import anyio
-from pydantic import BaseModel
 
 from mcp_audit.models import ToolInfo
-from mcp_audit.redaction import redact_argv, redact_data
 from mcp_audit.trust.models import Check, Observation, PackageRef, Phase, Resolution, TrustPin, VerdictCard
 from mcp_audit.trust.resolve import SYNTHETIC_VALUE, Resolver
 from mcp_audit.trust.sandbox import PROXY_NAMES, Sandbox, SandboxConfig, SandboxError
 from mcp_audit.trust.session import ExercisePlan, observe_remote, observe_stdio
+from mcp_audit.trust.shown import shown_card, shown_pin
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 
-_Model = TypeVar("_Model", bound=BaseModel)
 SINKHOLE_POLICY = (
     "sinkhole: DNS is answered with placeholder addresses and every TCP connection and UDP datagram "
     "is captured inside the sandbox; nothing leaves it"
@@ -108,7 +105,7 @@ async def observe_container(
             await sandbox.start_sink()
         except SandboxError as exc:
             observation.error = str(exc)
-            observation.limits = [install]
+            observation.limits = [install, *observation.limits]
             return observation, tools, command
 
         async def attest() -> None:
@@ -191,22 +188,7 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
             else "Nothing runnable was resolved."
         )
         observation = Observation(mode="none", status="skipped", error=reason)
-    # The card, its suggested lines and the pin are made from data without credentials,
-    # wherever they came from. Cleaning them afterwards would also hit our own placeholders.
-    raw = (resolution, observation, command)
-    resolution, observation = _hidden(resolution), _hidden(observation)
-    command = [str(arg) for arg in redact_argv([*command])] if command else command
-    if raw != (resolution, observation, command):
-        observation.limits.append(
-            "Text that looks like a credential is shown as <redacted>. Put the real value into a "
-            "suggested line that contains it."
-        )
     # An empty listing still pins: a server that drops every tool is drift too.
-    pin = _hidden(build_pin(resolution, observation, tools)) if observation.tools_listed else None
+    pin = shown_pin(build_pin(resolution, observation, tools)) if observation.tools_listed else None
     drift = compare_pin(options.previous_pin, pin) if options.previous_pin and pin else []
-    return TrustResult(card=build_card(resolution, observation, drift, command), pin=pin)
-
-
-def _hidden(model: _Model) -> _Model:
-    """The model without credentials, by the same check as every other report."""
-    return type(model).model_validate(redact_data(model.model_dump(mode="json", by_alias=True)))
+    return TrustResult(card=shown_card(build_card(resolution, observation, drift, command)), pin=pin)

@@ -176,6 +176,8 @@ class VerdictCard(BaseModel):
 
 class PinnedTool(BaseModel):
     name: str
+    # Two names can look the same once credentials are hidden in them.
+    name_sha256: str
     description: str | None = None
     description_sha256: str
     input_schema_sha256: str
