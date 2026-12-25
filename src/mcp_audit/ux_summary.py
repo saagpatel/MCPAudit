@@ -112,7 +112,7 @@ def compute_summary(report: AuditReport) -> ReviewSummary:
         if finding is not None:
             assert isinstance(finding, BaseModel)
             finding_kind = type(finding).__name__
-            finding_key = finding.model_dump_json()
+            finding_key = repr(finding.model_dump())  # JSON output fails on half a surrogate pair
         else:
             finding_kind = "manual"
             finding_key = family

@@ -183,22 +183,115 @@ def test_watch_goes_on_when_a_report_cannot_be_written(home: Path, monkeypatch: 
         extra.write_text(ONE)
 
     result = _watch(monkeypatch, [block], "--config", str(extra), "--json", str(out))
-    assert result.exit_code == 0 and "Cannot write a report" in _text(result)
+    assert result.exit_code == 0 and "Cannot write --json" in _text(result)
     result = _watch(monkeypatch, [], "--config", str(extra), "--json", str(out))
-    assert result.exit_code == 1 and "Cannot write a report" in _text(result)
+    assert result.exit_code == 1 and "Cannot write --json" in _text(result)
 
 
 @pytest.mark.parametrize("command", ["watch", "check", "inspect"])
+@pytest.mark.parametrize(
+    "argument",
+    [
+        SECRET_URL,
+        "https://user:other/made-up-password@host.example.test/x",
+        "user:made-up-password@host.example.test/x",
+        "//user:made-up-password@host.example.test/x",
+        "https:user:made-up-password@host.example.test/x",
+    ],
+)
 def test_a_config_argument_that_is_no_file_gives_a_line_without_its_password(
-    home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+    home: Path, monkeypatch: pytest.MonkeyPatch, command: str, argument: str
 ) -> None:
     if command == "watch":
-        result = _watch(monkeypatch, [], "--config", SECRET_URL)
+        result = _watch(monkeypatch, [], "--config", argument)
     else:
-        result = CliRunner().invoke(main, [command, "--config", SECRET_URL])
+        result = CliRunner().invoke(main, [command, "--config", argument])
     text = _text(result)
     assert result.exit_code == 1 and "Config file not found" in text
     assert "made-up-password" not in text and "host.example.test" in text
+
+
+def test_a_change_line_never_shows_the_login_in_a_project_address(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, server = home / ".claude.json", {"mcpServers": {"same": {"command": "/usr/bin/true"}}}
+    first = "https://user:made-up-password@host.example.test/x1"
+
+    def add() -> None:
+        config.write_text(json.dumps({"projects": {first: server, first[:-1] + "2": server}}))
+
+    config.write_text(json.dumps({"projects": {first: server}}))
+    text = _text(_watch(monkeypatch, [add]))
+    line = text[text.index("+ claude_code") : text.index("(new server)")]
+    assert "made-up-password" not in line and "~1" not in line
+    assert "host.example.test/x2" in line and line.endswith("mcpServers ")
+
+
+def test_each_report_is_written_on_its_own(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    extra, sarif = home / "extra.json", home / "out.sarif"
+    extra.write_text(ONE)
+    (home / "plain").write_text("")
+    args = ["--config", str(extra), "--json", str(home / "plain" / "out.json"), "--sarif"]
+    result = _watch(monkeypatch, [], *args, str(sarif))
+    assert result.exit_code == 1 and "Cannot write --json" in _text(result)
+    assert json.loads(sarif.read_text())["version"] == "2.1.0"
+    text = _text(_watch(monkeypatch, [], *args, str(home / "plain" / "out.sarif")))
+    assert "Cannot write --json" in text and "Cannot write --sarif" in text
+
+
+@pytest.mark.parametrize("protected", ["pin file", "override file"])
+def test_watch_protects_the_pin_and_the_override_file(
+    home: Path, monkeypatch: pytest.MonkeyPatch, protected: str
+) -> None:
+    (home / ".claude.json").write_text(EMPTY)
+    file = home / "protected.yaml"
+    file.write_text("{}")
+    args = ["--json", str(file)]
+    if protected == "pin file":
+        monkeypatch.setattr("mcp_audit.pinning.DEFAULT_PIN_PATH", file)
+    else:
+        args += ["--override-config", str(file)]
+    result = _watch(monkeypatch, [], *args)
+    assert result.exit_code == 2 and "aliases an input file" in _text(result)
+    assert file.read_text() == "{}"
+
+
+def test_a_server_name_with_half_a_character_does_not_end_watch(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extra = home / "extra.json"
+    extra.write_text(EMPTY)
+    odd = json.dumps({"mcpServers": {"a\ud800b": {"command": "sh", "args": ["-c", "x"]}}})
+    result = _watch(monkeypatch, [lambda: extra.write_text(odd)], "--config", str(extra))
+    assert result.exit_code == 0 and "a\\ud800b (new server)" in _text(result)
+
+
+@pytest.mark.parametrize("command", ["watch", "check"])
+def test_a_deeply_nested_override_file_gives_one_line(
+    home: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    (home / "mcp.json").write_text(EMPTY)
+    (home / "deep.yaml").write_text("[" * 5000)
+    args = ["--config", "mcp.json", "--override-config", "deep.yaml"]
+    if command == "watch":
+        result = _watch(monkeypatch, [], *args)
+    else:
+        result = CliRunner().invoke(main, ["check", *args])
+    assert result.exit_code == 1 and "RecursionError" in _text(result)
+
+
+def test_check_protects_the_place_of_a_client_config_that_is_not_there_yet(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = home / ".cursor" / "mcp.json"
+    result = CliRunner().invoke(main, ["check", "--include-discovered", "--output-json", str(out)])
+    assert result.exit_code == 2 and "aliases an input file" in _text(result)
+
+
+def test_the_written_line_shows_no_password(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (home / ".claude.json").write_text(EMPTY)
+    text = _text(_watch(monkeypatch, [], "--json", SECRET_URL))
+    assert "JSON report written to" in text and "made-up-password" not in text
 
 
 @not_root

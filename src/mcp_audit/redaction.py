@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
@@ -10,6 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import accumulate, product
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -1399,6 +1401,15 @@ def one_line(text: str) -> str:
     return "".join(
         char if char.isprintable() else char.encode("unicode_escape").decode() for char in redact_text(text)
     )
+
+
+def one_line_path(path: str | Path) -> str:
+    """A path argument for one message line. If nothing is there, all before the last @ can be a login."""
+    text = str(path)
+    if "@" in text and not os.path.lexists(text):
+        scheme = "https://" if text.startswith("https:/") else ""
+        text = f"{scheme}{_REDACTED}@{text.rpartition('@')[2]}"
+    return one_line(text)
 
 
 def _redact_text(value: str) -> str:

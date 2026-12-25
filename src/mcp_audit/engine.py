@@ -61,7 +61,7 @@ from mcp_audit.models import (
 )
 from mcp_audit.observe import observation_supported, observed_annotation_findings
 from mcp_audit.overrides import OverrideApplier, OverrideConfig
-from mcp_audit.redaction import one_line, redact_data, redact_text, redact_url
+from mcp_audit.redaction import one_line, one_line_path, redact_data, redact_text, redact_url
 from mcp_audit.schema_rules import scan_tool_schema
 from mcp_audit.scorer import RiskScorer
 from mcp_audit.stdio_transport import DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_SURFACE_BYTES
@@ -1345,9 +1345,9 @@ def _parse_extra_config(path: Path, parse_errors: list[ConfigParseError] | None 
         return servers
     except OSError as exc:
         raise ValueError(
-            f"Failed to read {one_line(str(path))}: {exc.strerror or type(exc).__name__}"
+            f"Failed to read {one_line_path(path)}: {exc.strerror or type(exc).__name__}"
         ) from exc
     except UnicodeError as exc:
-        raise ValueError(f"Failed to read {one_line(str(path))}: invalid UTF-8 encoding") from exc
+        raise ValueError(f"Failed to read {one_line_path(path)}: invalid UTF-8 encoding") from exc
     except ValueError as exc:
-        raise ValueError(f"Failed to parse {one_line(str(path))}: {one_line(str(exc))}") from exc
+        raise ValueError(f"Failed to parse {one_line_path(path)}: {one_line(str(exc))}") from exc

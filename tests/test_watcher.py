@@ -130,7 +130,7 @@ class TestRenderDiff:
         first, second = entry("/mcpServers/twice", 2.0), entry("/servers/twice", 2.0)
         watcher._render_diff(_report([first, second]), _report([entry("/mcpServers/twice", 6.0), second]))
         out = " ".join(buf.getvalue().split())
-        assert "/mcpServers/twice: 2.0 → 6.0" in out and "/servers/twice:" not in out
+        assert " mcpServers: 2.0 → 6.0" in out and " servers:" not in out
 
 
 class TestWriteOutputs:

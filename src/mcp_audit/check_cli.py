@@ -20,7 +20,7 @@ from mcp_audit.checkup import generate_card, load_previous, sticker
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import ClientType, ScanWarning
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
-from mcp_audit.redaction import one_line
+from mcp_audit.redaction import one_line, one_line_path
 from mcp_audit.report import ReportGenerator
 from mcp_audit.review_discovery import review_sources, server_identity
 from mcp_audit.terminal_summary import summary_console
@@ -72,6 +72,13 @@ def _recovery_error(
         f"Scanned: {'yes' if scanned else 'no'}\nWritten: {written_state}\nExit code: {exit_code}",
         exit_code=exit_code,
     )
+
+
+def _failure_text(exc: Exception, config: Path | None) -> str:
+    text = str(exc)
+    if config is not None and "@" in str(config):
+        text = text.replace(str(config), one_line_path(config))
+    return one_line(strip_controls(text))
 
 
 def _validate_destinations(
@@ -408,7 +415,7 @@ def check(
             override_applier = OverrideApplier(
                 load_override_config(ignore_path) if ignore_path is not None else OverrideConfig()
             )
-        except (OSError, ValueError, yaml.YAMLError) as exc:
+        except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
             raise _recovery_error(
                 f"cannot load finding overrides ({type(exc).__name__})",
                 "finding override file",
@@ -463,7 +470,8 @@ def check(
             from mcp_audit.pinning import DEFAULT_PIN_PATH
 
             pin_file = DEFAULT_PIN_PATH
-        inputs = [Path(path) for path, status in sources.paths if status != "absent"]
+        # Also places without a config: one can be created there while the scan runs.
+        inputs = [Path(path) for path, _ in sources.paths]
         outputs = [("--output-json", output_json), ("--sarif", sarif), ("--html", html), ("--card", card)]
         if ignore_path is not None:
             inputs.append(ignore_path)
@@ -633,7 +641,7 @@ def check(
             raise click.exceptions.Exit(2)
     except (OSError, ValueError) as exc:
         raise _recovery_error(
-            one_line(strip_controls(str(exc))),
+            _failure_text(exc, config),
             stage,
             "check the named input or output path, then rerun mcp-audit check",
             scanned=scanned,
@@ -711,7 +719,7 @@ def inspect(
         sources = review_sources(config, include_discovered, project, clients)
     except (OSError, ValueError) as exc:
         raise _recovery_error(
-            one_line(strip_controls(str(exc))),
+            _failure_text(exc, config),
             "config discovery and parsing",
             "check the selected config path, then rerun mcp-audit inspect",
             scanned=False,

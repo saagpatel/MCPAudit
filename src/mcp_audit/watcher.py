@@ -22,10 +22,10 @@ from rich.text import Text
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.discovery import _DISCOVERERS
 from mcp_audit.models import AuditReport, ClientType, ServerAudit
-from mcp_audit.redaction import one_line
+from mcp_audit.redaction import one_line, one_line_path
 from mcp_audit.report import ReportGenerator
 from mcp_audit.report import error_console as _error_console
-from mcp_audit.terminal_text import TerminalSafeLogFilter, strip_controls, terminal_safe
+from mcp_audit.terminal_text import TerminalSafeLogFilter, terminal_safe
 
 logger = logging.getLogger(__name__)
 logger.addFilter(TerminalSafeLogFilter())
@@ -107,9 +107,9 @@ async def _watch_loop(
     cfg_path = Path(override_config_path) if override_config_path else DEFAULT_OVERRIDE_PATH
     try:
         override_applier = OverrideApplier(load_override_config(cfg_path))
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
         _error_console.print(
-            terminal_safe(f"Cannot use override config {one_line(str(cfg_path))}: {type(exc).__name__}"),
+            terminal_safe(f"Cannot use override config {one_line_path(cfg_path)}: {type(exc).__name__}"),
             style="red",
         )
         raise SystemExit(1) from None
@@ -150,10 +150,7 @@ async def _watch_loop(
         gen.render_terminal(report, verbose=verbose)
         _render_pin_warnings(report)
         check_outputs()
-        try:
-            _write_outputs(report, json_output, sarif_output)
-        except OSError as exc:
-            raise click.ClickException(f"Cannot write a report: {one_line(str(exc))}") from exc
+        _write_outputs(report, json_output, sarif_output)
 
     try:
         check_outputs()
@@ -248,8 +245,15 @@ def _render_diff(prev: AuditReport, curr: AuditReport) -> None:
 
     def label(key: tuple[str, ...]) -> str:
         """Client, scope and name, with the place in the config where these are not enough."""
-        place = " in " + " ".join(filter(None, key[3:])) if labels[key[:3]] > 1 else ""
-        return strip_controls(":".join(key[:3]) + place)
+        text = ":".join(key[:3])
+        if labels[key[:3]] > 1:
+            config_path, project_path, pointer = key[3:]
+            # A pointer into a project holds the project's address: keep only the map name.
+            parts = pointer.split("/")[1:-1]
+            map_name = "/".join(parts[2:] if parts[:1] == ["projects"] else parts)
+            place = (one_line_path(config_path), one_line_path(project_path), one_line(map_name))
+            text += " in " + " ".join(filter(None, place))
+        return terminal_safe(text).plain
 
     added = set(curr_names) - set(prev_names)
     removed = set(prev_names) - set(curr_names)
@@ -280,15 +284,28 @@ def _render_diff(prev: AuditReport, curr: AuditReport) -> None:
 
 
 def _write_outputs(report: AuditReport, json_output: str | None, sarif_output: str | None) -> None:
-    """Write JSON and/or SARIF outputs if paths are configured."""
-    gen = ReportGenerator(console=_console)
-    if json_output:
-        gen.render_json(report, Path(json_output))
-    if sarif_output:
+    """Write each configured report on its own, then name all that failed."""
+
+    def write_json(path: Path) -> None:
+        ReportGenerator(console=_console).render_json(report, path)
+
+    def write_sarif(path: Path) -> None:
         from mcp_audit.sarif import SarifGenerator
 
-        sarif_doc = SarifGenerator().generate(report)
-        _atomic_write_text(Path(sarif_output), json.dumps(sarif_doc, indent=2))
+        _atomic_write_text(path, json.dumps(SarifGenerator().generate(report), indent=2))
+
+    failed: list[str] = []
+    for flag, output, write in (("--json", json_output, write_json), ("--sarif", sarif_output, write_sarif)):
+        if not output:
+            continue
+        try:
+            write(Path(output))
+        except OSError as exc:
+            failed.append(
+                f"Cannot write {flag} {one_line_path(output)}: {exc.strerror or type(exc).__name__}"
+            )
+    if failed:
+        raise click.ClickException("; ".join(failed))
 
 
 def _validate_watch_outputs(json_output: str | None, sarif_output: str | None, inputs: list[Path]) -> None:

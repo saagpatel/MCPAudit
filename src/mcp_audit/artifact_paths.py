@@ -7,7 +7,7 @@ from pathlib import Path
 
 import click
 
-from mcp_audit.redaction import one_line
+from mcp_audit.redaction import one_line_path
 
 _Identity = tuple[int, int, tuple[str, ...]]
 
@@ -46,20 +46,20 @@ def validate_artifact_paths(outputs: Iterable[tuple[str, Path | None]], inputs: 
         except (OSError, RuntimeError, ValueError) as exc:
             if _is_link_loop(exc):
                 continue  # it leads to no file, so no report can replace one
+            problem = f"{type(exc).__name__} at {one_line_path(path)}"
             raise click.BadParameter(
-                f"Cannot verify input paths: {type(exc).__name__} at {one_line(str(path))}",
-                param_hint=destinations[0][0],
+                f"Cannot verify input paths: {problem}; no report written", param_hint=destinations[0][0]
             ) from None
     for flag, path in destinations:
         try:
             identity = _identity(path)
         except (OSError, RuntimeError, ValueError) as exc:
             raise click.BadParameter(
-                f"Cannot verify output path: {type(exc).__name__}", param_hint=flag
+                f"Cannot verify output path: {type(exc).__name__}; no report written", param_hint=flag
             ) from None
         for other, label in protected:
             if identity == other:
                 raise click.BadParameter(
-                    f"Output {one_line(str(path))} aliases {label}; no artifacts written.", param_hint=flag
+                    f"Output {one_line_path(path)} aliases {label}; no artifacts written.", param_hint=flag
                 )
         protected.append((identity, f"artifact destination {flag}"))

@@ -21,7 +21,9 @@ or removed. A replacement or a new file can take some seconds to be noticed.
 `--json FILE` and `--sarif FILE` are written anew after each scan, but never over a
 config that the run reads, nor at a place where a selected client looks for its config.
 If `--config` cannot be used later on, `watch` says so in one line, leaves the last
-report as it is and scans again when the file changes.
+report as it is and scans again when the file changes. The same goes for a report
+that cannot be written or checked: it is tried again at the next config change, not
+when only the obstacle is gone.
 
 ## Dry-run config fixes
 

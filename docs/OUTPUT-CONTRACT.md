@@ -480,8 +480,8 @@ the error names the output flag. `check` looks before the scan and again right
 before it writes, `watch` before every report. A name that is not there yet also
 counts as the same if only its case differs. While a config sits in a folder that
 may not be opened, no report is written: that config could be a link to the
-destination. Another program that swaps files in the moment between this look and
-the write is not covered. Existing distinct artifact files may still
+destination. Not covered: another program that swaps files between this look and the
+write, or that moves a config to the destination while the scan runs. Existing distinct artifact files may still
 be overwritten. Report fields and `schema_version` are unchanged.
 
 Discovery reads only supported adapter candidates and the selected project
