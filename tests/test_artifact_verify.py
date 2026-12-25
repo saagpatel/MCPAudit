@@ -40,7 +40,7 @@ def _npm_consistent(integrity: str | None, digests: dict[str, str]) -> bool | No
     dist: dict[str, object] = {}
     if integrity is not None:
         dist["integrity"] = integrity
-    return RegistryClient._npm_consistent(dist, digests)
+    return RegistryClient._npm_check(dist, digests)[0]
 
 
 def _sri(algo: str, hex_digest: str) -> str:
@@ -106,6 +106,50 @@ class TestNpmConsistency:
         # false PUBLISHED_MISMATCH on authentic bytes.
         digests = {"sha512": self.SHA512, "sha256": self.SHA256, "sha384": self.SHA384, "sha1": "d" * 40}
         assert _npm_consistent("sha3-512-" + "f" * 86, digests) is None
+
+
+class TestNpmSha1Only:
+    DIGESTS = {"sha512": "a" * 128, "sha384": "c" * 96, "sha256": "b" * 64, "sha1": "d" * 40}
+
+    def _check(self, integrity: str | None = None, shasum: str | None = None) -> tuple[bool | None, bool]:
+        dist: dict[str, object] = {}
+        if integrity is not None:
+            dist["integrity"] = integrity
+        if shasum is not None:
+            dist["shasum"] = shasum
+        return RegistryClient._npm_check(dist, self.DIGESTS)
+
+    def test_strong_integrity_is_not_sha1_only(self) -> None:
+        assert self._check(_sri("sha512", "a" * 128), "d" * 40) == (True, False)
+
+    def test_legacy_shasum_alone_is_sha1_only(self) -> None:
+        assert self._check(shasum="d" * 40) == (True, True)
+        assert self._check(shasum="e" * 40) == (False, True)
+
+    def test_sha1_sri_token_alone_is_sha1_only(self) -> None:
+        assert self._check(_sri("sha1", "d" * 40)) == (True, True)
+
+    @pytest.mark.parametrize(("algo", "length"), [("sha512", 128), ("sha384", 96), ("sha256", 64)])
+    def test_matching_sha1_does_not_outweigh_a_strong_mismatch(self, algo: str, length: int) -> None:
+        strong, legacy = _sri(algo, "e" * length), _sri("sha1", "d" * 40)
+        assert self._check(f"{strong} {legacy}") == (False, False)
+        assert self._check(f"{legacy} {strong}") == (False, False)
+
+    def test_strongest_algorithm_decides(self) -> None:
+        assert self._check(f"{_sri('sha256', 'b' * 64)} {_sri('sha512', 'e' * 128)}") == (False, False)
+
+    def test_any_token_of_the_strongest_algorithm_may_match(self) -> None:
+        assert self._check(f"{_sri('sha512', 'e' * 128)} {_sri('sha512', 'a' * 128)}") == (True, False)
+
+    @pytest.mark.parametrize("payload", ["", "not base64!", "AAAA"], ids=["empty", "not base64", "too short"])
+    def test_malformed_strong_token_leaves_sha1_flagged(self, payload: str) -> None:
+        assert self._check(f"sha512-{payload} {_sri('sha1', 'd' * 40)}") == (True, True)
+
+    def test_unknown_algorithm_with_shasum_is_unverifiable(self) -> None:
+        assert self._check("sha3-512-" + "f" * 86, "d" * 40) == (None, False)
+
+    def test_no_hash_at_all_is_not_flagged(self) -> None:
+        assert self._check() == (None, False)
 
 
 class TestRegistryJsonCache:
@@ -240,6 +284,18 @@ class TestArtifactVerifier:
         assert cap.hashes == {}
         assert len(cap.warnings) == 1
         assert "pkg@1.0.0" in cap.warnings[0]
+
+    def test_capture_baselines_sha1_only_bytes_and_warns(self) -> None:
+        # Nothing stronger than SHA-1 was published: keep the sha256 baseline, but say
+        # the publisher check behind it rests on SHA-1.
+        cfg = _cfg("npx", ["pkg@1.0.0"])
+        weak = ArtifactResult(
+            files={"pkg.tgz": "sha256hex"}, published_consistent=True, published_sha1_only=True
+        )
+        cap = self._verifier({"npm:pkg:1.0.0": weak}).capture(cfg)
+        assert cap.hashes == {"npm:pkg:1.0.0": "pkg.tgz=sha256hex"}
+        assert len(cap.warnings) == 1
+        assert "SHA-1" in cap.warnings[0] and "pkg@1.0.0" in cap.warnings[0]
 
     def test_capture_warns_when_unverifiable(self) -> None:
         cfg = _cfg("uvx", ["mcp-server-git==1.4.0"])
