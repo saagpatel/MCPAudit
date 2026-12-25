@@ -17,7 +17,7 @@ def test_postgres_ci_uses_local_binaries_without_service_container() -> None:
     assert isinstance(workflow, dict)
     jobs = workflow["jobs"]
     assert isinstance(jobs, dict)
-    job = jobs["test"]
+    job = jobs["test-part"]
     assert isinstance(job, dict)
     assert "services" not in job
     assert job.get("env", {}).get("PROOFOS_POSTGRES_BIN") == "/usr/lib/postgresql/16/bin"
