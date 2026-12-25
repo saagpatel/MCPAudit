@@ -94,7 +94,7 @@ class NetworkEvent(BaseModel):
 
     def label(self) -> str:
         if self.kind == "dns":
-            return f"DNS lookup {self.host}"
+            return f"DNS lookup {self.host or 'unknown'}"
         if self.kind == "udp":
             return "UDP datagram (destination not recorded)"
         host = self.sni or self.http_host or self.host or self.ip or "unknown"
@@ -140,8 +140,7 @@ class Observation(BaseModel):
     server_info: dict[str, str] | None = None
     tools: list[ToolSummary] = Field(default_factory=list)
     tools_listed: bool = False
-    # The address was refused, before connecting or later. What was seen until then stays as evidence,
-    # but nothing is suggested or pinned.
+    # The address was refused, before connecting or later. What was seen until then stays as evidence.
     refused: bool = False
     prompts: list[str] = Field(default_factory=list)
     resources: int | None = None
@@ -186,6 +185,7 @@ class PinnedTool(BaseModel):
     description: str | None = None
     description_sha256: str
     input_schema_sha256: str
+    other_sha256: str
     annotations: dict[str, bool | None] = Field(default_factory=dict)
 
 

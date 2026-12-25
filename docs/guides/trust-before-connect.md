@@ -116,8 +116,9 @@ never the path of the URL.
 
 ## What a card shows
 
-- A tool whose name has other characters than `A-Z a-z 0-9 _ . -` gets no suggested
-  permission, because `*` could stand for every tool. The card names it.
+- A tool whose name has other characters than `A-Z a-z 0-9 _ -` gets no suggested permission:
+  `*` could stand for every tool, and a client can turn `a.b` into `a_b`. The card names it.
+- If a list of prompts or resources fails, the run is incomplete.
 - If the server didn't run, didn't list all its tools or lists a tool name twice, the card
   suggests no rules, and there is no pin. Tools that were listed still count for mismatches.
 - If an address turns out not to be public during the run, the card keeps what was seen
@@ -165,9 +166,9 @@ another directory.
   also prints it to stdout.
 - `card.html`: a small self-contained page with the main content. All
   server-provided text is escaped.
-- `pin.json`: the target, tool names, redacted descriptions and annotations, and SHA-256
-  hashes of the target, each description and each input schema (`schema:
-  mcp-audit.trust-pin/2`). A pin of another format is refused.
+- `pin.json`: the target, tool names, redacted descriptions and annotation hints, and SHA-256
+  hashes of the target and of each tool's description, input schema and other fields
+  (`schema: mcp-audit.trust-pin/2`). A pin of another format is refused.
 
 On macOS and Linux only you can read these files (mode `0600`); on Windows the folder's
 permissions decide. Two runs of one target at the same time can leave the card of one and the
@@ -187,7 +188,7 @@ The card ends with suggested lines to paste yourself after review:
 ## Detecting drift later
 
 Keep the `pin.json` somewhere safe. Rerun with the earlier pin to see tools
-that were added, removed, or changed (description, schema or annotations). A
+that were added, removed, or changed in any field that the server lists for them. A
 server that drops every tool is drift too:
 
 ```sh
@@ -196,12 +197,14 @@ mcp-audit trust io.github.owner/server --pin ./server.pin.json
 ```
 
 If an output would replace the file passed to `--pin`, also through a link, the command ends
-with 2 before anything starts, and it checks again before it writes. Every output is a new file that
-takes the place of the old one, so nothing is written through a link, and all go to the
-folder that was checked, even if its name is moved meanwhile (not on Windows). The output folder
-itself can't be a link either, and one that exists at the start must still be the same when
-writing starts. Otherwise the command ends with 2 and writes no file. If the `--pin` file is the `pin.json` in the
-output directory, the new surface is written to `pin.new.json`, so the baseline stays.
+with 2 before anything starts, and it checks again before it writes. If that file is the
+`pin.json` in the output directory, the new surface is written to `pin.new.json`, so the
+baseline stays.
+
+Every output is a new file that takes the place of the old one, so nothing is written through a
+link in the folder. The output folder itself can't be a link, and one that exists at the start
+must stay the same. Both are checked at the start and before each file; if one changed, the
+command ends with 2 and writes no more.
 
 If a run makes no pin, a `pin.json` that is still in the folder is from an earlier run, and
 the output says so.

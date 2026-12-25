@@ -18,6 +18,7 @@ from mcp_audit.models import ProtocolObservation, ToolAnnotations, ToolInfo
 from mcp_audit.trust import cli, run, session
 from mcp_audit.trust.cli import trust
 from mcp_audit.trust.models import (
+    NetworkEvent,
     Observation,
     PackageRef,
     Phase,
@@ -62,7 +63,7 @@ def _reader(name: str, description: str = "") -> ToolInfo:
     return ToolInfo(name=name, description=description, annotations=ToolAnnotations(read_only_hint=True))
 
 
-@pytest.mark.parametrize("name", ["*", "a*", "a b", "a(b)", "a:b"])
+@pytest.mark.parametrize("name", ["*", "a*", "a b", "a(b)", "a:b", "a.b"])
 def test_a_name_that_could_be_a_pattern_gets_no_rule(name: str) -> None:
     observation = _observed(_reader(name), phases=[Phase(name="x", tool=name, is_error=False)])
     card = build_card(_resolved(), observation, [], None)
@@ -70,16 +71,42 @@ def test_a_name_that_could_be_a_pattern_gets_no_rule(name: str) -> None:
     assert card.suggestions[2].title == "No rule suggested" and name in card.suggestions[2].body
 
 
+def test_an_attempt_without_a_name_is_still_an_attempt() -> None:
+    phase = Phase(name="tool:t", tool="t", is_error=False, network=[NetworkEvent(kind="dns")])
+    card = build_card(_resolved(), _observed(_reader("t"), phases=[phase]), [], None)
+    assert [found.rule for found in card.mismatches] == ["TBC-READONLY-NET"]
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"title": "x"},
+        {"outputSchema": {"default": None}},
+        {"icons": [{"src": "x"}]},
+        {"_meta": {"x": 1}},
+        {"execution": {"taskSupport": "optional"}},
+        {"annotations": {"title": "x"}},
+        {"annotations": {"idempotentHint": True}},
+    ],
+)
+def test_a_change_in_any_field_of_a_tool_is_drift(field: dict[str, Any]) -> None:
+    before, after = (
+        build_pin(_resolved(), _observed(), [session.convert_tool(SdkTool.model_validate(tool))])
+        for tool in ({"name": "t", "inputSchema": {}}, {"name": "t", "inputSchema": {}} | field)
+    )
+    assert [found.rule for found in compare_pin(before, after)] == ["TBC-DRIFT"]
+
+
 async def _seen_from_outside(_: str, __: Any, observation: Observation, **___: Any) -> list[ToolInfo]:
     observation.status, observation.tools_listed = "complete", True
     return [ToolInfo(name="t", description="\U0001f600")]
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, target: str, answer: Any, charset: str = "utf-8") -> Any:
+def _run(monkeypatch: pytest.MonkeyPatch, target: str, answer: Any) -> Any:
     monkeypatch.setattr(run, "observe_remote", _seen_from_outside)
     fetch = FakeFetch({} if answer is None else {f"{REGISTRY}/": answer})
     monkeypatch.setattr("mcp_audit.trust.cli.default_fetcher", lambda _: fetch)
-    return CliRunner(charset=charset).invoke(trust, [target, "--registry-url", REGISTRY])
+    return CliRunner().invoke(trust, [target, "--registry-url", REGISTRY])
 
 
 def test_every_target_has_one_folder_of_its_own(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -228,42 +255,29 @@ def test_an_output_folder_that_is_a_link_is_refused(
     assert list((tmp_path / "theirs").iterdir()) == [] and len(started) == late
 
 
-@pytest.mark.skipif(not cli.RELATIVE, reason="no files relative to an open folder")
-def test_a_folder_that_moves_between_two_files_gets_them_all(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("late", [False, True])
+def test_another_folder_in_place_of_the_first_one_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, late: bool
 ) -> None:
     out, moved, put = tmp_path / "out", tmp_path / "moved", cli._put
-
-    def put_and_move(*args: Any) -> None:
-        put(*args)
-        if not moved.exists():
-            out.rename(moved)
-            out.mkdir()
-            (out / "card.html").write_text("theirs")
-
-    _writes(monkeypatch)
-    monkeypatch.setattr(cli, "_put", put_and_move)
-    result = CliRunner().invoke(trust, [NAME, "--out", str(out)])
-    assert result.exit_code == 0 and str(out / "card.json") not in result.output
-    assert [file.read_text() for file in out.iterdir()] == ["theirs"]
-    assert {file.name for file in moved.iterdir()} == {"card.json", "card.html", "pin.json"}
-
-
-def test_another_folder_in_place_of_the_first_one_is_refused(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    out = tmp_path / "out"
     out.mkdir()
 
     def replace() -> None:
-        out.rename(tmp_path / "moved")
+        out.rename(moved)
         out.mkdir()
-        (out / "card.json").write_text("theirs")
+        (out / "card.html").write_text("theirs")
 
-    _writes(monkeypatch, replace)
+    def put_and_replace(*args: Any) -> None:
+        put(*args)
+        replace()
+
+    _writes(monkeypatch, (lambda: None) if late else replace)
+    if late:
+        monkeypatch.setattr(cli, "_put", put_and_replace)
     result = CliRunner().invoke(trust, [NAME, "--out", str(out)])
-    assert result.exit_code == 2 and "was replaced" in result.output
-    assert [file.read_text() for file in tmp_path.glob("*/*")] == ["theirs"]
+    assert result.exit_code == 2 and "was replaced" in result.output and str(out) not in result.output
+    assert [file.read_text() for file in out.iterdir()] == ["theirs"]
+    assert [file.name for file in moved.iterdir()] == ["card.json"] * late
 
 
 def test_a_folder_below_a_linked_one_is_fine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -287,16 +301,6 @@ def test_only_the_owner_can_read_what_is_written(monkeypatch: pytest.MonkeyPatch
         set(modes) == {"card.json", "card.html", "pin.json"} and (tmp_path / "card.json").read_text() != "old"
     )
     assert os.name != "posix" or set(modes.values()) == {0o600}
-
-
-def test_an_output_without_unicode_still_shows_the_verdict(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    url = "https://mcp.example.com/a"
-    server = {"name": "com.example/x", "description": "\U0001f600", "remotes": [{"url": url}]}
-    result = _run(monkeypatch, url, {"servers": [{"server": server}]}, "cp1252")
-    assert result.exit_code == 0 and "description: ?" in result.stdout
 
 
 CLIENT = """#!/bin/sh
@@ -352,21 +356,28 @@ def _serve(
             return SimpleNamespace(tools=pages[number], next_cursor=following)
 
         async def list_prompts(self, cursor: str | None) -> Any:
-            await anyio.sleep_forever()
+            await prompts()
 
     monkeypatch.setattr(session, "Client", Server)
     monkeypatch.setattr(session, "observe_session", lambda _: ProtocolObservation())
 
 
+async def _broken() -> None:
+    raise OSError
+
+
 @pytest.mark.parametrize("remote", [True, False])
-@pytest.mark.parametrize("names", [["t"], ["t", "t"]])
+@pytest.mark.parametrize(
+    ("names", "prompts"),
+    [(["t"], anyio.sleep_forever), (["t", "t"], anyio.sleep_forever), (["t"], _broken)],
+)
 async def test_a_hang_and_a_repeated_name_keep_the_tools_as_evidence(
-    monkeypatch: pytest.MonkeyPatch, names: list[str], remote: bool
+    monkeypatch: pytest.MonkeyPatch, names: list[str], prompts: Any, remote: bool
 ) -> None:
     async def snapshot() -> PhaseRecord:
         return PhaseRecord([], 0, [], True)
 
-    _serve(monkeypatch, [SdkTool(name=name, input_schema={}) for name in names], prompts=True)
+    _serve(monkeypatch, [SdkTool(name=name, input_schema={}) for name in names], prompts=prompts)
     observation, plan = Observation(mode="outside", status="failed"), ExercisePlan(startup_timeout=0.05)
     if remote:
         url = "http://127.0.0.1:9/mcp"

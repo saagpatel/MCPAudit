@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import secrets
-from contextlib import suppress
 from pathlib import Path
 
 import anyio
@@ -55,53 +54,25 @@ def _outputs(folders: list[Path], pin: Path | None) -> tuple[Path, Path, Path]:
     return card_file, page_file, pin_file
 
 
-# Whether files can be reached relative to an open folder; not on Windows.
-RELATIVE = {os.open, os.mkdir, os.rename, os.unlink} <= os.supports_dir_fd
-
-
-def _place(folder: Path | int) -> tuple[int, int] | None:
+def _place(folder: Path) -> tuple[int, int] | None:
     """Which folder this is, whatever its name: device and file number, or None if there is none."""
     try:
-        found = os.stat(folder)
+        found = folder.stat()
     except OSError:
         return None
     return found.st_dev, found.st_ino
 
 
-def _open(folders: list[Path]) -> int | None:
-    """Make and open the output folder. All files go to this very folder, whatever its name stands for later.
-
-    Without files relative to an open folder (Windows) it is None, and each file goes by its full name.
-    """
-    if not RELATIVE:
-        folders[-1].mkdir(parents=True, exist_ok=True)
-        return None
-    folders[0].mkdir(parents=True, exist_ok=True)
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    opened = os.open(folders[0], flags)
-    for folder in folders[1:]:
-        try:
-            with suppress(FileExistsError):
-                os.mkdir(folder.name, dir_fd=opened)
-            inner = os.open(folder.name, flags, dir_fd=opened)
-        finally:
-            os.close(opened)
-        opened = inner
-    return opened
-
-
-def _put(folder: int | None, path: Path, text: str) -> None:
+def _put(path: Path, text: str) -> None:
     """Replace a file, or the link in its place, by a new file that only its owner can read."""
-    target = path if folder is None else Path(path.name)
-    temporary = target.with_name(f".{path.name}.{secrets.token_hex(16)}")
-    opened = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(16)}")
+    opened = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with open(opened, "w", encoding="utf-8") as file:
             file.write(text)
-        os.replace(temporary, target, src_dir_fd=folder, dst_dir_fd=folder)
+        temporary.replace(path)
     except BaseException:
-        with suppress(FileNotFoundError):
-            os.unlink(temporary, dir_fd=folder)
+        temporary.unlink(missing_ok=True)
         raise
 
 
@@ -216,45 +187,33 @@ def trust(
     card = result.card
     payload = card.model_dump_json(by_alias=True, indent=2)
     written: list[Path] = []
-    failure, refused, moved = None, False, False
+    failure, refused = None, False
+    texts = [payload + "\n", html(card)]
+    if result.pin is not None:
+        texts.append(result.pin.model_dump_json(by_alias=True, indent=2) + "\n")
     try:
-        _outputs(folders, pin_path)  # Again, because a link can have changed during the run.
-        opened = _open(folders)
-        try:
-            card_file, page_file, pin_file = _outputs(folders, pin_path)
-            here = _place(folders[-1] if opened is None else opened)
-            if here != _place(folders[-1]) or before not in (None, here):
-                raise click.BadParameter("The output folder was replaced, so nothing is written.")
-            files = {card_file: payload + "\n", page_file: html(card)}
-            if result.pin is not None:
-                files[pin_file] = result.pin.model_dump_json(by_alias=True, indent=2) + "\n"
-            for path, text in files.items():
-                _put(opened, path, text)
-                written.append(path)
-        finally:
-            if opened is not None:
-                moved = _place(opened) != _place(folders[-1])
-                os.close(opened)
+        _outputs(folders, pin_path)
+        folders[-1].mkdir(parents=True, exist_ok=True)
+        before = before or _place(folders[-1])
+        for number, text in enumerate(texts):
+            # Again for each file, because the folder, or a link in it, can have changed.
+            path = _outputs(folders, pin_path)[number]
+            if _place(folders[-1]) != before:
+                raise click.BadParameter("The output folder was replaced. The new one gets no file.")
+            _put(path, text)
+            written.append(path)
     except click.BadParameter as exc:
         failure, refused = f"Error: {exc.message}", True
     except OSError as exc:
         failure = (
             f"Error: Not every file could be written ({type(exc).__name__}). Choose a folder with --out."
         )
-    moved_note = "The output folder was moved during the run, and the files are in it."
     if as_json:
         click.echo(json.dumps(json.loads(payload), indent=2))
-        if moved and written:
-            click.echo(moved_note, err=True)
     else:
-        paths = ", ".join(str(path) for path in written) or "nothing"
-        if moved and written:
-            paths = moved_note
-        # An output that is not UTF-8 gets "?" for what it cannot print, never an error.
-        encoding = click.get_text_stream("stdout").encoding or "utf-8"
-        text = f"{terminal(card)}\n\nWritten: {paths}"
-        click.echo(text.encode(encoding, "replace").decode(encoding))
-    if result.pin is None and not moved and (folders[-1] / "pin.json").exists():
+        paths = "not every file" if refused else ", ".join(str(path) for path in written) or "nothing"
+        click.echo(f"{terminal(card)}\n\nWritten: {paths}")
+    if result.pin is None and (folders[-1] / "pin.json").exists():
         click.echo("This run made no pin. The pin.json in the folder is from an earlier run.", err=as_json)
     if failure:
         click.echo(failure, err=True)

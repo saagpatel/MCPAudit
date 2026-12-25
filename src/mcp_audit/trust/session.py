@@ -23,7 +23,7 @@ from mcp_audit import __version__
 from mcp_audit.analyzer import PermissionAnalyzer
 from mcp_audit.http_transport import BoundedHttpClient, create_mcp_http_client
 from mcp_audit.injection import InjectionDetector
-from mcp_audit.models import PermissionCategory, ProtocolObservation, ToolAnnotations, ToolInfo
+from mcp_audit.models import PermissionCategory, ProtocolObservation, ToolInfo
 from mcp_audit.protocol import ProtocolCapture, observe_session, observe_transport
 from mcp_audit.redaction import redact_text
 from mcp_audit.stdio_transport import bounded_stdio_client
@@ -67,23 +67,13 @@ class ExercisePlan:
     safe_tools: frozenset[str] = field(default_factory=frozenset)
 
 
+class ListedTool(ToolInfo):
+    execution: dict[str, object] | None = None
+
+
 def convert_tool(tool: SdkTool) -> ToolInfo:
-    annotations = None
-    if tool.annotations is not None:
-        annotations = ToolAnnotations(
-            title=tool.annotations.title,
-            read_only_hint=tool.annotations.read_only_hint,
-            destructive_hint=tool.annotations.destructive_hint,
-            idempotent_hint=tool.annotations.idempotent_hint,
-            open_world_hint=tool.annotations.open_world_hint,
-        )
-    return ToolInfo(
-        name=tool.name,
-        description=tool.description,
-        input_schema=dict(tool.input_schema),
-        annotations=annotations,
-        title=tool.title,
-    )
+    """With every field that the SDK reads, so that a pin can compare them all."""
+    return ListedTool.model_validate(tool.model_dump(mode="json"))
 
 
 def summarize_tool(tool: ToolInfo) -> ToolSummary:
@@ -239,11 +229,13 @@ async def _inspect(client: Client, observation: Observation, tools: list[ToolInf
             prompts = await _list_all(client.list_prompts, "prompts")
             observation.prompts = sorted(redact_text(p.name) for p in prompts)
         except Exception as exc:  # noqa: BLE001 - a failed optional listing is recorded, not fatal
+            observation.status = "partial"
             observation.limits.append(f"Prompt listing failed ({type(exc).__name__}).")
     if capabilities.resources is not None:
         try:
             observation.resources = len(await _list_all(client.list_resources, "resources"))
         except Exception as exc:  # noqa: BLE001 - recorded as a coverage gap
+            observation.status = "partial"
             observation.limits.append(f"Resource listing failed ({type(exc).__name__}).")
 
 
@@ -278,7 +270,7 @@ async def observe_stdio(
                     await _record(observation, Phase(name="startup"), snapshot, plan.settle_seconds)
                     await _exercise(client, tools, plan, observation, snapshot)
             unchecked = [p.name for p in observation.phases if not p.rewrites_checked]
-            observation.status = "partial" if unchecked else "complete"
+            observation.status = "partial" if unchecked or observation.status == "partial" else "complete"
             if unchecked:
                 observation.limits.append(
                     "Rewrite checks were incomplete during "
@@ -367,7 +359,7 @@ async def observe_remote(
                 ) as client,
             ):
                 await _inspect(client, observation, tools)
-        observation.status = "complete"
+        observation.status = "partial" if observation.status == "partial" else "complete"
     except Exception as exc:  # noqa: BLE001 - recorded on the card
         leaves = _leaves(exc)
         codes = sorted({str(code) for e in leaves if isinstance(code := _status_code(e), int)})
