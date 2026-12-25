@@ -2,32 +2,47 @@
 
 # Parallel test processes; 0 runs them serially.
 TEST_JOBS ?= 4
-# These assert wall-clock ratios or give a real server seconds to answer, so they run alone
-# after the rest. Add a test file here if it does either.
-TIMING_TESTS := tests/test_agent_text.py \
+# These assert wall-clock ratios, or give a real process or server at most 10 seconds, so they run
+# one at a time after the rest. Add a test file here if it does either.
+TIMING_TESTS := tests/labs/test_conformance_probe.py \
+	tests/labs/test_safeforge_runtime.py \
+	tests/proof/test_proof_before_action.py \
+	tests/test_agent_text.py \
+	tests/test_analysis_budget.py \
 	tests/test_analyzer.py \
 	tests/test_authorization_probe.py \
 	tests/test_canary.py \
 	tests/test_canary_contract.py \
 	tests/test_canary_identity.py \
 	tests/test_canary_observe.py \
+	tests/test_check_cli.py \
+	tests/test_check_parity.py \
 	tests/test_connect_all.py \
 	tests/test_connector.py \
 	tests/test_coverage.py \
+	tests/test_engine.py \
 	tests/test_fleet_workers.py \
 	tests/test_hostile_fixture.py \
 	tests/test_hostile_perf.py \
+	tests/test_llm_analyzer.py \
+	tests/test_named_server_smoke.py \
+	tests/test_pin_signing.py \
 	tests/test_pkgverify.py \
+	tests/test_project_scope.py \
 	tests/test_protocol.py \
+	tests/test_redacted_excerpt.py \
 	tests/test_redaction.py \
 	tests/test_redaction_pins.py \
 	tests/test_repo_hygiene.py \
 	tests/test_result_injection.py \
+	tests/test_server_static_default.py \
 	tests/test_signed_pin_fail_closed.py \
 	tests/test_ssrf.py \
 	tests/test_stdio_transport.py \
+	tests/test_terminal_summary.py \
 	tests/test_terminal_text.py \
-	tests/test_transport_hygiene.py
+	tests/test_transport_hygiene.py \
+	tests/test_watcher.py
 
 # Default target
 help:
@@ -81,11 +96,11 @@ check:
 	uv run --locked ruff format --check
 	uv run --locked mypy .
 	uv run --locked pytest -q -n $(TEST_JOBS) $(addprefix --ignore=,$(TIMING_TESTS))
-	uv run --locked pytest -q $(TIMING_TESTS)
+	uv run --locked pytest -q -n 0 $(TIMING_TESTS)
 
 test:
 	uv run --locked pytest tests/ -v -n $(TEST_JOBS) $(addprefix --ignore=,$(TIMING_TESTS))
-	uv run --locked pytest -v $(TIMING_TESTS)
+	uv run --locked pytest -v -n 0 $(TIMING_TESTS)
 
 lint:
 	uv run --locked ruff check .
