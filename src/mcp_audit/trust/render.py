@@ -230,7 +230,8 @@ def html(card: VerdictCard) -> str:
             label += f"<div class=note>synthetic input <code>{escape(shown)}</code></div>"
         if phase.error or phase.is_error:
             label += f"<div class=note>{escape(phase.error or 'returned an error result')}</div>"
-        parts.append(_row(label, files or "none", net or "none"))
+        nothing = "none" if obs.tools_listed else "not known"
+        parts.append(_row(label, files or nothing, net or nothing))
     if not obs.phases:
         unseen = "not observable from outside" if obs.mode == "outside" else "not observed"
         parts.append(_row("—", unseen, unseen))

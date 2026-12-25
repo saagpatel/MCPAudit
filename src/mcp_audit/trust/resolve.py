@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Any, cast
 from urllib.parse import quote, urlsplit
 
@@ -101,6 +102,13 @@ def parse_target(raw: str) -> Target:
     if not _PYPI_NAME.fullmatch(name):
         raise TargetError(f"{name!r} is not a valid PyPI project name.")
     return Target("pypi", name, _version(version))
+
+
+def canonical_name(target: Target) -> str:
+    """One spelling per target. The version is left out: another one is what drift is about."""
+    if target.kind == "url":
+        return _normal_url(target.name) or target.name
+    return re.sub(r"[-_.]+", "-", target.name).lower() if target.kind == "pypi" else target.name
 
 
 def validate_package(package: PackageRef) -> None:
@@ -213,7 +221,10 @@ class Resolver:
 
     def resolve(self, raw: str) -> Resolution:
         target = parse_target(raw)
-        resolution = Resolution(input=raw, kind=target.kind)
+        digest = sha256(f"{target.kind} {canonical_name(target)}".encode()).hexdigest()
+        # A name such as password-store before "==" would read as the label of a credential.
+        typed = raw.replace("==", "@") if target.kind == "pypi" else raw
+        resolution = Resolution(input=typed, kind=target.kind, target_sha256=digest)
         if target.kind == "registry":
             entry = self._registry_entry(resolution, target.name, target.version)
             if entry is not None:

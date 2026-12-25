@@ -216,17 +216,37 @@ def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, st
 
 def server_key(resolution: Resolution) -> str:
     base = resolution.server_name or (resolution.package.identifier if resolution.package else "") or "server"
-    key = _KEY.sub("-", base.rsplit("/", 1)[-1]).strip("-")
-    return key or "server"
+    return key_of(base)
+
+
+def key_of(name: str) -> str:
+    """The last part of a name that is already shown, fit for a key or a folder."""
+    return _KEY.sub("-", name.rsplit("/", 1)[-1])[:64].strip("-") or "server"
+
+
+_RULE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+_NO_RULE = "No rule suggested"
 
 
 def suggestions(
     resolution: Resolution, observation: Observation, found: list[Mismatch], command: list[str] | None
 ) -> list[Suggestion]:
     key = server_key(resolution)
+    if observation.mode == "outside" and observation.status == "skipped":
+        # What this command refused to contact is not suggested either.
+        resolution = resolution.model_copy(update={"remote": None})
     result = [_launch(resolution, key, command)]
+    if not observation.tools_listed:
+        # "No attempts seen" would read as good news about a server that never ran.
+        body = "Nothing was observed that a rule could rest on: the server did not run, or its tools "
+        return [*result, Suggestion(title=_NO_RULE, format="text", body=body + "were not listed.")]
+    # Another name could be a pattern, as * is.
+    plain = [tool for tool in observation.tools if _RULE_NAME.fullmatch(tool.name)]
     if observation.tools:
-        result.append(_permissions(key, observation, found))
+        result.append(_permissions(key, observation, found, plain))
+    if odd := [tool.name for tool in observation.tools if tool not in plain]:
+        body = "These tool names are not plain, so no permission covers them:\n" + "\n".join(odd)
+        result.append(Suggestion(title=_NO_RULE, format="text", body=body))
     result.append(_egress(resolution, observation))
     if observation.mode == "container":
         result.append(_filesystem(observation))
@@ -262,7 +282,9 @@ def _launch(resolution: Resolution, key: str, command: list[str] | None) -> Sugg
     )
 
 
-def _permissions(key: str, observation: Observation, found: list[Mismatch]) -> Suggestion:
+def _permissions(
+    key: str, observation: Observation, found: list[Mismatch], tools: list[ToolSummary]
+) -> Suggestion:
     flagged = {m.tool for m in found if m.tool and m.severity == "high"}
     # allow needs a clean, completed, fully checked call; anything less stays under ask.
     clean = {
@@ -276,7 +298,7 @@ def _permissions(key: str, observation: Observation, found: list[Mismatch]) -> S
     }
     effects = {phase.tool for phase in observation.phases if phase.tool} - clean
     allow, ask, deny = [], [], []
-    for tool in observation.tools:
+    for tool in tools:
         rule = f"mcp__{key}__{tool.name}"
         if tool.name in flagged or tool.destructive_hint is True or tool.injection:
             deny.append(rule)

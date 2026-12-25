@@ -57,6 +57,8 @@ class Resolution(BaseModel):
 
     input: str
     kind: TargetKind
+    # From the checked target alone: the same in every run, whatever a registry answers.
+    target_sha256: str = ""
     server_name: str | None = None
     registry_listed: bool | None = None
     registry_status: str | None = None

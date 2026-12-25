@@ -13,7 +13,7 @@ from mcp_audit.models import ToolInfo
 from mcp_audit.trust.models import Check, Observation, PackageRef, Phase, Resolution, TrustPin, VerdictCard
 from mcp_audit.trust.resolve import SYNTHETIC_VALUE, Resolver
 from mcp_audit.trust.sandbox import PROXY_NAMES, Sandbox, SandboxConfig, SandboxError
-from mcp_audit.trust.session import ExercisePlan, observe_remote, observe_stdio
+from mcp_audit.trust.session import NOT_PUBLIC, ExercisePlan, observe_remote, observe_stdio
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 
 SINKHOLE_POLICY = (
@@ -116,6 +116,8 @@ async def observe_container(
         try:
             await sandbox.stop_server()
             record = await sandbox.snapshot()
+            if not (observation.tools_listed or record.changes or record.network):
+                return observation, tools, command  # "Nothing" would read as good news here.
             observation.phases.append(
                 Phase(
                     name="shutdown",
@@ -150,10 +152,7 @@ def remote_refusal(url: str, user_supplied: bool) -> str | None:
         return f"The remote host {host} did not resolve."
     addresses = {ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]) for info in infos}
     if not addresses or any(not address.is_global for address in addresses):
-        return (
-            f"The registry-supplied remote host {host} resolves to a non-public address; "
-            "not connecting. Pass the URL directly to connect anyway."
-        )
+        return NOT_PUBLIC
     return None
 
 

@@ -115,6 +115,13 @@ For a URL, `trust` also searches the public MCP Registry for the last two parts 
 host name, to see who claims it. A private host's domain is looked up there too, but
 never the path of the URL.
 
+## What a card shows
+
+- A tool whose name has other characters than `A-Z a-z 0-9 _ . -` gets no suggested
+  permission, because `*` could stand for every tool. The card names it.
+- If the server didn't run, didn't list its tools or lists a tool name twice, the card
+  suggests no rules, and there is no pin.
+
 ## Verdicts and exit codes
 
 | Verdict | Exit | Meaning |
@@ -123,6 +130,9 @@ never the path of the URL.
 | `review` | 1 | At least one medium mismatch, such as network use at startup or writes outside its home directory. |
 | `do_not_install` | 1 | At least one high mismatch, such as a read-only tool writing files, an ownership check failing, or injection text. |
 | `incomplete` | 3 | The server could not be observed, or observation stopped early. |
+
+If a card file can't be written, the verdict is still shown, and a run that would have
+ended with 0 ends with 3.
 
 ## Mismatch rules
 
@@ -143,8 +153,9 @@ never the path of the URL.
 
 ## Output
 
-By default the files go to `./mcp-audit-trust/<server>/`. Use `--out DIR` to
-choose another directory.
+By default the files go to `./mcp-audit-trust/<name>-<hash>/`. The hash comes from
+the target without its version, so the same target always gets the same folder. Use
+`--out DIR` to choose another directory.
 
 - `card.json`: the full card (`schema: mcp-audit.trust-card/1`). `--json`
   also prints it to stdout.
@@ -170,7 +181,7 @@ that were added, removed, or changed (description, schema or annotations). A
 server that drops every tool is drift too:
 
 ```sh
-cp ./mcp-audit-trust/server/pin.json ./server.pin.json
+cp ./mcp-audit-trust/server-*/pin.json ./server.pin.json
 mcp-audit trust io.github.owner/server --pin ./server.pin.json
 ```
 

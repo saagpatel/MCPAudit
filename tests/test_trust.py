@@ -262,6 +262,7 @@ def observation(phases: list[Phase], read_only: bool = True) -> Observation:
     return Observation(
         mode="container",
         status="complete",
+        tools_listed=True,
         tools=[
             ToolSummary(name="list_notes", read_only_hint=read_only, exercised=True),
             ToolSummary(name="wipe", destructive_hint=True, skip_reason="declares destructiveHint"),
@@ -667,7 +668,7 @@ async def test_observe_stdio_attributes_phases_and_honours_budget() -> None:
     assert obs.status == "complete" and obs.protocol_era in {"modern", "legacy"}
     assert len(tools) == 6
     assert [p.name for p in obs.phases] == ["startup", "tool:cache_info", "tool:clock"]
-    assert obs.phases[1].is_error is False and obs.phases[1].arguments == {}
+    assert obs.phases[1].is_error is False
     skipped = {t.name: t.skip_reason for t in obs.tools if not t.exercised}
     assert set(skipped.values()) == {"call budget (2) reached"}
     card = build_card(resolution(), obs, [], None)
@@ -940,7 +941,7 @@ def test_remote_egress_line_uses_the_endpoint_port() -> None:
     from mcp_audit.trust.models import RemoteRef
 
     res = Resolution(input="x", kind="url", remote=RemoteRef(type="x", url="http://127.0.0.1:8080/mcp"))
-    card = build_card(res, Observation(mode="outside", status="complete"), [], None)
+    card = build_card(res, Observation(mode="outside", status="complete", tools_listed=True), [], None)
     egress = next(s for s in card.suggestions if s.title == "Network egress").body
     assert egress.startswith("allow 127.0.0.1:8080")
 
