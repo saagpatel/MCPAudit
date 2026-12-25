@@ -17,9 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a network sinkhole that records DNS, TCP and UDP attempts without letting them
   out (IPv6 may be blocked without being recorded). Neither has host mounts or
   credentials. Proxy settings of the container client are not passed on, so an
-  install behind a proxy can fail. Cards, pins and terminal output go through the
-  same credential check as other reports. Error text too long to check completely is
-  left out.
+  install behind a proxy can fail. Cards, pins, terminal output and error text go
+  through the same credential check as other reports; text too long to check
+  completely is left out.
   Tools declared read-only are eligible for calls with synthetic inputs, and
   `--safe-tool` makes a tool without that hint eligible too. The command
   writes a verdict card (terminal, `card.json`, `card.html`), suggested launch,

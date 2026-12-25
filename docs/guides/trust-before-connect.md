@@ -114,14 +114,16 @@ For a URL, `trust` also searches the public MCP Registry for the last two parts 
 host name, to see who claims it. A private host's domain is looked up there too, but
 never the path of the URL.
 
-Cards, terminal output and pins go through the same credential check as every other
-report. What looks like a credential is shown as `<redacted>`, also in a suggested line.
-The check can hide too much: the value behind a flag such as `--token-file` is hidden
-although it is only a path, and so is part of a tool name such as `secrets:list`. A tool whose name is hidden is never suggested under
-`allow`. Log lines are switched off while a server is observed, also with
+Cards, pins, terminal output and error text go through the same credential check as every
+other report. What looks like a credential is shown as `<redacted>`, also in a suggested
+line. The check can hide too much: the value behind a flag such as `--token-file` is
+hidden although it is only a path, and so is part of a tool name such as `secrets:list`. A
+tool whose name is hidden is never suggested under `allow`.
+
+Your home folder's path is removed from error text, and text too long to check completely
+is left out. Other private details, such as the address of a proxy, can remain: read a
+card before you share it. Log lines are switched off while a server is observed, also with
 `--debug`, because they can repeat server text.
-Your home folder's path is removed from error text. Other private details, such as the
-address of a proxy, can remain: read a card before you share it.
 
 ## Verdicts and exit codes
 
