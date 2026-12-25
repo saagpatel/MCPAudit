@@ -1250,18 +1250,37 @@
           "type": "array"
         },
         "configured": {
+          "default": false,
           "title": "Configured",
           "type": "boolean"
         },
         "running": {
+          "default": false,
           "title": "Running",
           "type": "boolean"
+        },
+        "may_be": {
+          "items": {
+            "type": "string"
+          },
+          "title": "May Be",
+          "type": "array"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
         }
       },
       "required": [
-        "name",
-        "configured",
-        "running"
+        "name"
       ],
       "title": "MergedServer",
       "type": "object"
@@ -2444,6 +2463,35 @@
       "title": "SchemaFinding",
       "type": "object"
     },
+    "SeenServers": {
+      "description": "What looking for seen servers did. None of it is a finding, so it changes no grade or estimate.",
+      "properties": {
+        "from_claude_cli": {
+          "default": false,
+          "title": "From Claude Cli",
+          "type": "boolean"
+        },
+        "running": {
+          "default": false,
+          "title": "Running",
+          "type": "boolean"
+        },
+        "unnamed_processes": {
+          "default": 0,
+          "title": "Unnamed Processes",
+          "type": "integer"
+        },
+        "errors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Errors",
+          "type": "array"
+        }
+      },
+      "title": "SeenServers",
+      "type": "object"
+    },
     "ServerAudit": {
       "description": "Complete audit result for a single MCP server.",
       "properties": {
@@ -2864,6 +2912,23 @@
           ],
           "default": null,
           "title": "Profile"
+        },
+        "launch_blocker": {
+          "anyOf": [
+            {
+              "enum": [
+                "cwd",
+                "placeholder",
+                "relative_path"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Launch Blocker"
         }
       },
       "required": [
@@ -3540,6 +3605,17 @@
       },
       "title": "Source Inventory",
       "type": "array"
+    },
+    "seen_servers": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SeenServers"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

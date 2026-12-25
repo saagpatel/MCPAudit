@@ -3,8 +3,9 @@
 Names are compared exactly. Nothing else can show that two entries are the same
 server: a package, an image or a script path is shared by unrelated servers, and
 redacted values look alike. So one entry can stand for two servers of the same
-name, and one server under two names gets two entries. An entry carries names,
-source kinds and places, never a command line.
+name, and one server under two names gets two entries. When a running process
+has the package or program name that a configured entry starts, its entry says
+which one it may be. An entry never holds a command line.
 """
 
 from __future__ import annotations
@@ -13,13 +14,20 @@ from pathlib import PurePath
 
 from mcp_audit.models import ServerConfig
 from mcp_audit.redaction import redact_text
-from mcp_audit.sightings import Sighting
-from mcp_audit.source_models import UNNAMED, MergedServer, SourceRef
+from mcp_audit.sightings import Sighting, launch_name
+from mcp_audit.source_models import MergedServer, SourceRef
 
 
-def merge_sources(servers: list[ServerConfig], sightings: list[Sighting]) -> list[MergedServer]:
-    """Group configured servers and sightings by exact name. Ordered by name for stable output."""
-    groups: dict[object, tuple[str, list[SourceRef]]] = {}
+def merge_sources(
+    servers: list[ServerConfig], sightings: list[Sighting], *, complete: bool = True
+) -> list[MergedServer]:
+    """Group configured servers and sightings by exact name, ordered by name.
+
+    ``complete`` is False when ``--config`` or ``--client`` left sources out; then a
+    missing name says nothing.
+    """
+    groups: dict[object, MergedServer] = {}
+    started_as: dict[str, set[str]] = {}
     for server in servers:
         ref = SourceRef(
             kind=server.client.value,
@@ -27,49 +35,45 @@ def merge_sources(servers: list[ServerConfig], sightings: list[Sighting]) -> lis
             profile=server.profile,
             enabled=server.enabled,
         )
-        groups.setdefault(server.name, (redact_text(server.name), []))[1].append(ref)
+        name = redact_text(server.name)
+        groups.setdefault(server.name, MergedServer(name=name)).sources.append(ref)
+        launch = launch_name([server.command or "", *server.args])
+        if launch:
+            started_as.setdefault(launch, set()).add(name)
     for index, sighting in enumerate(sightings):
-        key: object = sighting.name
-        if sighting.name == UNNAMED:
-            key = (UNNAMED,)  # never the entry of a configured server that has this name
-        elif "<redacted>" in sighting.name:
-            key = index  # two hidden names are not known to be one
-        refs = groups.setdefault(key, (sighting.name, []))[1]
-        ref = SourceRef(kind=sighting.origin, host_managed=sighting.host_managed)
-        same = next((r for r in refs if (r.kind, r.host_managed) == (ref.kind, ref.host_managed)), None)
+        # Two hidden names are not known to be one.
+        key = index if "<redacted>" in sighting.name else sighting.name
+        refs = groups.setdefault(key, MergedServer(name=sighting.name)).sources
+        ref = SourceRef(kind=sighting.origin, host_managed=sighting.host_managed, enabled=sighting.enabled)
+        same = next((old for old in refs if old.model_copy(update={"count": 1}) == ref), None)
         if same is None:
             refs.append(ref)
         else:
             same.count += 1
-    merged = [
-        MergedServer(
-            name=name,
-            sources=refs,
-            configured=any(ref.kind != "process" for ref in refs),
-            running=any(ref.kind == "process" for ref in refs),
-        )
-        for name, refs in groups.values()
-    ]
-    return sorted(merged, key=lambda entry: (entry.name.lower(), entry.name))
+    for entry in groups.values():
+        named = [ref for ref in entry.sources if ref.kind != "process"]
+        entry.running = len(named) < len(entry.sources)
+        entry.configured = any(ref.enabled is not False for ref in named)
+        if entry.running and not entry.configured:
+            if not named:
+                entry.may_be = sorted(started_as.get(entry.name, ()))
+            if complete and not entry.may_be:
+                entry.note = "switched off in every source that has this name" if named else NO_SOURCE
+    return sorted(groups.values(), key=lambda entry: (entry.name.lower(), entry.name))
 
 
-def running_message(entry: MergedServer) -> str:
-    if entry.name == UNNAMED:
-        count = sum(ref.count for ref in entry.sources)
-        return (
-            f"{count} running processes mention MCP in a form that was not recognized. Some may be servers "
-            "that no settings file names."
-        )
-    if entry.configured:
-        return f"Server '{entry.name}' is running, but every source that names it has it switched off."
-    return (
-        f"Server '{entry.name}' is running, but no source read in this run has exactly that name. It may be "
-        "configured under another name."
-    )
+NO_SOURCE = "no source has this name"
 
 
-def describe_source(ref: SourceRef) -> str:
-    """One short label per source, for terminal lines. Config files show their file name only."""
+def describe(entry: MergedServer) -> str:
+    """One terminal line. Config files show their file name only."""
+    places = ", ".join(_place(ref) for ref in entry.sources)
+    if entry.may_be:
+        return f"{entry.name}: {places}  [may be {', '.join(f'`{name}`' for name in entry.may_be)}]"
+    return f"{entry.name}: {places}" + (f"  [running, {entry.note}]" if entry.note else "")
+
+
+def _place(ref: SourceRef) -> str:
     label = ref.kind
     if ref.count > 1:
         label += f" x{ref.count}"

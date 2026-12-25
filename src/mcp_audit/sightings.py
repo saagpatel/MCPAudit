@@ -3,8 +3,8 @@
 A sighting is a fact to list, never a launch config. It holds a name, where it
 was seen and, for a process, whether a known client started it. Command lines
 can hold secrets in any shape, and ps prints them without quotes, so no part of
-one is kept except the package or server name found at a known position. A
-line whose name is not certain is counted, never quoted. Failures carry fixed
+one is kept except the package, module, script or program name found at a known
+position. What cannot be named is counted, never quoted. Failures carry fixed
 text, never the output that failed.
 """
 
@@ -12,23 +12,25 @@ from __future__ import annotations
 
 import os
 import re
+import selectors
+import signal
 import subprocess
-import tempfile
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
 from mcp_audit.redaction import redact_text
-from mcp_audit.source_models import UNNAMED
 
-Runner = Callable[[], "tuple[int, str]"]
 Transport = Literal["stdio", "http", "sse", "ws", "unknown"]
 
-MAX_OUTPUT_CHARS = 8 * 1024 * 1024
+MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 MAX_SIGHTINGS = 500
-_TIMEOUT_SECONDS = 30
+MAX_NAME_CHARS = 200
+_TIMEOUT_SECONDS = 30.0
 
 
 class Sighting(BaseModel):
@@ -39,111 +41,107 @@ class Sighting(BaseModel):
     name: str
     origin: Literal["claude_cli", "process"]
     transport: Transport = "unknown"
-    host_managed: bool | None = None  # process only: started by a known MCP client; None if not known
+    host_managed: Literal[True] | None = None  # a known MCP client started it; None if that is not known
+    enabled: Literal[False] | None = None  # Claude Code lists it as disabled
 
 
 @dataclass
 class SightingResult:
     sightings: list[Sighting] = field(default_factory=list)
+    claude_ran: bool = False
+    unnamed_processes: int = 0  # they mention MCP in their command line and could not be identified
     errors: list[str] = field(default_factory=list)
 
 
-# ---------------------------------------------------------------- claude mcp list
-
-# A name with a space is taken only in the form Claude Code gives to claude.ai connectors.
-_ENTRY = re.compile(r"(?P<name>claude\.ai [\w .&'()+-]{1,80}?|[\w@][\w.@:/+-]{0,119}?):\s+")
-_STATUS = re.compile(
-    r".*(\s-\s+[^\w\s]\s*(?:Connected|Connection \w+|Failed to connect|Needs authentication"
-    r"|Not configured|Pending approval|Disabled)\b[^:]{0,80})"
-)
-_HINT = re.compile(r"\((HTTP|SSE|STDIO|WS)\)\s*$", re.IGNORECASE)
-_HEADER = re.compile(r"Checking MCP server health\W*")
-_EMPTY = re.compile(r"No MCP servers configured\b.*")
-_SCHEMES: dict[str, Transport] = {"http": "http", "https": "http", "ws": "ws", "wss": "ws"}
+@dataclass
+class ProgramOutput:
+    code: int | None  # None: it was stopped before it ended
+    text: str
+    timed_out: bool = False
+    cut: bool = False  # it printed more than the limit
+    started: bool = True
 
 
-def _transport(target: str) -> Transport:
-    hint = _HINT.search(target)
-    if hint:
-        kinds: dict[str, Transport] = {"http": "http", "sse": "sse", "stdio": "stdio", "ws": "ws"}
-        return kinds[hint.group(1).lower()]
-    scheme = re.match(r"(\w+)://", target)
-    if scheme:
-        return _SCHEMES.get(scheme.group(1).lower(), "unknown")
-    return "stdio" if target.strip() else "unknown"
+Runner = Callable[[], ProgramOutput]
 
 
-def _two_part_name(target: str) -> bool:
-    """True when ``a: b: target`` could also be a server called ``a: b``."""
-    before, colon, _ = target.partition(": ")
-    return bool(colon) and not any(word.startswith("-") for word in before.split())
+def _stop_group(proc: subprocess.Popen[bytes]) -> None:
+    """End the program and what it started. Its own session makes them one process group."""
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        end = time.monotonic() + 1.0
+        try:
+            os.killpg(proc.pid, number)
+            while time.monotonic() < end:
+                proc.poll()  # an ended leader stays in the group until it is collected
+                os.killpg(proc.pid, 0)
+                time.sleep(0.02)
+        except (ProcessLookupError, PermissionError):
+            break
+    proc.wait()
 
 
-def parse_claude_mcp_list(text: str) -> tuple[list[Sighting], int]:
-    """The servers listed as ``name: target - status``, and the number of lines not understood.
-
-    An argument can hold a line break, and its next line must not pass for a
-    server. So after a line without a status, everything up to and including the
-    next status is unread. Only an argument that copies a whole status can fool this.
-    """
-    found: list[Sighting] = []
-    unread = 0
-    inside = said_empty = False
-    for line in (raw.strip() for raw in text.split("\n")):
-        if not line:
-            continue
-        if not (inside or found or unread) and (_HEADER.fullmatch(line) or _EMPTY.fullmatch(line)):
-            said_empty = _EMPTY.fullmatch(line) is not None
-            continue
-        entry, status = _ENTRY.match(line), _STATUS.fullmatch(line)
-        if entry and status and not inside:
-            target = line[entry.end() : max(status.start(1), entry.end())]
-            if not _two_part_name(target):
-                name = redact_text(entry["name"])
-                found.append(Sighting(name=name, origin="claude_cli", transport=_transport(target)))
-                continue
-        unread += 1
-        inside = status is None
-    if not (found or unread or said_empty):
-        raise ValueError("no list")
-    return found, unread
-
-
-def _run(argv: list[str], cwd: str | None = None) -> tuple[int, str]:
-    """Exit status and output. Bytes that are not UTF-8 are replaced: any process can hold some."""
+def run_program(argv: list[str], cwd: str | None = None) -> ProgramOutput:
+    """Run a program for at most the time limit and read at most the size limit."""
+    if os.name != "posix":
+        return ProgramOutput(1, "", started=False)
+    # Colors would stand between the text and its marks.
+    env = {key: value for key, value in os.environ.items() if key != "FORCE_COLOR"} | {"NO_COLOR": "1"}
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             argv,
             cwd=cwd,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_TIMEOUT_SECONDS,
+            env=env,
             stdin=subprocess.DEVNULL,
-            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
         )
-    except FileNotFoundError:
-        return (127, "")
-    except (OSError, subprocess.SubprocessError):
-        return (1, "")
-    return (proc.returncode, proc.stdout or "")
+    except OSError as exc:
+        return ProgramOutput(127 if isinstance(exc, FileNotFoundError) else 1, "", started=False)
+    assert proc.stdout is not None
+    data = bytearray()
+    deadline = time.monotonic() + _TIMEOUT_SECONDS
+    ended = timed_out = False
+    try:
+        with proc.stdout, selectors.DefaultSelector() as ready:
+            ready.register(proc.stdout, selectors.EVENT_READ)
+            while len(data) <= MAX_OUTPUT_BYTES:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    timed_out = True
+                    break
+                # A program it started can keep the pipe open, so its own end counts as the end.
+                ended = proc.poll() is not None
+                if ready.select(0 if ended else min(left, 0.1)):
+                    chunk = os.read(proc.stdout.fileno(), 65536)
+                    data += chunk
+                    if chunk:
+                        continue
+                    ended = True
+                if ended:
+                    break
+        if ended:
+            try:
+                proc.wait(max(deadline - time.monotonic(), 0.1))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+        code = proc.poll()
+    finally:
+        _stop_group(proc)
+    cut = len(data) > MAX_OUTPUT_BYTES
+    # Bytes that are not UTF-8 are replaced: any process can hold some.
+    text = bytes(data[:MAX_OUTPUT_BYTES]).decode("utf-8", "replace")
+    if cut or timed_out:
+        text = text[: text.rfind("\n") + 1]  # the last line may be half a name
+    return ProgramOutput(code, text, timed_out=timed_out, cut=cut)
 
-
-def _run_claude_mcp_list() -> tuple[int, str]:
-    # This command checks health, so it may start and contact servers of Claude
-    # Code. That is why it runs only when asked for. The empty folder only keeps
-    # the current project's own .mcp.json out of it.
-    with tempfile.TemporaryDirectory(prefix="mcp-audit-list-") as empty:
-        return _run(["claude", "mcp", "list"], cwd=empty)
-
-
-# ---------------------------------------------------------------- process table
 
 _PID_ROW = re.compile(r"\s*(\d+)\s+(\d+)\s+(\S.*)")
 _WORD = re.compile(r"(?!-)[\w./@+~-]+")
 _PACKAGE = re.compile(r"(?:@[\w.-]+/)?\w[\w.-]*(?=$|@|==|\[)")
 _PYTHON = re.compile(r"python[\d.]*")
 _SHELLS = {"sh", "bash", "zsh", "dash"}
+_OWN_NAMES = {"mcp-audit", "mcp-audits"}
 _PACKAGE_RUNNERS: dict[str, list[str]] = {
     "npx": [],
     "bunx": [],
@@ -186,7 +184,7 @@ def _package_name(word: str) -> str | None:
 
 
 def _script_name(path: str) -> str | None:
-    """The package, script or project folder a script path names. Generic names are passed over."""
+    """The package, script or folder a script path names, only when that part itself mentions MCP."""
     parts = path.split("/")
     if "node_modules" in parts[:-1]:
         inside = parts[len(parts) - parts[::-1].index("node_modules") :]
@@ -198,21 +196,27 @@ def _script_name(path: str) -> str | None:
     installed = parts[-2:-1] in (["bin"], [".bin"])
     if stem == parts[-1] and not installed:
         return None  # not a script: a folder name with a space in it ends here
-    if stem.lower() not in _GENERIC and _mentions_mcp(stem):
-        return stem
-    if installed:
-        return None  # some other tool, such as a test runner, inside a project
-    for index in range(len(parts) - 2, -1, -1):
-        if parts[index].lower() not in _GENERIC:
-            # A person's home folder says who they are, not which server this is.
-            own_home = parts[max(index - 1, 0)] in ("Users", "home")
-            return None if own_home or not _mentions_mcp("/".join(parts[index:])) else parts[index]
-    return None
+    folders = [] if installed else parts[-2::-1]
+    # Other folder names say who works on what, or worse, so they are never shown.
+    name = next((part for part in (stem, *folders) if part.lower() not in _GENERIC), "")
+    own_home = re.search(rf"/(?:Users|home)/{re.escape(name)}/", path)
+    return name if _mentions_mcp(name) and not own_home else None
 
 
 def process_name(command: str) -> str | None:
     """The server name in a command line as ps prints it, or None when it is not certain."""
-    words = command.split(" ", 16)[:16]  # an empty argument leaves an empty word, which is no name
+    # An empty argument leaves an empty word, which is no name.
+    name = _name_in(command.split(" ", 16)[:16])
+    return name if name and len(name) <= MAX_NAME_CHARS else None
+
+
+def launch_name(argv: list[str]) -> str | None:
+    """The name `process_name` would show for a configured command and its arguments."""
+    name = _name_in(argv[:16])
+    return redact_text(name) if name and len(name) <= MAX_NAME_CHARS else None
+
+
+def _name_in(words: list[str]) -> str | None:
     for _ in range(4):  # a shell can start a runner that starts a script
         if not words or not _WORD.fullmatch(words[0]):
             return None
@@ -254,42 +258,48 @@ def _is_launcher(command: str) -> bool:
     return base in _SHELLS or base in _PACKAGE_RUNNERS
 
 
-def _host_managed(pid: str, table: dict[str, tuple[str, str]]) -> bool | None:
+Table = dict[str, tuple[str, str]]  # process id: parent id and command line
+
+
+def _parents(pid: str, table: Table) -> Iterator[str]:
+    seen = {pid}
+    while (pid := table[pid][0]) in table and pid not in seen:
+        seen.add(pid)
+        yield pid
+
+
+def _host_managed(pid: str, table: Table) -> Literal[True] | None:
     """Climb past `uv run`, `npx` or a shell to the process that started the server."""
-    for _ in range(10):
-        parent = table[pid][0]
-        if parent in ("0", "1"):
-            return False
-        if parent not in table:
-            return None
+    for parent in _parents(pid, table):
         if _HOST.match(table[parent][1]):
             return True
         if not _is_launcher(table[parent][1]):
-            return False
-        pid = parent
+            break
     return None
 
 
-def _own_pids(table: dict[str, tuple[str, str]]) -> set[str]:
-    """This process, and the `uv run mcp-audit` or `uvx mcp-audits` that started it."""
+def _own_pids(table: Table) -> set[str]:
+    """This process, and the launchers right above it that run mcp-audit."""
     pid = str(os.getpid())
     own = {pid}
-    while pid in table:
-        pid = table[pid][0]
-        if pid in own or pid not in table or not _is_launcher(table[pid][1]):
+    for parent in _parents(pid, table) if pid in table else ():
+        command = table[parent][1]
+        name = process_name(command)
+        runs_this = name in _OWN_NAMES or (
+            name is None and any(Path(word).name in _OWN_NAMES for word in command.split())
+        )
+        if not _is_launcher(command) or not runs_this:
             break
-        if process_name(table[pid][1]) not in ("mcp-audit", "mcp-audits"):
-            break
-        own.add(pid)
+        own.add(parent)
     return own
 
 
-def parse_ps_output(text: str) -> tuple[list[Sighting], int]:
-    """One sighting for each process that mentions MCP, and the number of rows not understood.
+def parse_ps_output(text: str) -> tuple[list[Sighting], int, int]:
+    """Named processes, how many mention MCP without a certain name, and how many rows were not understood.
 
     One row is one process: ps on macOS prints a line break in an argument as ``\\012``.
     """
-    table: dict[str, tuple[str, str]] = {}
+    table: Table = {}
     unread = 0
     for line in text.split("\n"):
         row = _PID_ROW.fullmatch(line)
@@ -300,20 +310,22 @@ def parse_ps_output(text: str) -> tuple[list[Sighting], int]:
     if not table:
         raise ValueError("process listing had no rows")
     own = _own_pids(table)
-    found = [
-        Sighting(
-            name=redact_text(process_name(command) or UNNAMED),
-            origin="process",
-            host_managed=_host_managed(pid, table),
-        )
-        for pid, (_parent, command) in table.items()
-        if pid not in own and _mentions_mcp(command)
-    ]
-    return found, unread
+    mentions = {p: process_name(c) for p, (_, c) in table.items() if p not in own and _mentions_mcp(c)}
+    found: list[Sighting] = []
+    unnamed = 0
+    for pid, name in mentions.items():
+        if any(mentions.get(parent) for parent in _parents(pid, table)):
+            continue  # part of a server that is listed: `npx` starts a shell, which starts the script
+        if name:
+            managed = _host_managed(pid, table)
+            found.append(Sighting(name=redact_text(name), origin="process", host_managed=managed))
+        elif not _HOST.match(table[pid][1]):  # a known client is not a server
+            unnamed += 1
+    return found, unnamed, unread
 
 
-def _run_ps() -> tuple[int, str]:
-    return _run(["ps", "-axww", "-o", "pid=,ppid=,command="])
+def _run_ps() -> ProgramOutput:
+    return run_program(["ps", "-axww", "-o", "pid=,ppid=,command="])
 
 
 def collect_sightings(
@@ -326,26 +338,46 @@ def collect_sightings(
     """Run only the sources asked for. Errors are fixed text and counts, never program output."""
     result = SightingResult()
     # The process table comes first, so servers that `claude mcp list` starts are not in it.
-    sources: list[tuple[str, Runner, Callable[[str], tuple[list[Sighting], int]]]] = []
     if running:
-        sources.append(("process listing", ps_runner or _run_ps, parse_ps_output))
-    if from_claude_cli:
-        sources.append(("claude mcp list", claude_runner or _run_claude_mcp_list, parse_claude_mcp_list))
-    for label, runner, parse in sources:
-        code, text = runner()
+        output = (ps_runner or _run_ps)()
         try:
-            if code != 0:
-                raise ValueError
-            found, unread = parse(text[:MAX_OUTPUT_CHARS])
+            found, result.unnamed_processes, unread = parse_ps_output(output.text)
         except ValueError:
-            result.errors.append(f"{label} unavailable (exit status {code}); no servers listed from it")
-            continue
-        result.sightings.extend(found[:MAX_SIGHTINGS])
-        if len(text) > MAX_OUTPUT_CHARS:
-            result.errors.append(f"{label}: output over {MAX_OUTPUT_CHARS} characters; the rest was not read")
-        if len(found) > MAX_SIGHTINGS:
-            extra = len(found) - MAX_SIGHTINGS
-            result.errors.append(f"{label}: {extra} servers over the {MAX_SIGHTINGS} limit are not listed")
-        if unread:
-            result.errors.append(f"{label}: {unread} lines not understood; servers on them are not listed")
+            found, unread = [], None
+        _record(result, "process listing", output, found, unread)
+    if from_claude_cli:
+        from mcp_audit.claude_list import parse_claude_mcp_list, run_claude_mcp_list
+
+        output = (claude_runner or run_claude_mcp_list)()
+        result.claude_ran = output.started
+        try:
+            found, unread = parse_claude_mcp_list(output.text)
+        except ValueError:
+            found, unread = [], None
+        _record(result, "claude mcp list", output, found, unread)
     return result
+
+
+def _record(
+    result: SightingResult, label: str, output: ProgramOutput, found: list[Sighting], unread: int | None
+) -> None:
+    """Keep a good list even when the program was stopped or failed, and say what is wrong with it."""
+    result.sightings.extend(found[:MAX_SIGHTINGS])
+    notes: list[str] = []
+    if output.timed_out:
+        notes.append(
+            f"timed out after {_TIMEOUT_SECONDS:g} seconds and was stopped; its list may be incomplete"
+        )
+    elif output.cut:
+        notes.append(f"printed more than {MAX_OUTPUT_BYTES} bytes and was stopped; the rest was not read")
+    elif output.code != 0:
+        notes.append(f"failed (exit status {output.code}); its list may be missing or incomplete")
+    elif unread is None:
+        notes.append("printed no list that could be read")
+    if len(found) > MAX_SIGHTINGS:
+        notes.append(
+            f"{len(found) - MAX_SIGHTINGS} named servers over the {MAX_SIGHTINGS} limit are not listed"
+        )
+    if unread:
+        notes.append(f"{unread} lines not understood; servers on them are not listed")
+    result.errors.extend(f"{label}: {note}" for note in notes)

@@ -17,14 +17,14 @@ from rich.console import Console
 
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.checkup import generate_card, load_previous, sticker
-from mcp_audit.engine import ScanOptions, run_scan
-from mcp_audit.models import ClientType, ScanWarning
+from mcp_audit.engine import OPT_IN_CONNECT_CLIENTS, ScanOptions, connect_refusal, run_scan
+from mcp_audit.models import ClientType, ScanWarning, ServerConfig
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
 from mcp_audit.report import ReportGenerator
 from mcp_audit.review_discovery import review_sources, server_identity
 from mcp_audit.sightings import SightingResult, collect_sightings
-from mcp_audit.source_merge import describe_source, merge_sources, running_message
-from mcp_audit.source_models import MergedServer
+from mcp_audit.source_merge import describe, merge_sources
+from mcp_audit.source_models import MergedServer, SeenServers
 from mcp_audit.terminal_summary import summary_console
 from mcp_audit.terminal_text import strip_controls, terminal_safe
 
@@ -193,8 +193,8 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
         click.option(
             "--connect-sources",
             is_flag=True,
-            help="With --connect-all, also connect to Codex servers and to those extension servers whose "
-            "manifest holds no ${...} placeholder (most hold one).",
+            help="With --connect-all, also connect to Codex servers and to the few extension servers that "
+            "Claude Desktop is not needed to start.",
         ),
         click.option("--skip-connect", is_flag=True, hidden=True),
         click.option("--config-only", is_flag=True, hidden=True),
@@ -211,19 +211,39 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
     return command
 
 
-def _print_merged(out: Console, merged: list[MergedServer], sightings: SightingResult) -> None:
-    for error in sightings.errors:
-        out.print(terminal_safe(f"Warning: {error}"))
-    if not merged:
-        return
-    out.print(
-        "Servers by source (one line per name; one name can be two servers; seen servers are only listed):"
+def _seen(result: SightingResult, from_claude_cli: bool, running: bool) -> SeenServers | None:
+    if not (from_claude_cli or running):
+        return None
+    return SeenServers(
+        from_claude_cli=result.claude_ran,
+        running=running,
+        unnamed_processes=result.unnamed_processes,
+        errors=result.errors,
     )
+
+
+def _merge(
+    servers: list[ServerConfig],
+    sightings: SightingResult,
+    seen: SeenServers | None,
+    config: Path | None,
+    include_discovered: bool,
+    clients: tuple[ClientType, ...],
+) -> list[MergedServer]:
+    """The list of servers by source. Sightings enter it and nothing else."""
+    discovered = config is None or include_discovered
+    if not discovered and seen is None:
+        return []  # one file is one source
+    return merge_sources(servers, sightings.sightings, complete=discovered and not clients)
+
+
+def _print_merged(out: Console, merged: list[MergedServer], seen: SeenServers | None) -> None:
+    if merged:
+        out.print("Servers by source (one line per name; one name can be two servers):")
     for entry in merged:
-        places = ", ".join(describe_source(ref) for ref in entry.sources)
-        why = "switched off in its source" if entry.configured else "not configured"
-        flag = f"  [running, {why}]" if entry.running_not_configured else ""
-        out.print(terminal_safe(f"  {entry.name}: {places}{flag}"))
+        out.print(terminal_safe(f"  {describe(entry)}"))
+    for note in seen.notes if seen else ():
+        out.print(terminal_safe(note))
 
 
 def _print_sources(out: Console, paths: list[tuple[str, str]]) -> None:
@@ -240,7 +260,9 @@ def _print_sources(out: Console, paths: list[tuple[str, str]]) -> None:
 @click.option(
     "--connect-all", is_flag=True, help="Connect to the reviewed fleet; project servers require opt-in."
 )
-@click.option("--server", "server_id", metavar="CLIENT:SCOPE:NAME", help="Exact identity from inspect.")
+@click.option(
+    "--server", "server_id", metavar="CLIENT:SCOPE:NAME[@PROFILE]", help="Exact identity from inspect."
+)
 @click.option("--scan-compatible-sources", is_flag=True, hidden=True)
 @click.option("--json", "json_stdout", is_flag=True, help="Emit only AuditReport JSON on stdout.")
 @click.option("--output-json", type=click.Path(path_type=Path), help="Write AuditReport JSON to FILE.")
@@ -378,6 +400,8 @@ def check(
             "--scan-compatible-sources requires --include-discovered and cannot be combined with "
             "--config, --project, --config-only, --connect or --connect-all."
         )
+    if scan_compatible_sources and OPT_IN_CONNECT_CLIENTS.intersection(clients):
+        raise click.UsageError("--scan-compatible-sources reads only the clients that scan reads.")
     if config_only and (config is None or include_discovered):
         raise click.UsageError(
             "--config-only requires --config and cannot be combined with --include-discovered."
@@ -518,14 +542,21 @@ def check(
                 exit_code=2,
             ) from None
         servers = sources.servers
+        seen = _seen(sightings, from_claude_cli, running)
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
-            # Another client's broken file says nothing about the selected server.
-            if len(selected) != 1 or any(error.client == selected[0].client for error in sources.errors):
+            # Another client's broken file, or another server's rejected entry, does not concern this one.
+            if len(selected) != 1 or any(
+                error.client == selected[0].client and error.concerns(selected[0].name)
+                for error in sources.errors
+            ):
                 raise ValueError(
-                    "Selection must match exactly one server with no config diagnostics for its client. "
-                    "Use inspect."
+                    "Selection must match exactly one server with no config diagnostics for it or for a "
+                    "whole file of its client. Use inspect."
                 )
+            refusal = connect_refusal(selected[0])
+            if refusal:
+                raise ValueError(f"Cannot connect to {server_id}: {refusal}")
             servers = selected
             out.print(terminal_safe(f"Connecting to {server_id} from {servers[0].config_path}."))
         elif connect_all:
@@ -535,11 +566,12 @@ def check(
                 "Configured code may execute and access the network. "
                 "Auditor read-only intent is not a sandbox."
             )
-        # Sightings enter this list and nowhere else. After --connect it holds the selected server only.
-        listed = not scan_compatible_sources and (
-            config is None or include_discovered or from_claude_cli or running
+        # After --connect this holds the selected server only.
+        merged = (
+            []
+            if scan_compatible_sources
+            else _merge(servers, sightings, seen, config, include_discovered, clients)
         )
-        merged = merge_sources(servers, sightings.sightings) if listed else []
         scan_options = ScanOptions(
             skip_connect=not connecting,
             timeout=timeout,
@@ -596,21 +628,8 @@ def check(
         stage = "scan"
         report = anyio.run(operation)
         report.warnings.extend(sources.warnings)
+        report.seen_servers = seen
         report.source_inventory = merged
-        for error in sightings.errors:
-            report.warnings.append(
-                ScanWarning(code="seen_servers_incomplete", message=error, check="config_health")
-            )
-        for entry in merged:
-            if entry.running_not_configured:
-                report.warnings.append(
-                    ScanWarning(
-                        code="running_not_configured",
-                        message=running_message(entry),
-                        check="config_health",
-                        servers=[entry.name],
-                    )
-                )
         if not any(status.startswith("checked:") for _, status in sources.paths):
             report.warnings.append(
                 ScanWarning(
@@ -649,7 +668,7 @@ def check(
         if not json_stdout:
             stage = "terminal rendering"
             # safe_report is this report's redaction; never redact the fleet twice.
-            _print_merged(out, safe_report.source_inventory, sightings)
+            _print_merged(out, safe_report.source_inventory, safe_report.seen_servers)
             renderer._render_redacted_terminal(
                 safe_report,
                 verbose=verbose or details,
@@ -781,8 +800,8 @@ def inspect(
     try:
         sources = review_sources(config, include_discovered, project, clients)
         sightings = collect_sightings(from_claude_cli=from_claude_cli, running=running)
-        listed = config is None or include_discovered or from_claude_cli or running
-        merged = merge_sources(sources.servers, sightings.sightings) if listed else []
+        seen = _seen(sightings, from_claude_cli, running)
+        merged = _merge(sources.servers, sightings, seen, config, include_discovered, clients)
     except (OSError, ValueError) as exc:
         raise _recovery_error(
             strip_controls(str(exc)),
@@ -809,6 +828,7 @@ def inspect(
             **(
                 {
                     "sightings": [item.model_dump(mode="json") for item in sightings.sightings],
+                    "unnamed_processes": sightings.unnamed_processes,
                     "sighting_errors": sightings.errors,
                 }
                 if from_claude_cli or running
@@ -868,7 +888,7 @@ def inspect(
                     f"{', '.join(server.env_keys + server.headers_keys) or 'none'}"
                 )
             )
-    _print_merged(out, merged, sightings)
+    _print_merged(out, merged, seen)
     _print_sources(out, sources.paths)
 
 

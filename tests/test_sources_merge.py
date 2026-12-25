@@ -1,4 +1,4 @@
-"""One line per exact name; doubtful servers are reported; secrets reach no output; old reports load."""
+"""One line per exact name; doubts are notes, never findings; secrets reach no output; old reports load."""
 
 from __future__ import annotations
 
@@ -8,22 +8,21 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from mcp_audit import cli, sightings
-from mcp_audit.connector import ServerConnector
+from mcp_audit import claude_list, cli, sightings
 from mcp_audit.models import AuditReport, ClientType, ServerConfig
-from mcp_audit.sightings import Sighting, parse_ps_output
-from mcp_audit.source_merge import merge_sources, running_message
-from mcp_audit.source_models import UNNAMED
+from mcp_audit.sightings import ProgramOutput, Sighting
+from mcp_audit.source_merge import describe, merge_sources
+from tests.sources_helpers import record_connections
 
 SECRETS = ("SENTINELARG9", "SENTINELENV9", "SENTINELPASS9", "SENTINELURL9", "SENTINELTOML9")
-
-PS = (
-    "  200  300 /usr/bin/node /x/personal-ops/app/dist/src/mcp-server.js --token SENTINELARG9\n"
-    "  300    1 /Applications/Codex.app/Contents/Resources/codex app-server\n"
-    "  400    1 /usr/bin/node /x/lonely-thing/dist/mcp-server.js\n"
-    "  401    1 docker run -i --rm -e TOKEN=SENTINELENV9 example/mcp --password SENTINELPASS9 word\n"
-)
-CLI_LIST = "personal-ops: /home/u/bin/personal-ops-mcp - ✓ Connected\n"
+PS = """  200  300 /y/bin/personal-ops-mcp --token SENTINELARG9
+  300    1 /Applications/Codex.app/Contents/Resources/codex app-server
+  400    1 npm exec @modelcontextprotocol/server-github
+  410  400 node /x/node_modules/.bin/mcp-server-github --token SENTINELARG9
+  500    1 npx -y @acme-private/payroll-mcp --key SENTINELARG9
+  600    1 docker run -i --rm -e TOKEN=SENTINELENV9 example/mcp --password SENTINELPASS9 word
+"""
+CLI_LIST = "personal-ops: /home/u/bin/personal-ops-mcp --key SENTINELARG9 - ✓ Connected\n"
 
 
 @pytest.fixture
@@ -35,59 +34,71 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         'args = ["--api-key", "SENTINELARG9", "https://u:SENTINELPASS9@h.example.test/x?token=SENTINELURL9"]\n'
         '[mcp_servers.personal-ops.env]\nAPI_TOKEN = "SENTINELENV9"\n'
     )
-    (h / ".claude.json").write_text(
-        json.dumps(
-            {
-                "mcpServers": {
-                    "personal-ops": {
-                        "command": "/x/bin/personal-ops-mcp",
-                        "args": ["--password=SENTINELARG9"],
-                        "env": {"API_TOKEN": "SENTINELENV9"},
-                    },
-                    "remote": {
-                        "type": "http",
-                        "url": "https://u:SENTINELPASS9@r.example.test/mcp?token=SENTINELURL9",
-                    },
-                }
-            }
-        )
-    )
+    url = "https://u:SENTINELPASS9@r.example.test/mcp?token=SENTINELURL9"
+    servers = {
+        "github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]},
+        "remote": {"type": "http", "url": url},
+    }
+    (h / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
     monkeypatch.setenv("HOME", str(h))
+    monkeypatch.delenv("CODEX_HOME")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sightings, "_run_ps", lambda: (0, PS))
-    monkeypatch.setattr(sightings, "_run_claude_mcp_list", lambda: (0, CLI_LIST))
+    monkeypatch.setattr(sightings, "_run_ps", lambda: ProgramOutput(0, PS))
+    monkeypatch.setattr(claude_list, "run_claude_mcp_list", lambda: ProgramOutput(0, CLI_LIST))
     return h
 
 
-def test_one_server_in_three_places_prints_once_with_three_sources(home: Path) -> None:
-    runner = CliRunner()
-    data = json.loads(
-        runner.invoke(cli.main, ["inspect", "--include-discovered", "--running", "--json"]).output
-    )
-    entries = [m for m in data["merged"] if m["name"] == "personal-ops"]
-    assert len(entries) == 1
-    assert {s["kind"] for s in entries[0]["sources"]} == {"claude_code", "codex", "process"}
-    assert entries[0]["configured"] and entries[0]["running"]
-    text = " ".join(runner.invoke(cli.main, ["inspect", "--include-discovered", "--running"]).output.split())
-    block = text.split("Servers by source", 1)[1]
-    assert block.count("personal-ops:") == 1
+def _json(*args: str) -> dict[str, object]:
+    return json.loads(CliRunner().invoke(cli.main, [*args, "--json"]).stdout)  # type: ignore[no-any-return]
 
 
-def test_running_server_nobody_configured_is_reported(home: Path, tmp_path: Path) -> None:
-    out = tmp_path / "report.json"
-    result = CliRunner().invoke(
-        cli.main, ["check", "--include-discovered", "--running", "--output-json", str(out), "--details"]
-    )
-    assert result.exit_code in (0, 1), result.output
-    report = json.loads(out.read_text())
-    lonely = [m for m in report["source_inventory"] if m["name"] == "lonely-thing"]
-    assert lonely and lonely[0]["running"] and not lonely[0]["configured"]
-    warned = {
-        w["servers"][0]: w["message"] for w in report["warnings"] if w["code"] == "running_not_configured"
-    }
-    assert set(warned) == {"lonely-thing", UNNAMED}
-    assert warned[UNNAMED].startswith("1 running processes mention MCP")
-    assert "running, not configured" in " ".join(result.output.split())
+def _notes(report: dict[str, object], key: str = "source_inventory") -> dict[str, tuple[object, object]]:
+    return {e["name"]: (e["may_be"], e["note"]) for e in report[key]}  # type: ignore[attr-defined]
+
+
+def test_a_configured_server_that_runs_gives_no_alarm(home: Path) -> None:
+    for command, key in (("inspect", "merged"), ("check", "source_inventory")):
+        report = _json(command, "--running", "--from-claude-cli")
+        assert _notes(report, key) == {
+            "github": ([], None),
+            "remote": ([], None),
+            "personal-ops": ([], None),
+            "personal-ops-mcp": (["personal-ops"], None),
+            "@modelcontextprotocol/server-github": (["github"], None),
+            "@acme-private/payroll-mcp": ([], "no source has this name"),
+        }
+    text = " ".join(CliRunner().invoke(cli.main, ["inspect", "--running"]).output.split())
+    assert "server-github: process [may be `github`]" in text
+    assert "payroll-mcp: process [running, no source has this name]" in text
+    assert "1 other processes mention MCP in their command line" in text
+
+
+def test_seen_servers_change_no_warning_finding_or_estimate(home: Path) -> None:
+    plain, seen = _json("check"), _json("check", "--running", "--from-claude-cli")
+    for key in ("warnings", "config_health_findings", "review_summary", "coverage"):
+        assert plain[key] == seen[key], key
+
+
+def test_seen_servers_leave_the_grade(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mcp_audit.connector import ServerConnector
+    from mcp_audit.models import ServerAudit
+
+    async def connected(self: ServerConnector, srv: ServerConfig, **_: object) -> ServerAudit:
+        return ServerAudit(server=srv, connection_status="connected")
+
+    monkeypatch.setattr(ServerConnector, "connect", connected)
+    base = ("check", "--client", "claude_code", "--connect-all")
+    grades = [_json(*base, *extra)["review_summary"]["grade"] for extra in ((), ("--running",))]  # type: ignore[index]
+    assert grades[0] is not None and grades[0] == grades[1]
+
+
+def test_left_out_sources_give_no_note(home: Path, tmp_path: Path) -> None:
+    config = tmp_path / "one.json"
+    config.write_text(json.dumps({"mcpServers": {"x": {"command": "x"}}}))
+    for narrow in (["--client", "cursor"], ["--config", str(config)]):
+        assert {note for _, note in _notes(_json("check", "--running", *narrow)).values()} == {None}
+    whole = _json("check", "--running", "--config", str(config), "--include-discovered")
+    assert _notes(whole)["@acme-private/payroll-mcp"][1] == "no source has this name"
 
 
 def _server(name: str, command: str, *args: str) -> ServerConfig:
@@ -96,79 +107,40 @@ def _server(name: str, command: str, *args: str) -> ServerConfig:
     )
 
 
-def test_a_shared_launch_never_joins_two_names() -> None:
-    launches = (
-        ("docker", "run", "-i", "example/mcp"),
-        ("npx", "mcp-remote", "https://h.example.test/mcp"),
-        ("node", "dist/index.js"),
-        ("tool", "--token", "SENTINELARG9"),
-    )
-    for command, *args in launches:
-        servers = [_server("one", command, *args), _server("two", command, *args), _server("o-ne", command)]
-        running = [Sighting(name=name, origin="process") for name in ("mcp-remote", "One", UNNAMED)]
-        merged = {entry.name: entry for entry in merge_sources(servers, running)}
-        assert set(merged) == {"one", "two", "o-ne", "mcp-remote", "One", UNNAMED}
-        assert {name for name, entry in merged.items() if entry.running_not_configured} == {
-            "mcp-remote",
-            "One",
-            UNNAMED,
-        }
-
-
-def test_a_running_server_that_is_switched_off_is_reported() -> None:
-    off = _server("thing-mcp", "x").model_copy(update={"enabled": False})
-    running = [Sighting(name="thing-mcp", origin="process")]
-    entry = merge_sources([off], running)[0]
-    assert entry.running_not_configured and "switched off" in running_message(entry)
-    assert not merge_sources([off, _server("thing-mcp", "y")], running)[0].running_not_configured
-
-
-def test_hidden_names_and_the_word_for_no_name_never_join() -> None:
-    secret = ["token=SENTINELARG9aaaaaaaa", "token=SENTINELARG9bbbbbbbb"]
-    servers = [_server(name, "x") for name in (*secret, UNNAMED)]
-    assert len(merge_sources(servers, [])) == 3
-    unnamed = [Sighting(name=UNNAMED, origin="process")] * 3
-    entries = [e for e in merge_sources(servers, unnamed) if e.name == UNNAMED]
-    assert [e.running_not_configured for e in entries] == [False, True] and entries[1].sources[0].count == 3
+def test_only_an_equal_name_joins_two_entries() -> None:
+    for command, *args in (
+        ("docker", "run", "x/mcp"),
+        ("npx", "mcp-remote", "https://h.test"),
+        ("node", "a.js"),
+    ):
+        servers = [_server(name, command, *args) for name in ("one", "two", "o-ne")]
+        merged = {e.name: e for e in merge_sources(servers, [Sighting(name="One", origin="process")])}
+        assert set(merged) == {"one", "two", "o-ne", "One"} and merged["One"].note
+    running = [Sighting(name="mcp-remote", origin="process")]
+    two = [_server(name, "npx", "mcp-remote") for name in ("one", "two")]
+    assert "[may be `one`, `two`]" in describe(merge_sources(two, running)[0])
     hidden = [Sighting(name="<redacted>", origin="process")] * 2
     assert len(merge_sources([], hidden)) == 2
+    secret = [_server(f"token=SENTINELARG9{end}", "x") for end in ("aaaaaaaa", "bbbbbbbb")]
+    assert len(merge_sources(secret, [])) == 2
 
 
-def test_a_failed_or_cut_source_is_in_every_output(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(sightings, "_run_ps", lambda: (1, "SENTINELARG9"))
-    monkeypatch.setattr(sightings, "_run_claude_mcp_list", lambda: (0, CLI_LIST + "SENTINELARG9\n"))
-    out, html = tmp_path / "e.json", tmp_path / "e.html"
-    args = [
-        "check",
-        "--running",
-        "--from-claude-cli",
-        "--json",
-        "--output-json",
-        str(out),
-        "--html",
-        str(html),
-    ]
-    stdout = CliRunner().invoke(cli.main, args).stdout
-    for text in (stdout, out.read_text(), html.read_text()):
-        assert "process listing unavailable (exit status 1)" in text
-        assert "claude mcp list: 1 lines not understood" in text
-        assert "SENTINEL" not in text
+def test_a_switched_off_server_does_not_count_as_configured() -> None:
+    off = Sighting(name="x-mcp", origin="claude_cli", enabled=False)
+    running = Sighting(name="x-mcp", origin="process")
+    entry = merge_sources([], [off, running])[0]
+    assert not entry.configured and entry.note == "switched off in every source that has this name"
+    assert "claude_cli (disabled)" in describe(entry)
+    assert merge_sources([_server("x-mcp", "y")], [off, running])[0].note is None
 
 
 def test_connect_lists_the_selected_server_only(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    real = ServerConnector.skip_connect_audit
-
-    async def fake(self: ServerConnector, srv: ServerConfig, **_: object):  # type: ignore[no-untyped-def]
-        return real(self, srv)
-
-    monkeypatch.setattr(ServerConnector, "connect", fake)
-    connect = ["check", "--connect", "--server", "claude_code:workstation:remote", "--json"]
-    report = json.loads(CliRunner().invoke(cli.main, connect).stdout)
-    assert [entry["name"] for entry in report["source_inventory"]] == ["remote"]
-    refused = CliRunner().invoke(cli.main, [*connect, "--running"])
-    assert refused.exit_code == 2 and "--connect reviews one server" in " ".join(refused.output.split())
+    record_connections(monkeypatch)
+    connect = ["check", "--connect", "--server", "claude_code:workstation:remote"]
+    assert set(_notes(_json(*connect))) == {"remote"}
+    scan_mode = ["check", "--include-discovered", "--scan-compatible-sources"]
+    for args in (connect, scan_mode):
+        assert CliRunner().invoke(cli.main, [*args, "--running"]).exit_code == 2
 
 
 def test_planted_secrets_reach_no_output(home: Path, tmp_path: Path) -> None:
@@ -218,37 +190,24 @@ def test_planted_secrets_reach_no_output(home: Path, tmp_path: Path) -> None:
     assert "SENTINEL" not in json.dumps(json.loads(redacted.output))
 
 
-def test_redact_mode_aliases_names_in_the_merged_list(home: Path) -> None:
-    out = (
-        CliRunner()
-        .invoke(cli.main, ["check", "--include-discovered", "--running", "--json", "--redact"])
-        .output
-    )
-    inventory = json.loads(out)["source_inventory"]
-    names = {entry["name"] for entry in inventory}
-    assert len(names) > 1 and all(name.startswith("server-") for name in names - {UNNAMED})
-
-
-def test_the_hidden_scan_mode_refuses_seen_servers(home: Path) -> None:
-    args = ["check", "--include-discovered", "--scan-compatible-sources", "--running"]
-    assert CliRunner().invoke(cli.main, args).exit_code == 2
+def test_redact_hides_every_name_and_keeps_the_fixed_words(home: Path) -> None:
+    servers = {
+        name: {"command": "tool"} for name in ("process", "a", "codex", "cursor", "@acme-private/other")
+    }
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    text = json.dumps(report := _json("check", "--running", "--redact"))
+    assert "acme-private" not in text and "payroll" not in text
+    inventory = report["source_inventory"]
+    assert all(entry["name"].startswith("server-") for entry in inventory)  # type: ignore[attr-defined]
+    kinds = {ref["kind"] for entry in inventory for ref in entry["sources"]}  # type: ignore[attr-defined]
+    assert kinds == {"claude_code", "codex", "process"}
 
 
 def test_reports_without_sources_are_unchanged_and_old_reports_load() -> None:
-    fixture = Path("tests/fixtures/reports/sample_audit_report.json")
-    report = AuditReport.model_validate_json(fixture.read_text())
-    assert report.source_inventory == []
-    assert "source_inventory" not in report.model_dump(mode="json")
-    report.source_inventory = merge_sources([], parse_ps_output(PS)[0])
-    dumped = report.model_dump(mode="json")
-    assert dumped["source_inventory"]
-    assert AuditReport.model_validate(dumped).source_inventory
-
-
-def test_html_shows_the_running_warning(home: Path, tmp_path: Path) -> None:
-    html, sarif = tmp_path / "v.html", tmp_path / "v.sarif"
-    CliRunner().invoke(
-        cli.main, ["check", "--include-discovered", "--running", "--html", str(html), "--sarif", str(sarif)]
+    report = AuditReport.model_validate_json(
+        Path("tests/fixtures/reports/sample_audit_report.json").read_text()
     )
-    assert "lonely-thing" in html.read_text()
-    assert sarif.read_text().strip()
+    assert report.source_inventory == [] and "source_inventory" not in report.model_dump(mode="json")
+    report.source_inventory = merge_sources([], [Sighting(name="x", origin="process")])
+    dumped = report.model_dump(mode="json")
+    assert AuditReport.model_validate(dumped).source_inventory == report.source_inventory

@@ -26,8 +26,8 @@ Locally, the three projects fit together as a loop:
 ```mermaid
 flowchart LR
   A["mcpforge: scaffold or generate server"] --> B["mcpforge validate: syntax, lint, import, tests"]
-  B --> C["MCPAudit: config-only scan"]
-  C --> D["MCPAudit: connected scan after review"]
+  B --> C["MCPAudit: config-only check"]
+  C --> D["MCPAudit: connected check after review"]
   D --> E["MCPAudit: policy gate, SARIF, HTML, redacted JSON"]
   E --> F["Field report or fixture"]
   F --> G["bridge-db: optional local receipts and follow-up state"]
@@ -40,25 +40,30 @@ commands, generated server files, MCPAudit reports, and issue/fixture links.
 ## Safe Baseline Demo
 
 This demo uses the no-LLM scaffold path so anyone can reproduce it without API keys.
-It has been smoke-checked with `fastmcp-builder==0.3.3` and
-`mcp-audits==2.2.0`.
+It has been smoke-checked with `fastmcp-builder==0.3.4` and
+`mcp-audits==3.0.0`. `uvx` downloads the pinned tools, and `mcpforge validate`
+installs the scaffold's dependencies and runs its tests. The audit step,
+`mcp-audit check --config`, neither starts the configured server nor contacts its
+endpoint.
+
+On a Mac that has the folder `~/Library/Caches/uv`, first run
+`export UV_CACHE_DIR="$HOME/.cache/uv"`. Without it, `mcpforge validate` 0.3.4
+reports the import and the tests as failed.
 
 ```bash
 tmpdir="$(mktemp -d)"
 
-uvx --from fastmcp-builder==0.3.3 mcpforge init trust-packet-demo \
+uvx --from fastmcp-builder==0.3.4 mcpforge init trust-packet-demo \
   --transport stdio \
   --output "$tmpdir/trust-packet-demo"
 
-uvx --from fastmcp-builder==0.3.3 mcpforge validate \
+uvx --from fastmcp-builder==0.3.4 mcpforge validate \
   "$tmpdir/trust-packet-demo" \
   --json
 
-uvx --from mcp-audits==2.2.0 mcp-audit scan \
+uvx --from mcp-audits==3.0.0 mcp-audit check \
   --config "$tmpdir/trust-packet-demo/config.json" \
-  --config-only \
-  --skip-connect \
-  --json "$tmpdir/mcp-audit-config.json" \
+  --output-json "$tmpdir/mcp-audit-config.json" \
   --sarif "$tmpdir/mcp-audit-config.sarif" \
   --html "$tmpdir/mcp-audit-config.html" \
   --redact
@@ -68,16 +73,14 @@ Expected shape:
 
 - `mcpforge validate` reports structural validity, import success, and passing generated tests.
 - MCPAudit discovers one server from the generated config.
-- `--skip-connect` keeps the scan config-only: no server is spawned and no endpoint is contacted.
+- `check --config FILE` reads that one config file and connects to nothing: no server is spawned and no endpoint is contacted.
 - `--redact` aliases the server name in file artifacts, such as `server-01`.
 - For a stdio scaffold, there should be no remote-endpoint config-health warning.
 - The generated JSON, SARIF, and HTML report files should all be written.
 
-These commands pin the smoke-checked `mcp-audits==2.2.0`. With 3.x, run
-`mcp-audit check --config FILE` with `--output-json PATH` in place of
-`scan --config FILE --config-only --skip-connect --json PATH`, keeping the
-other flags; the 3.0 `scan` interceptor refuses `--json PATH` with exit 2. See
-the [3.0 migration guide](3.0-MIGRATION.md).
+These commands pin the smoke-checked `mcp-audits==3.0.0`. On 2.x, the same review was
+`scan --config FILE --config-only --skip-connect --json PATH`; see the
+[3.0 migration guide](3.0-MIGRATION.md).
 
 This is the cleanest first demo because it proves the handoff between generator and auditor without
 requiring hosted model access.
@@ -92,14 +95,12 @@ scanning, and preserves JSON/SARIF/validation artifacts even when a gate fails.
 the generated HTTP config as a remote endpoint during a config-only scan:
 
 ```bash
-uvx --from fastmcp-builder==0.3.3 mcpforge init trust-packet-http \
+uvx --from fastmcp-builder==0.3.4 mcpforge init trust-packet-http \
   --output "$tmpdir/trust-packet-http"
 
-uvx --from mcp-audits==2.2.0 mcp-audit scan \
+uvx --from mcp-audits==3.0.0 mcp-audit check \
   --config "$tmpdir/trust-packet-http/config.json" \
-  --config-only \
-  --skip-connect \
-  --json "$tmpdir/mcp-audit-http.json" \
+  --output-json "$tmpdir/mcp-audit-http.json" \
   --redact
 ```
 
@@ -115,19 +116,17 @@ Use the hosted mcpforge path only when provider access is healthy.
 ```bash
 export ANTHROPIC_API_KEY="..."
 
-uvx --from fastmcp-builder==0.3.3 mcpforge generate \
+uvx --from fastmcp-builder==0.3.4 mcpforge generate \
   "A read-only MCP server that summarizes a local CSV file" \
   --transport stdio \
   --yes \
   --output "$tmpdir/csv-summary-server"
 
-uvx --from fastmcp-builder==0.3.3 mcpforge validate "$tmpdir/csv-summary-server" --json
+uvx --from fastmcp-builder==0.3.4 mcpforge validate "$tmpdir/csv-summary-server" --json
 
-uvx --from mcp-audits==2.2.0 mcp-audit scan \
+uvx --from mcp-audits==3.0.0 mcp-audit check \
   --config "$tmpdir/csv-summary-server/config.json" \
-  --config-only \
-  --skip-connect \
-  --json "$tmpdir/csv-summary-audit.json" \
+  --output-json "$tmpdir/csv-summary-audit.json" \
   --redact
 ```
 

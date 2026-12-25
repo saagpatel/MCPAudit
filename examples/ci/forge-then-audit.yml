@@ -21,19 +21,19 @@ jobs:
 
       - name: Scaffold MCP server fixture
         run: |
-          uvx --from fastmcp-builder==0.3.3 mcpforge init trust-packet-demo \
+          uvx --from fastmcp-builder==0.3.4 mcpforge init trust-packet-demo \
             --transport stdio \
             --output trust-packet-demo
 
       - name: Validate generated fixture
         run: |
-          uvx --from fastmcp-builder==0.3.3 mcpforge validate trust-packet-demo \
+          uvx --from fastmcp-builder==0.3.4 mcpforge validate trust-packet-demo \
             --json > mcpforge-validate.json
 
       - name: Audit generated fixture
-        uses: saagpatel/MCPAudit@v2.2.0
+        uses: saagpatel/MCPAudit@v3.0.0
         with:
-          version: "2.2.0"
+          version: "3.0.0"
           config: trust-packet-demo/config.json
           skip-connect: "true"
           args: --redact

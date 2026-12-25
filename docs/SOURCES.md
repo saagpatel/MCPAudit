@@ -1,62 +1,80 @@
 # Sources: where servers are found
 
-`mcp-audit inspect`, `check` and `checkup` read the first three rows by default, with or
-without `--include-discovered`. `--config FILE` alone limits them to that file, and `--client`
+`mcp-audit inspect`, `check` and `checkup` read these by default, with or without
+`--include-discovered`. `--config FILE` alone limits them to that file, and `--client`
 limits them to the clients you name.
 
-| Source | Where it reads | When |
-|---|---|---|
-| Claude Code, Claude Desktop, Cursor, VS Code, Windsurf | their usual config files | default |
-| Codex | `~/.codex/config.toml` and `~/.codex/*.config.toml` profile files (`CODEX_HOME` is not followed) | default |
-| Claude Desktop extensions | `Claude Extensions/*/manifest.json`, switch in `Claude Extensions Settings/<id>.json` | default |
-| Claude Code's own list | `claude mcp list` (adds plugin and remote servers no file holds) | `--from-claude-cli` |
-| Running processes | the `ps` process table | `--running` |
+| Source | Where it reads |
+|---|---|
+| Claude Code, Claude Desktop, Cursor, VS Code, Windsurf | their usual config files |
+| Codex | `config.toml` and the `*.config.toml` profile files in `CODEX_HOME`, or in `~/.codex` when it is not set |
+| Claude Desktop extensions | `Claude Extensions/*/manifest.json`, switch in `Claude Extensions Settings/<id>.json` |
+
+Two more sources are read only when you ask for them: `--from-claude-cli` runs `claude mcp list`,
+which adds plugin and remote servers that no file holds, and `--running` runs `ps`.
 
 `scan`, `watch`, `discover` and the MCP server read the first row only.
 
-## Switches and connections
+## Codex
 
-- A profile server (Codex `*.config.toml`) is marked "not always on". Its identity ends with `@profile`.
-- A Codex or extension server that its source switches off is marked disabled and is never started. A switch that is there but cannot be read counts as off and is reported. Off switches of the other clients are not read.
-- `check --connect-all` connects to Codex and extension servers only with `--connect-sources`. `--connect --server CLIENT:SCOPE:NAME` is an explicit choice for one server.
-- An extension whose launch holds a `${...}` placeholder is never connected to, because only Claude Desktop can fill it in.
+- A profile file applies only when Codex starts with that profile. Its entries are read over the main file, as Codex does it, are marked "not always on" and have an identity that ends in `@PROFILE`. Only servers that the profile file names are listed for it.
+- Not read: a project's `.codex/config.toml`, `/etc/codex/config.toml` and `managed_config.toml`. Codex uses them, so they can add, change or switch off servers. If one is there, `check` warns with `codex_config_not_read` and `inspect` lists it as "not read". Settings from the command line, the cloud or device management are not seen at all.
+- Limits: 64 profile files, 1 MiB for each file, 1000 servers in all. Linked files are refused. What goes over a limit is reported.
+- Fields that hold the name of an environment variable show a name only when it has the form `A_NAME_1`. Anything else is shown as `(name withheld)`, because it could be a pasted secret.
+
+## Claude Desktop extensions
+
+- `platform_overrides` for this platform are applied: `command` and `args` replace the base values, `env` is merged.
+- Limit: 500 extensions. A linked folder, a folder without `manifest.json` and a wrongly typed `server` or `mcp_config` are reported and not read.
+- An extension is never started when its launch settings hold a `${...}` placeholder (in `env` and `headers` too), a path relative to its folder, or `cwd`. Only Claude Desktop can apply those, and most extensions have one. A value such as `owner/image` counts as a relative path.
+
+## Connections
+
+- `check --connect-all` connects to Codex and extension servers only with `--connect-sources`. `--connect --server CLIENT:SCOPE:NAME[@PROFILE]` is an explicit choice for one server.
+- A Codex or extension server that is switched off is never started. A switch that cannot be read counts as off. If the main file cannot be read, the servers of every profile count as off. Off switches of the other clients are not read.
+- A Codex server that sets `cwd` is never started, because MCPAudit does not apply the folder and a relative command could then start another program.
 
 ## Seen servers
 
-`--from-claude-cli` and `--running` each run a program, so they are opt-in. What they find is
-only listed and never passed to the scanner. A server that is also in a config file still
-follows the rules above.
+What `--from-claude-cli` and `--running` find is only listed and never passed to the scanner. A
+server that is also in a config file still follows the rules above.
 
-- **`claude mcp list` may start and contact servers of Claude Code.** MCPAudit runs it in an empty folder so that a project's own `.mcp.json` is not part of it. That is no protection against the servers it does start.
+- **`claude mcp list` may start and contact servers of Claude Code.** MCPAudit runs it in an empty folder so that a project's own `.mcp.json` is not part of it. That is no protection against the servers it does start. After 30 seconds, or after 8 MiB of output, it is stopped together with what it started in its own process group. What it printed until then is used, and the report says that it was stopped.
 - `--running` can only find processes whose command line mentions MCP. A server that does not is missed.
-- A seen server has a name, its source, a transport where Claude Code shows one, and for a process whether a known client started it. Nothing else of a command line is kept, because it can hold a secret in any shape.
-- A name is taken only from a known position: the package after `npx`, `uvx` or `npm exec`, the module after `python -m`, a script path, or the program itself. Every other process that mentions MCP, such as `docker run`, is listed as `(unnamed)`. That can include programs that are not servers.
-- Each process counts, so one server started through `npx` can show as several. Only MCPAudit's own process and the `uvx`, `uv run` or shell line that runs `mcp-audit` by name above it are left out.
-- An argument in the output of `claude mcp list` can hold a line break. A line without a known status, and everything up to the next status, is counted and not named, so that its text does not show as a server. An argument that copies a whole status line could still get past this.
-- Lines that were not understood, and servers over the limit of 500 for each program, are reported as a count. A program that fails is reported too. In `check` these are report warnings (`seen_servers_incomplete`).
-- `check --connect` reviews one server, so it cannot be combined with these two flags.
+- A process is named only by the package after `npx`, `uvx` or `npm exec`, the module after `python -m`, a script, or the program itself, and only when that name mentions MCP. The nearest telling folder of a script counts too if it mentions MCP itself. No other folder name and no other part of a command line is shown.
+- Other processes that mention MCP, such as `docker run`, are one count. Many may not be servers. Known clients, such as the Claude and Codex programs, are left out of it.
+- A process that a listed one started, directly or not, is part of that one and is not listed again. MCPAudit's own process, and the launchers right above it that run `mcp-audit`, are left out.
+- `host_managed` is `true` when a known client started the process, and `null` when that is not known.
+- In `claude mcp list`, a line without a known status, and everything up to the next status, is counted and not named, because an argument can hold a line break. An argument with a copied status in it, such as `- ✓`, is enough to get past this, so a name in this list can be forged by whoever wrote the arguments.
+- At most 500 named servers are listed for each program. What goes over that is reported as a count.
+
+These notes are in `seen_servers` in the report JSON, in HTML and in the terminal. They are no
+findings and change no grade. SARIF does not hold them.
+`check --connect` reviews one server, so it cannot be combined with these two flags.
 
 ## Servers by source
 
 `inspect` and `check` print one line per server name, with every source that has that name. With
 `--config FILE` alone there is one source, so the list is left out.
 
-- Names are compared exactly. `a-b` and `a_b` are two lines, and so are `github` and a running `github-mcp-server`.
+- Names are compared exactly. `a-b` and `a_b` are two lines.
 - **The same name can mean two servers.** The line shows every source, so check the files when it matters.
-- A running process whose name no source of this run has is reported as `running_not_configured`. It may still be configured under another name, or in a file this run did not read. Unrecognized processes are reported the same way, as one count. So is a running process whose name only switched-off entries have.
+- A running process is named after its package or program, so it often differs from the name in a file. If a configured entry starts a program of that name, the line says "may be `NAME`". The two lines stay separate, because another copy of the same program looks the same.
+- Otherwise a running process whose name no source has says "no source has this name", or "switched off in every source that has this name". With `--client`, or with `--config` without `--include-discovered`, sources are left out on purpose, so neither is said.
 - With `--connect --server ID` the list holds the selected server only.
 
-The report JSON and the terminal hold this list. HTML holds the warnings only. SARIF holds neither the
-list nor these warnings.
+The report JSON and the terminal hold this list. HTML and SARIF do not. It gives no warning and
+no finding, and changes no grade.
 
 ## Report fields
 
-Reports from before this change load unchanged, and a report without sources has the same bytes.
+Reports from before this change load unchanged, and a report without these sources has the same bytes.
 
-- `source_inventory` (on the report; left out when empty): a list of `{name, sources, configured, running}`. Each source is `{kind, location, profile, enabled, host_managed, count}`; `kind` is a client value, `claude_cli` or `process`.
-- `ServerConfig.profile` and `ServerConfig.enabled` (left out when unset).
+- `source_inventory` (left out when empty): a list of `{name, sources, configured, running, may_be, note}`. Each source is `{kind, location, profile, enabled, host_managed, count}`; `kind` is a client value, `claude_cli` or `process`.
+- `seen_servers` (left out unless a flag was used): `{from_claude_cli, running, unnamed_processes, errors}`.
+- `ServerConfig.profile`, `ServerConfig.enabled` and `ServerConfig.launch_blocker` (left out when unset).
 - `ClientType` gains `codex` and `claude_extension`.
-- `inspect --json` gains `merged`, and `sightings` and `sighting_errors` when a flag for seen servers is used. Each server gains `always_on`, `profile` and `enabled`.
+- `inspect --json` gains `merged`, and `sightings`, `unnamed_processes` and `sighting_errors` when one of the two flags is used. Each server gains `always_on`, `profile` and `enabled`.
 
 ## Moving from shadow-mcp
 
