@@ -162,7 +162,8 @@ WITHHELD = "[error output too long to check for credentials, left out]"
 def without_private_text(text: str) -> str:
     """Text from the container runtime or a server, without credentials or the home folder's path."""
     text = redact_text(text)
-    if home := os.environ.get("HOME", "").rstrip("/"):
+    # Without HOME this asks the system, as the clients do.
+    if (home := os.path.expanduser("~").rstrip("/\\")) not in {"", "~"}:
         text = re.sub(re.escape(home) + r"(?![\w-]|\.\w)", "~", text)
         # Clients also write the path of their socket like this, inside an address.
         text = re.sub(re.escape(quote(home, safe="")), "~", text, flags=re.IGNORECASE)
@@ -383,21 +384,22 @@ class Sandbox:
     async def __aexit__(self, *exc: object) -> None:
         with anyio.CancelScope(shield=True):
             if self.started:
-                await self._remove("rm", self.server, self.sink, self.installer)
+                for name in (self.server, self.sink, self.installer):
+                    await self._remove("rm", name)
             if self._image_made:
                 await self._remove("rmi", self.image)
 
-    async def _remove(self, verb: str, *names: str) -> None:
+    async def _remove(self, verb: str, name: str) -> None:
         """Remove what was made. A failure goes into the card, because a lost card helps nobody."""
         try:
-            result = await self.docker(verb, "-f", *names, check=False, timeout=60)
+            result = await self.docker(verb, "-f", name, check=False, timeout=60)
             lines = [line for line in result.stderr.splitlines() if line.strip()]
             if result.returncode == 0 or (lines and all(map(_ALREADY_GONE.search, lines))):
                 return
             reason = error_tail(result.stderr, 3) or f"exit code {result.returncode}"
         except SandboxError as error:
             reason = str(error)
-        self.note(f"Cleaning up failed, so some of these can be left: {', '.join(names)}. {reason}")
+        self.note(f"Cleaning up failed, so {name} can be left. {reason}")
 
     async def prepare(self, package: PackageRef) -> Prepared:
         """Install the package into a fresh container and commit it as the run image."""

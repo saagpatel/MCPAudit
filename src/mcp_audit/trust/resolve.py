@@ -42,7 +42,10 @@ _PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 
 
 class TargetError(ValueError):
-    """The target string cannot be parsed into a supported kind."""
+    """The target string cannot be parsed into a supported kind.
+
+    Messages never repeat a rejected value: it could hold a credential.
+    """
 
 
 class FetchError(Exception):
@@ -81,25 +84,26 @@ def parse_target(raw: str) -> Target:
         kind = "registry"
     else:
         raise TargetError(
-            f"Cannot tell what {raw!r} is. Use registry:NAME, npm:PACKAGE, pypi:PACKAGE, or an https:// URL."
+            "Cannot tell what the target is. "
+            "Use registry:NAME, npm:PACKAGE, pypi:PACKAGE, or an https:// URL."
         )
     if kind == "registry":
         name, _, version = value.partition("@")
         if not _SERVER_NAME.fullmatch(name):
-            raise TargetError(f"{name!r} is not a registry server name (namespace/name).")
+            raise TargetError("That is not a registry server name (namespace/name).")
         return Target("registry", name, _version(version))
     if kind == "npm":
         scoped = value.startswith("@")
         head, at, version = value[1:].partition("@") if scoped else value.partition("@")
         name = ("@" + head) if scoped else head
         if not _NPM_NAME.fullmatch(name):
-            raise TargetError(f"{name!r} is not a valid npm package name.")
+            raise TargetError("That is not a valid npm package name.")
         return Target("npm", name, _version(version) if at else None)
     name, _, version = value.partition("==")
     if "==" not in value:
         name, _, version = value.partition("@")
     if not _PYPI_NAME.fullmatch(name):
-        raise TargetError(f"{name!r} is not a valid PyPI project name.")
+        raise TargetError("That is not a valid PyPI project name.")
     return Target("pypi", name, _version(version))
 
 
@@ -107,21 +111,19 @@ def validate_package(package: PackageRef) -> None:
     """Refuse identifiers that npm or pip would read as URLs, paths, or option flags."""
     pattern = _NPM_NAME if package.registry_type == "npm" else _PYPI_NAME
     if not pattern.fullmatch(package.identifier):
-        raise TargetError(
-            f"Package identifier {package.identifier!r} is not a plain {package.registry_type} name."
-        )
+        raise TargetError(f"The package identifier is not a plain {package.registry_type} name.")
     # Docker ends a name at the first "=", so such a name could set another variable.
     if any("=" in var.name or not var.name.isprintable() for var in package.env):
         raise TargetError("The package declares an environment variable with a malformed name.")
     if package.version is not None and not _VERSION.fullmatch(package.version):
-        raise TargetError(f"Package version {package.version!r} is not an exact version.")
+        raise TargetError("The package version is not an exact version.")
 
 
 def _version(value: str) -> str | None:
     if not value:
         return None
     if not _VERSION.fullmatch(value):
-        raise TargetError(f"{value!r} is not an exact version.")
+        raise TargetError("That is not an exact version.")
     return value
 
 
@@ -189,7 +191,8 @@ def default_fetcher(registry_url: str = DEFAULT_REGISTRY_URL) -> Fetcher:
 
 
 def _str(value: object) -> str | None:
-    return value if isinstance(value, str) and value else None
+    # Published JSON can hold half a character, which no output accepts.
+    return value.encode("utf-8", "replace").decode() if isinstance(value, str) and value else None
 
 
 def _prose(value: object, limit: int = 600) -> str | None:

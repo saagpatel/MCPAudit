@@ -173,10 +173,16 @@ async def test_a_client_that_disappears_still_gives_a_card(tmp_path: Path, gone_
     [
         ("Error: No such container: x", []),
         ("Error: x: image not known", []),
-        ("daemon says no", ["-server-", "-run:"]),
-        ("dial unix /x/docker.sock: connect: no such file or directory", ["-server-", "-run:"]),
-        (f"No such container: password = '{SECRET}\n{PASSWORD}'\ndaemon says no", ["-server-", "-run:"]),
-        ("daemon says no " + "x" * MAX_ERROR_BYTES, ["-server-", "-run:"]),
+        ("daemon says no", ["-server-", "-sink-", "-install-", "-run:"]),
+        (
+            "dial unix /x/docker.sock: connect: no such file or directory",
+            ["-server-", "-sink-", "-install-", "-run:"],
+        ),
+        (
+            f"No such container: password = '{SECRET}\n{PASSWORD}'\ndaemon says no",
+            ["-server-", "-sink-", "-install-", "-run:"],
+        ),
+        ("daemon says no " + "x" * MAX_ERROR_BYTES, ["-server-", "-sink-", "-install-", "-run:"]),
     ],
 )
 async def test_a_refused_clean_up_is_named_piece_by_piece(
@@ -326,3 +332,50 @@ def test_a_credential_in_the_client_name_is_not_printed(
     result = CliRunner().invoke(main, ["trust", NAME, *where])
     assert result.exit_code == 3 and "is not installed" in result.output
     assert SECRET not in result.output and str(tmp_path) not in result.output
+
+
+@pytest.mark.parametrize(
+    "form",
+    ["{}", "wss://bob:{}@x.example.test", "registry:{}", "npm:{}!", "pypi:{}!", "npm:x@{}!", "pypi:x=={}!"],
+)
+def test_a_rejected_target_is_not_repeated(form: str) -> None:
+    result = CliRunner().invoke(main, ["trust", form.format(SECRET)])
+    assert result.exit_code == 2 and SECRET not in result.output
+
+
+@pytest.mark.parametrize("field", ["identifier", "version", "variable"])
+async def test_rejected_package_data_is_not_repeated(tmp_path: Path, field: str) -> None:
+    client = tmp_path / "docker"
+    client.write_text('#!/bin/sh\n[ "$1" = version ] && echo "1 linux/any" && exit 0\nexit 9\n')
+    client.chmod(0o755)
+    package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
+    if field == "variable":
+        package.env = [EnvVar(name=f"A={SECRET}", required=True)]
+    else:
+        setattr(package, field, f"{SECRET}!")
+    options = TrustOptions(sandbox=SandboxConfig(binary=str(client)))
+    observation, _, _ = await run.observe_container(package, options)
+    assert observation.error is not None and "package" in observation.error
+    assert SECRET not in observation.model_dump_json(exclude={"synthetic_env"})
+
+
+async def test_every_container_is_removed_on_its_own(tmp_path: Path) -> None:
+    client = tmp_path / "docker"
+    client.write_text(
+        '#!/bin/sh\ncase "$3" in *-install-*) echo busy;; *) echo "No such container: $3";; esac >&2\nexit 1\n'
+    )
+    client.chmod(0o755)
+    notes: list[str] = []
+    sandbox = Sandbox(SandboxConfig(binary=str(client)), notes.append)
+    sandbox.started = True
+    await sandbox.__aexit__()
+    assert len(notes) == 1 and sandbox.installer in notes[0] and "busy" in notes[0]
+
+
+def test_the_home_path_is_hidden_without_the_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HOME")
+    monkeypatch.setattr("os.path.expanduser", lambda _: "/Users/made-up")
+    assert (
+        home
+        and without_private_text("see /Users/made-up/x and %2FUsers%2Fmade-up%2Fx") == "see ~/x and ~%2Fx"
+    )
