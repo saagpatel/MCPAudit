@@ -48,10 +48,6 @@ class ConfigParseError(Exception):
         self.server_name = server_name
         super().__init__(f"could not parse {client.value} config {path}: {reason}")
 
-    def concerns(self, server_name: str) -> bool:
-        """False for a rejected entry of another server; every other issue can hide this one."""
-        return self.finding_type != "malformed_server_entry" or self.server_name in (None, server_name)
-
 
 class ConfigDiscoverer(ABC):
     """Base class for per-client MCP config discoverers."""

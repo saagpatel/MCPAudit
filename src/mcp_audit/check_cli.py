@@ -483,14 +483,11 @@ def check(
         servers = sources.servers
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
-            # Another client's broken file, or another server's rejected entry, does not concern this one.
-            if len(selected) != 1 or any(
-                error.client == selected[0].client and error.concerns(selected[0].name)
-                for error in sources.errors
-            ):
+            # Another client's broken file says nothing about the selected server.
+            if len(selected) != 1 or any(error.client == selected[0].client for error in sources.errors):
                 raise ValueError(
-                    "Selection must match exactly one server with no config diagnostics for it or for a "
-                    "whole file of its client. Use inspect."
+                    "Selection must match exactly one server with no config diagnostics for its client. "
+                    "Use inspect."
                 )
             refusal = connect_refusal(selected[0])
             if refusal:
@@ -560,6 +557,9 @@ def check(
         stage = "scan"
         report = anyio.run(operation)
         report.warnings.extend(sources.warnings)
+        config_health = report.coverage["config_health"]
+        if sources.warnings and config_health.state == "complete":
+            config_health.state, config_health.reason = "partial", "a config file was not read"
         if not any(status.startswith("checked:") for _, status in sources.paths):
             report.warnings.append(
                 ScanWarning(

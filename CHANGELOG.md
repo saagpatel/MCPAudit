@@ -15,9 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A server that is switched off is never started; a switch or main file that cannot be read counts
   as off. A server that sets `cwd` is never started either. `--connect-all` connects to Codex
   servers only with the new `--connect-sources`. Files, folders and entries that are left out are
-  reported, and so are a project's `.codex/config.toml`, `/etc/codex/config.toml` and
-  `managed_config.toml`, which are not read. `scan`, `watch`, `discover` and the MCP server do not
-  read Codex; `discover` and `watch` refuse it as a client. `inspect --json` servers gain
+  reported. A project's `.codex/config.toml` and the files in `/etc/codex` are not read; if one is
+  there, it is named and no Codex server is started. `--redact` hides profile names. `scan`,
+  `watch`, `discover` and the MCP server do not read Codex. `inspect --json` servers gain
   `always_on`, `profile` and `enabled`. See `docs/SOURCES.md`.
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
   install it. `TARGET` is an MCP Registry name, an npm or PyPI package, or a
@@ -55,9 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fail_on.trifecta` and `fail_on.shadowing` among them. So exit codes can change. To keep the
   earlier set, name the clients: `--client claude_code --client claude_desktop --client cursor
   --client vscode --client windsurf`.
-- `check --connect --server ID` is now blocked only by a diagnostic for that server or for a whole
-  file of its client. Another client's broken file, or one rejected entry of another server, no
-  longer blocks it.
+- `check --connect --server ID` is now blocked only by diagnostics of that server's own client,
+  not by another client's broken file.
 - **Breaking behavior:** MCP `serve` lookup tools no longer connect to servers
   by default. Static results include a coverage warning. Pass `connect=true`
   to restore live probing of workstation-scope servers, which can start
