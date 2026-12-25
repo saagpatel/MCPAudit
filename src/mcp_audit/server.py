@@ -19,7 +19,7 @@ from mcp_audit.discovery import ConfigParseError, discover_all_configs
 from mcp_audit.discovery._config import may_hide_servers
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import AuditReport, ScanWarning, ServerConfig
-from mcp_audit.redaction import redact_text
+from mcp_audit.redaction import one_line_path, redact_text
 from mcp_audit.report import error_console as _error_console
 from mcp_audit.terminal_text import TerminalSafeLogFilter, terminal_safe
 
@@ -126,12 +126,14 @@ def _warnings(report: AuditReport) -> list[ScanWarning]:
     return report.warnings + [
         ScanWarning(
             code="config_not_audited",
-            message=(f"Entry '{name}' is left out: " if name else "") + finding.summary,
+            message=(f"Entry '{name}' is left out: " if name else "")
+            + finding.summary.replace(path, one_line_path(path)),
             check="config_health",
             servers=[name] if name else [],
         )
-        for finding, name in ((item, item.server_name) for item in report.config_health_findings)
+        for finding in report.config_health_findings
         if finding.finding_type in unread and may_hide_servers(finding.finding_type, finding.details[0])
+        for name, path in [(finding.server_name, finding.config_paths[0])]
     ]
 
 
@@ -231,7 +233,7 @@ def _build_mcp_server() -> Any:
         servers = discover_all_configs(None, parse_errors)
         unread = [error for error in parse_errors if may_hide_servers(error.finding_type, error.reason)]
         if unread:
-            named = "; ".join(redact_text(f"{error.path}: {error.reason}") for error in unread)
+            named = "; ".join(f"{one_line_path(error.path)}: {redact_text(error.reason)}" for error in unread)
             raise ToolError(
                 f"Cannot resolve server '{name}': discovery is incomplete "
                 f"({len(unread)} config parse error(s)): {named}"
