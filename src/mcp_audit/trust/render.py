@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections import Counter
 from html import escape
 
@@ -225,9 +224,6 @@ def html(card: VerdictCard) -> str:
             escape(label + (f" ×{n}" if n > 1 else "")) for label, n in list(counts.items())[:30]
         )
         label = escape(phase.name)
-        if phase.arguments is not None:
-            shown = json.dumps(phase.arguments, sort_keys=True, default=str)
-            label += f"<div class=note>synthetic input <code>{escape(shown)}</code></div>"
         if phase.error or phase.is_error:
             label += f"<div class=note>{escape(phase.error or 'returned an error result')}</div>"
         parts.append(_row(label, files or "none", net or "none"))

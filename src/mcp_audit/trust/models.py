@@ -7,7 +7,6 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 CARD_SCHEMA = "mcp-audit.trust-card/1"
-PIN_SCHEMA = "mcp-audit.trust-pin/1"
 
 TargetKind = Literal["registry", "npm", "pypi", "url"]
 CheckStatus = Literal["pass", "warn", "fail", "unknown", "info"]
@@ -105,7 +104,6 @@ class Phase(BaseModel):
 
     name: str
     tool: str | None = None
-    arguments: dict[str, object] | None = None
     is_error: bool | None = None
     error: str | None = None
     file_changes: list[FileChange] = Field(default_factory=list)
@@ -176,6 +174,7 @@ class VerdictCard(BaseModel):
 
 class PinnedTool(BaseModel):
     name: str
+    name_sha256: str
     description: str | None = None
     description_sha256: str
     input_schema_sha256: str
@@ -183,9 +182,11 @@ class PinnedTool(BaseModel):
 
 
 class TrustPin(BaseModel):
-    schema_: str = Field(default=PIN_SCHEMA, alias="schema")
+    schema_: Literal["mcp-audit.trust-pin/2"] = Field(default="mcp-audit.trust-pin/2", alias="schema")
     created_at: str
     target: str
+    # Texts are for reading only and can be hidden; pins are compared by these digests.
+    server_sha256: str
     server_name: str | None = None
     package: str | None = None
     version: str | None = None

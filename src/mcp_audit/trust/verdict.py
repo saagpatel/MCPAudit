@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Set
 from datetime import UTC, datetime
 from hashlib import sha256
 from urllib.parse import urlsplit
 
 from mcp_audit import __version__
 from mcp_audit.models import ToolInfo
-from mcp_audit.redaction import redact_text
 from mcp_audit.trust.models import (
     Mismatch,
     NetworkEvent,
@@ -25,7 +25,9 @@ from mcp_audit.trust.models import (
     Verdict,
     VerdictCard,
 )
+from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE, _normal_url
 from mcp_audit.trust.sandbox import HOME
+from mcp_audit.trust.shown import cleaned, shown, shown_arguments, shown_name
 
 _LOCAL_CLAIM = re.compile(
     r"\b(local(?:ly)?|offline|no network|on-device|never (?:sends|leaves)|private)\b", re.I
@@ -245,7 +247,7 @@ def _launch(resolution: Resolution, key: str, command: list[str] | None) -> Sugg
             entry = {"command": "npx", "args": ["-y", spec, *package.launch_arguments]}
         else:
             spec = f"{package.identifier}=={package.version}" if package.version else package.identifier
-            script = command[0].rsplit("/", 1)[-1] if command else None
+            script = shown_name("command", command[0].rsplit("/", 1)[-1]) if command else None
             args = ["--from", spec, script] if script else [spec]
             entry = {"command": "uvx", "args": [*args, *package.launch_arguments]}
         if package.env:
@@ -279,7 +281,10 @@ def _permissions(key: str, observation: Observation, found: list[Mismatch]) -> S
     }
     effects = {phase.tool for phase in observation.phases if phase.tool} - clean
     allow, ask, deny = [], [], []
+    hidden = [tool for tool in observation.tools if tool.name.startswith("<")]
     for tool in observation.tools:
+        if tool in hidden:
+            continue  # A rule for a name that isn't shown would match nothing.
         rule = f"mcp__{key}__{tool.name}"
         if tool.name in flagged or tool.destructive_hint is True or tool.injection:
             deny.append(rule)
@@ -299,7 +304,8 @@ def _permissions(key: str, observation: Observation, found: list[Mismatch]) -> S
         body=body,
         note="allow: declared read-only and called successfully with no effects seen. "
         "deny: declared destructive, injection-matching, or a high-severity mismatch. "
-        "ask: everything not proven either way.",
+        "ask: everything not proven either way."
+        + (f" Tools left out because their name is hidden: {len(hidden)}." if hidden else ""),
     )
 
 
@@ -307,8 +313,11 @@ def _egress(resolution: Resolution, observation: Observation) -> Suggestion:
     lines: list[str] = []
     if observation.mode == "outside" and resolution.remote is not None:
         parts = urlsplit(resolution.remote.url)
-        port = parts.port or (443 if parts.scheme == "https" else 80)
-        lines.append(f"allow {parts.hostname}:{port}  # the remote endpoint itself")
+        try:
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+            lines.append(f"allow {parts.hostname}:{port}  # the remote endpoint itself")
+        except ValueError:
+            lines.append("# The address of the remote endpoint is hidden.")
         lines.append("# Server-side egress cannot be seen from outside.")
     else:
         seen: dict[str, list[str]] = {}
@@ -358,12 +367,29 @@ def _schema_hash(schema: object) -> str:
     return sha256(json.dumps(schema, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
+def _digest(text: str) -> str:
+    return sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+def _identity(resolution: Resolution) -> str:
+    """Which server a pin is for, from the original data: two shown texts can be the same."""
+    package, remote = resolution.package, resolution.remote
+    if resolution.server_name:
+        return f"name {resolution.server_name}"
+    if package is not None:
+        return f"package {package.registry_type}:{package.identifier}"
+    return f"address {(_normal_url(remote.url) or remote.url) if remote else resolution.input}"
+
+
 def build_pin(resolution: Resolution, observation: Observation, tools: list[ToolInfo]) -> TrustPin:
+    identity, resolution, observation = _identity(resolution), cleaned(resolution), cleaned(observation)
+    summaries = {tool.name: shown_name("tool", tool.name) for tool in tools}
     pinned = [
         PinnedTool(
-            name=tool.name,
-            description=redact_text(tool.description or "") or None,
-            description_sha256=sha256((tool.description or "").encode()).hexdigest(),
+            name=summaries[tool.name],
+            name_sha256=_digest(tool.name),
+            description=(shown(tool.description or "") if summaries[tool.name] == tool.name else "") or None,
+            description_sha256=_digest(tool.description or ""),
             input_schema_sha256=_schema_hash(tool.input_schema or {}),
             annotations={
                 "readOnlyHint": tool.annotations.read_only_hint if tool.annotations else None,
@@ -375,7 +401,7 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
     ]
     surface = sha256(
         json.dumps(
-            [[t.name, t.description_sha256, t.input_schema_sha256, t.annotations] for t in pinned],
+            [[t.name_sha256, t.description_sha256, t.input_schema_sha256, t.annotations] for t in pinned],
             sort_keys=True,
         ).encode()
     ).hexdigest()
@@ -383,6 +409,7 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
     return TrustPin(
         created_at=utc_now(),
         target=resolution.input,
+        server_sha256=_digest(identity),
         server_name=resolution.server_name,
         package=f"{package.registry_type}:{package.identifier}" if package else None,
         version=package.version if package else resolution.server_version,
@@ -392,34 +419,35 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
     )
 
 
+def _by_name(tools: dict[str, PinnedTool], digests: Set[str]) -> list[PinnedTool]:
+    return sorted((tools[digest] for digest in digests), key=lambda tool: tool.name)
+
+
 def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
     """Drift between an earlier pin and this run's surface."""
-    before_id = previous.server_name or previous.package
-    after_id = current.server_name or current.package
-    if before_id != after_id:
+    if previous.server_sha256 != current.server_sha256:
         return [
             Mismatch(
                 severity="info",
                 rule="TBC-PIN-OTHER-SERVER",
-                summary=f"The --pin file is for {before_id or 'an unnamed server'}, "
-                f"not {after_id or 'this one'}; drift was not compared.",
+                summary="The --pin file is for another server; drift was not compared.",
             )
         ]
     if previous.surface_sha256 == current.surface_sha256:
         return []
-    before = {t.name: t for t in previous.tools}
-    after = {t.name: t for t in current.tools}
+    before = {t.name_sha256: t for t in previous.tools}
+    after = {t.name_sha256: t for t in current.tools}
     found: list[Mismatch] = []
-    for name in sorted(after.keys() - before.keys()):
+    for tool in _by_name(after, after.keys() - before.keys()):
         found.append(
-            Mismatch(severity="medium", rule="TBC-DRIFT", tool=name, summary="Tool added since the pin.")
+            Mismatch(severity="medium", rule="TBC-DRIFT", tool=tool.name, summary="Tool added since the pin.")
         )
-    for name in sorted(before.keys() - after.keys()):
+    for tool in _by_name(before, before.keys() - after.keys()):
         found.append(
-            Mismatch(severity="low", rule="TBC-DRIFT", tool=name, summary="Tool removed since the pin.")
+            Mismatch(severity="low", rule="TBC-DRIFT", tool=tool.name, summary="Tool removed since the pin.")
         )
-    for name in sorted(before.keys() & after.keys()):
-        old, new = before[name], after[name]
+    for new in _by_name(after, before.keys() & after.keys()):
+        old = before[new.name_sha256]
         changed = [
             label
             for label, differs in (
@@ -434,7 +462,7 @@ def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
                 Mismatch(
                     severity="medium",
                     rule="TBC-DRIFT",
-                    tool=name,
+                    tool=new.name,
                     summary=f"{', '.join(changed).capitalize()} changed since the pin.",
                 )
             )
@@ -447,7 +475,14 @@ def build_card(
     drift: list[Mismatch],
     command: list[str] | None,
 ) -> VerdictCard:
-    found = mismatches(resolution, observation, drift)
+    # Every text below is derived from these copies. An earlier pin is a file, so it is cleaned too.
+    published = resolution.package
+    resolution, observation = cleaned(resolution), cleaned(observation)
+    if published is not None and (package := resolution.package) is not None:
+        # A list is judged as a whole: a flag can say that the next argument is private.
+        package.arguments = shown_arguments(published.arguments, SYNTHETIC_VALUE)
+        package.launch_arguments = shown_arguments(published.launch_arguments, LAUNCH_PLACEHOLDER)
+    found = mismatches(resolution, observation, [cleaned(entry) for entry in drift])
     verdict, headline = decide(observation, found)
     return VerdictCard(
         generated_at=utc_now(),

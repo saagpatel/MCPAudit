@@ -19,7 +19,7 @@ import secrets
 import shutil
 import subprocess
 import tarfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -99,7 +99,7 @@ class RuntimeUnavailable(RuntimeError):
 
 
 class SandboxError(RuntimeError):
-    """The sandbox could not be prepared; the server was not started."""
+    """The sandbox could not be prepared. The text is our own: it never repeats the client's output."""
 
 
 @dataclass(frozen=True)
@@ -149,6 +149,22 @@ def parse_stat(output: str) -> dict[str, str]:
         if len(parts) == 4 and parts[3].startswith("/"):
             stats[parts[3]] = f"{parts[0]}|{parts[1]} {parts[2]}"
     return stats
+
+
+_RUNTIME_LINE = re.compile(r"v?(\d+(?:\.\d+){0,3})\S* ([a-z]+)/\S+")
+_DIGEST = re.compile(r"@(sha256:[0-9a-f]{64})")
+# What `attest` asks the runtime for, and what this command had asked for.
+_ISOLATION = {
+    "Host mounts": ("{{json .Mounts}}", {"[]", "null"}, "none"),
+    "Capabilities": (
+        "{{json .HostConfig.CapDrop}}{{json .HostConfig.CapAdd}}",
+        {'["ALL"]null', '["ALL"][]'},
+        "all dropped, none added",
+    ),
+    "Network": ("{{.HostConfig.NetworkMode}}", None, "namespace of the sinkhole (no route out)"),
+    "User": ("{{.Config.User}}", {SERVER_USER}, SERVER_USER),
+    "Security options": ("{{json .HostConfig.SecurityOpt}}", {'["no-new-privileges"]'}, "no-new-privileges"),
+}
 
 
 def runtime_env() -> dict[str, str]:
@@ -286,11 +302,13 @@ def sink_context(agent_source: bytes, base_image: str) -> tuple[bytes, str]:
 class Sandbox:
     """One run's containers. Use as an async context manager; exit removes everything it made."""
 
-    def __init__(self, config: SandboxConfig) -> None:
+    def __init__(self, config: SandboxConfig, note: Callable[[str], None] = lambda _: None) -> None:
         self.config = config
+        self.note = note  # Takes what has to be said about the clean-up.
+        self.name = Path(config.binary).name
         resolved = shutil.which(config.binary)
         if resolved is None:
-            raise RuntimeUnavailable(f"{config.binary} is not installed or not on PATH.")
+            raise RuntimeUnavailable(f"{self.name} is not installed or not on PATH.")
         self.binary = resolved
         self.env = runtime_env()
         run_id = secrets.token_hex(4)
@@ -301,7 +319,7 @@ class Sandbox:
         self.runtime: str | None = None
         self.ipv6 = False
         self._seen = _Seen()
-        self._image_made = False
+        self._made: list[tuple[str, str]] = []  # What the clean-up has to remove, and how.
 
     async def docker(
         self, *args: str, input: bytes | None = None, timeout: float = 60.0, check: bool = True
@@ -310,10 +328,11 @@ class Sandbox:
             with anyio.fail_after(timeout):
                 result = await anyio.run_process([self.binary, *args], input=input, check=False, env=self.env)
         except TimeoutError:
-            raise SandboxError(f"{self.config.binary} {args[0]} timed out after {timeout:.0f}s.") from None
+            raise SandboxError(f"{self.name} {args[0]} timed out after {timeout:.0f}s.") from None
+        except (OSError, ExceptionGroup) as exc:  # A group: it ended before it had read its input.
+            raise SandboxError(f"{self.name} {args[0]} could not be run ({type(exc).__name__}).") from None
         if check and result.returncode != 0:
-            tail = result.stderr.decode("utf-8", "replace").strip().splitlines()[-3:]
-            raise SandboxError(f"{self.config.binary} {args[0]} failed: {' | '.join(tail)}")
+            raise SandboxError(f"{self.name} {args[0]} failed (exit code {result.returncode}).")
         return result
 
     async def __aenter__(self) -> Sandbox:
@@ -323,19 +342,27 @@ class Sandbox:
             )
         except SandboxError as exc:
             raise RuntimeUnavailable(
-                f"The {self.config.binary} daemon is not reachable. Start a container runtime "
+                f"The {self.name} daemon is not reachable. Start a container runtime "
                 "(Docker Desktop, colima, OrbStack) or set DOCKER_CONTEXT."
             ) from exc
-        self.runtime = f"{self.config.binary} {result.stdout.decode().strip()}"
-        if "linux/" not in self.runtime:
-            raise RuntimeUnavailable(f"Linux containers are required; the runtime reports {self.runtime}.")
+        # Only the line asked for is used: a wrapper could print anything else around it.
+        lines = result.stdout.decode("utf-8", "replace").splitlines()
+        found = next(filter(None, map(_RUNTIME_LINE.fullmatch, lines)), None)
+        if found is None or found[2] != "linux":
+            raise RuntimeUnavailable("Linux containers are required; the runtime does not report them.")
+        self.runtime = f"{self.name} {found[1]} (linux)"
         return self
 
     async def __aexit__(self, *exc: object) -> None:
+        left: list[str] = []
         with anyio.CancelScope(shield=True):
-            await self.docker("rm", "-f", self.server, self.sink, self.installer, check=False, timeout=60)
-            if self._image_made:
-                await self.docker("rmi", "-f", self.image, check=False, timeout=60)
+            for verb, name in self._made:
+                try:
+                    await self.docker(verb, "-f", name)
+                except SandboxError:
+                    left.append(name)
+        if left:
+            self.note(f"Cleaning up failed, so these can be left: {', '.join(left)}. They carry {LABEL}.")
 
     async def prepare(self, package: PackageRef) -> Prepared:
         """Install the package into a fresh container and commit it as the run image."""
@@ -355,6 +382,7 @@ class Sandbox:
             blocker = "" if self.config.allow_install_scripts else "--only-binary=:all:"
         else:
             raise SandboxError(f"{package.registry_type} packages are not supported in this milestone.")
+        self._made.append(("rm", self.installer))
         result = await self.docker(
             "run",
             "--name",
@@ -395,18 +423,18 @@ class Sandbox:
             check=False,
         )
         if result.returncode != 0:
-            tail = result.stderr.decode("utf-8", "replace").strip().splitlines()[-4:]
             hint = (
                 " Install scripts and source builds are disabled; --allow-install-scripts enables them."
                 if not self.config.allow_install_scripts
                 else ""
             )
-            raise SandboxError(f"Package install failed: {' | '.join(tail)}.{hint}")
+            raise SandboxError(f"Package install failed (exit code {result.returncode}).{hint}")
         meta = _meta(result.stdout.decode("utf-8", "replace"))
         command = choose_command(package, meta)
         version = meta.get("version")
         if not isinstance(version, str) or not is_exact_version(package.registry_type, version):
             raise SandboxError("The installed package reports no exact version.")
+        self._made.append(("rmi", self.image))  # Also a commit that fails can leave the image.
         await self.docker(
             "commit",
             "--change",
@@ -419,8 +447,6 @@ class Sandbox:
             self.image,
             timeout=120,
         )
-        self._image_made = True
-        await self.docker("rm", "-f", self.installer, check=False)
         digest = await self.docker(
             "image",
             "inspect",
@@ -429,10 +455,11 @@ class Sandbox:
             base,
             check=False,
         )
+        found = _DIGEST.search(digest.stdout.decode("utf-8", "replace"))
         return Prepared(
             image=self.image,
             base_image=base,
-            base_digest=digest.stdout.decode().strip() or None,
+            base_digest=found[1] if found else None,
             command=command,
             version=version,
         )
@@ -445,6 +472,7 @@ class Sandbox:
             await self.docker(
                 "build", "--quiet", *_NO_PROXY_BUILD_ARGS, "--tag", tag, "-", input=context, timeout=300
             )
+        self._made.insert(0, ("rm", self.sink))
         await self.docker(
             "run",
             "--detach",
@@ -485,6 +513,7 @@ class Sandbox:
         self, prepared: Prepared, args: Sequence[str], env: dict[str, str]
     ) -> StdioServerParameters:
         """The stdio command that runs the server inside the sandbox via the runtime CLI."""
+        self._made.insert(0, ("rm", self.server))  # Started by whoever uses these parameters.
         docker_args = [
             "run",
             "--interactive",
@@ -519,27 +548,21 @@ class Sandbox:
 
     async def attest(self) -> list[str]:
         """Read back the server container's isolation settings from the runtime."""
-        result = await self.docker(
-            "inspect",
-            "--format",
-            "{{json .Mounts}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.CapAdd}}|"
-            "{{.HostConfig.NetworkMode}}|{{.Config.User}}|{{json .HostConfig.SecurityOpt}}",
-            self.server,
-            check=False,
-        )
+        asked = "|".join(template for template, _, _ in _ISOLATION.values())
+        result = await self.docker("inspect", "--format", asked, self.server, check=False)
         if result.returncode != 0:
             return ["Server container settings could not be read back."]
-        parts = result.stdout.decode().strip().split("|", 5)
-        if len(parts) != 6:
+        parts = result.stdout.decode("utf-8", "replace").strip().split("|")
+        if len(parts) != len(_ISOLATION):
             return ["Server container settings could not be parsed."]
-        mounts, drop, add, network, user, secopt = parts
-        facts = [
-            "Host mounts: none." if mounts in {"[]", "null"} else f"Host mounts present: {mounts}.",
-            f"Capabilities dropped: {drop}; added: {add if add != 'null' else 'none'}.",
-            f"Network: {network.split(':', 1)[0]} namespace of the sinkhole (no route out).",
-            f"User: {user}.",
-            f"Security options: {secopt}.",
-        ]
+        facts = []
+        for part, (label, (_, wanted, text)) in zip(parts, _ISOLATION.items(), strict=True):
+            as_asked = part.startswith("container:") if wanted is None else part in wanted
+            facts.append(
+                f"{label}: {text}."
+                if as_asked
+                else f"{label}: the runtime reports something else than was asked for."
+            )
         return facts
 
     async def snapshot(self) -> PhaseRecord:
@@ -597,7 +620,7 @@ class Sandbox:
         truncated = max(0, len(new) - MAX_CHANGES_PER_PHASE)
         logs = await self.docker("logs", self.sink, check=False)
         running = await self.docker("inspect", "--format", "{{.State.Running}}", self.sink, check=False)
-        if logs.returncode != 0 or running.stdout.decode().strip() != "true":
+        if logs.returncode != 0 or running.stdout.strip() != b"true":
             raise SandboxError(
                 "The network recorder stopped or could not be read; observation is incomplete."
             )
