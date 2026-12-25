@@ -12,7 +12,7 @@ def scan_client(value: str) -> ClientType:
     from mcp_audit.discovery import _DISCOVERERS
 
     valid = ", ".join(client.value for client in _DISCOVERERS)
-    if value not in ClientType:
+    if value not in {client.value for client in ClientType}:
         raise ValueError(f"Unknown client '{value}'. Valid values: {valid}")
     client = ClientType(value)
     if client not in _DISCOVERERS:
