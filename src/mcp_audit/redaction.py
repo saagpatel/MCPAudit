@@ -1380,7 +1380,7 @@ def _swallowed_delimiter_edits(
             yield min(anchors), token_ends[index], _REDACTED
 
 
-_SINGLE_SLASH_URL = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]+):/(?!/)")
+_SINGLE_SLASH_URL = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]+):/(?=[^/\n].*[@?#])")
 
 
 def redact_text(value: str) -> str:
@@ -1392,7 +1392,8 @@ def redact_text(value: str) -> str:
 def one_line(text: str) -> str:
     """Text for one message line that may hold a path or argument: no credentials, no line breaks.
 
-    ``Path`` turns ``https://`` into ``https:/``, which would hide a URL from the redaction.
+    ``Path`` turns ``https://`` into ``https:/``, which would hide the user, query
+    or fragment of a URL from the redaction.
     """
     text = _SINGLE_SLASH_URL.sub(r"\1://", text)
     return "".join(
