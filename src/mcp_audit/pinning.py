@@ -28,7 +28,7 @@ from mcp_audit.models import (
     SurfaceFieldChange,
     ToolInfo,
 )
-from mcp_audit.redaction import redact_data, redact_url
+from mcp_audit.redaction import redact_data, redact_url, report_path
 from mcp_audit.terminal_text import TerminalSafeLogFilter
 
 try:
@@ -1121,15 +1121,17 @@ class PinStore:
             return name
 
     def clear_command(self, name: str) -> str:
-        """The shell command that clears exactly this pin, in this pin file."""
+        """The shell command that clears exactly this pin, or a sentence if a path in it may not be shown."""
         plain = isinstance(name, str) and name and name.isascii() and name.isprintable()
         command = f"mcp-audit pin --clear {shlex.quote(name if plain else ascii(name))}"
         for option, path, given in (
             ("--pin-file", str(self._path), self._path != DEFAULT_PIN_PATH),
             ("--signing-key", str(self._signing_key), self._explicit_key),
         ):
-            if given:  # a path that cannot be shown exactly makes the shell stop
-                command += f" {option} {shlex.quote(path) if path.isprintable() else '<the same file>'}"
+            if given and (report_path(path) != path or not path.isprintable()):
+                return "Run `pin --clear NAME` again with the same --pin-file and --signing-key."
+            if given:
+                command += f" {option} {shlex.quote(path)}"
         return command
 
     def remove_stale(self, status: StalePinStatus) -> bool:
@@ -1178,7 +1180,7 @@ class PinStore:
         except (OSError, PinSigningError) as exc:
             raise PinSigningError(
                 f"The pin of {server_name!a} is removed, but the trust store still remembers it. "
-                f"Finish with:\n{self.clear_command(server_name)}"
+                f"To finish:\n{self.clear_command(server_name)}"
             ) from exc
 
     def pinned_servers(self) -> list[str]:

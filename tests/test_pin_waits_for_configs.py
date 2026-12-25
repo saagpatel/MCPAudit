@@ -273,6 +273,11 @@ def test_every_name_is_shown_complete_and_its_command_clears_it_alone(
         assert CliRunner().invoke(cli.main, run.stdout.decode().split("\0")[:-1]).exit_code == 0
         assert name not in _names(home)
     assert _names(home) == others
+    for hidden in ("me:made-up-password@host", "line\nbreak"):
+        (home / hidden).mkdir()
+        (home / hidden / "pins.yaml").write_text("servers: {old: {tools: {}}}")
+        out = CliRunner().invoke(cli.main, ["pin", action, "--pin-file", f"{home / hidden}/pins.yaml"]).stdout
+        assert "'old'" in out and "mcp-audit pin" not in out and "with the same --pin-file" in out
 
 
 @pytest.mark.parametrize("command", [["pin"], ["baseline", "pin"]])
@@ -346,10 +351,12 @@ def test_a_removal_that_stops_halfway_leaves_one_name_to_clear(
     def fail(*_: object) -> None:
         raise pin_signing.PinSigningError("disk full")
 
+    monkeypatch.setenv("COLUMNS", "40")
     with monkeypatch.context() as broken:
         broken.setattr(pin_signing, "_write_json", fail)
         code, _, err = _pin(home, "--clear-stale", "--apply")
-    assert code == 1 and "'gone'" in err and "\nmcp-audit pin --clear gone --pin-file " in err
+    command = f"mcp-audit pin --clear gone --pin-file {home / 'pins.yaml'}"
+    assert code == 1 and "'gone'" in err and command in err.splitlines()
     assert _names(home) == ["kept", "more"]
     assert pin_signing.expected_servers(home / "trusted.json") == {"gone", "kept", "more"}
     assert _pin(home, "--clear", "gone")[0] == 0 and _pin(home, "--clear", "gone")[0] == 1

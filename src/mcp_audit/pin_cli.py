@@ -274,7 +274,8 @@ def pin_command(
     except PinNameError as exc:
         raise click.ClickException(str(exc)) from exc
     except PinSigningError as exc:
-        error_console.print(terminal_safe(str(exc)), style="red")
+        # Never wrapped: it can hold a command to copy.
+        click.echo("\n".join(terminal_safe(line).plain for line in str(exc).split("\n")), err=True)
         raise SystemExit(1) from exc
 
 
