@@ -73,6 +73,8 @@ def parse_mapping(
 class ClaudeCodeDiscoverer(ConfigDiscoverer):
     """Discovers MCP servers from Claude Code's ~/.claude.json config."""
 
+    client = ClientType.CLAUDE_CODE
+
     def config_paths(self) -> list[Path]:
         # ~/.claude.json holds global + per-project servers; a repo-root
         # .mcp.json is Claude Code's project-shared config (top-level

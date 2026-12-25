@@ -62,7 +62,7 @@ from mcp_audit.models import (
 )
 from mcp_audit.observe import observation_supported, observed_annotation_findings
 from mcp_audit.overrides import OverrideApplier, OverrideConfig
-from mcp_audit.redaction import redact_data, redact_text, redact_url
+from mcp_audit.redaction import one_line, redact_data, redact_text, redact_url
 from mcp_audit.schema_rules import scan_tool_schema
 from mcp_audit.scorer import RiskScorer
 from mcp_audit.stdio_transport import DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_SURFACE_BYTES
@@ -1313,6 +1313,18 @@ def _finalize_scan(context: _ScanContext) -> AuditReport:
     )
     applier.suppress(report)
     return report
+
+
+def extra_config_error(extra_config: str, exc: ValueError) -> str:
+    """Say what is wrong with --config. The text of the exception can repeat a password from the argument."""
+    cause = exc.__cause__
+    if "Config file not found" in str(cause):
+        reason = "file not found"
+    elif isinstance(cause, (OSError, UnicodeError)):
+        reason = f"it cannot be read ({type(cause).__name__})"
+    else:
+        reason = "it is not a JSON file with an MCP server map"
+    return f"--config {one_line(extra_config)}: {reason}"
 
 
 def _parse_extra_config(path: Path, parse_errors: list[ConfigParseError] | None = None) -> list[ServerConfig]:

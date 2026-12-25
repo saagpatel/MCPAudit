@@ -208,12 +208,14 @@ the list of arguments to pass to `mcp-audit` for that, without a shell.
 is refused with exit code 1: no comparison with the configs it can read tells for
 certain which pins nobody needs, so there is no command that removes them together.
 
-Both exit with code 1 and print the reason to stderr while a config cannot be read in
-full (broken JSON, an empty file, a folder that may not be opened, a link that leads
-nowhere). Fix the named file first; an empty config can hold `{}` or be deleted.
-`pin --clear <server>` works meanwhile. Servers pinned with `--config FILE` look stale
-unless you pass the same `--config` again, and so do servers named only in a project
-file of another folder. With `--config-only` every pin made from another config is listed.
+Both, like `pin`, `pin --server` and `pin --refresh`, exit with code 1 and change nothing
+while a config cannot be read in full (broken JSON, an empty file, a repeated key, a folder
+that may not be opened, a link that leads nowhere). Repair the named file first; an empty
+config can hold `{}` or be deleted. Or use one config only with `--config FILE
+--config-only`. `pin --clear <server>` and `pin --status` work meanwhile. Servers pinned
+with `--config FILE` look stale unless you pass the same `--config` again, and so do servers
+named only in a project file of another folder. With `--config-only` every pin made from
+another config is listed.
 
 Prefer `--clear` for removed servers and `--refresh` for changed servers.
 

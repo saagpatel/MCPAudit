@@ -19,8 +19,7 @@ from rich.text import Text
 from mcp_audit.canonical import compact_json_bytes
 from mcp_audit.confighealth import duplicate_server_config_counts
 from mcp_audit.discovery import ConfigParseError, discover_all_configs
-from mcp_audit.discovery.base import broken_link
-from mcp_audit.engine import ScanOptions, run_scan
+from mcp_audit.engine import ScanOptions, extra_config_error, run_scan
 from mcp_audit.models import (
     AuditReport,
     DriftFinding,
@@ -356,10 +355,8 @@ async def _run_pin(
 
     assert isinstance(store, PS)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
-    report, all_read = await _scan_for_pins(extra_config, config_only, override_applier)
+    report = await _scan_for_pins(extra_config, config_only, override_applier)
     duplicate_names = _duplicate_server_names(report.audits) | _rejected_server_names(report)
-    # Another server of the same name can be in a config that was not read, and the pin be its.
-    kept_names = set() if all_read else set(store.pinned_servers())
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
 
     matched = False
@@ -373,15 +370,9 @@ async def _run_pin(
                 console.print(terminal_safe(_ambiguous_pin_message(audit.server.name)), style="yellow")
                 skipped_ambiguous.add(audit.server.name)
             continue
-        if audit.server.name in kept_names:
-            console.print(
-                terminal_safe(
-                    f"Kept the pin of '{audit.server.name}': a config that was not read may name another "
-                    "server like this. Fix that config, then use "
-                    "`mcp-audit pin --refresh NAME` to review a change."
-                ),
-                style="yellow",
-            )
+        if not _can_be_argument(audit.server.name):
+            message = f"Skipped '{one_line(audit.server.name)}': no command could name it to remove its pin."
+            console.print(terminal_safe(message), style="yellow")
             continue
         if audit.connection_status != "connected":
             console.print(
@@ -480,12 +471,7 @@ async def _run_pin_refresh(
     assert isinstance(store, PS)
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
-    report, all_read = await _scan_for_pins(extra_config, config_only, override_applier)
-    if apply_refresh and not all_read:
-        raise click.ClickException(
-            "Not every config was read, so another server of this name may be missing here. No pins were "
-            "changed. Fix the config named above, then rerun."
-        )
+    report = await _scan_for_pins(extra_config, config_only, override_applier)
 
     matching_audits = [audit for audit in report.audits if audit.server.name == server_name]
     if not matching_audits:
@@ -706,10 +692,22 @@ def _duplicate_server_names(audits: list[ServerAudit]) -> set[str]:
     return set(duplicate_server_config_counts([audit.server for audit in audits]))
 
 
+def _refuse_unread(problems: list[str]) -> None:
+    """Stop if a config was not read in full: another server of the same name may be missing here."""
+    if problems:
+        raise click.ClickException(
+            "Not every config was read in full, so it is not known which servers there are. "
+            "No pins were changed.\n  "
+            + "\n  ".join(one_line(problem) for problem in problems)
+            + "\nRepair this first (an empty config file can hold {} or be deleted), or use one config "
+            "only: --config FILE --config-only. To remove one pin: mcp-audit pin --clear NAME"
+        )
+
+
 async def _scan_for_pins(
     extra_config: str | None, config_only: bool, override_applier: OverrideApplier
-) -> tuple[AuditReport, bool]:
-    """Scan for pinning, and whether every config was read in full. One that was not is named."""
+) -> AuditReport:
+    """Scan for pinning. Refuses if the same scan did not read every config in full."""
     try:
         report = await run_scan(
             ScanOptions(extra_config=extra_config, config_only=config_only),
@@ -720,18 +718,16 @@ async def _scan_for_pins(
     except ValueError as exc:
         if extra_config is None:
             raise
-        raise _error(exc) from exc
-    unread = [
-        finding.summary
-        for finding in report.config_health_findings
-        if finding.finding_type in ("config_parse_failure", "duplicate_config_key")
-        or (finding.finding_type == "malformed_server_entry" and finding.server_name is None)
-    ]
-    if not config_only:
-        unread += _unreachable_configs()
-    for problem in unread:
-        click.echo(one_line(problem), err=True)
-    return report, not unread
+        raise click.ClickException(extra_config_error(extra_config, exc)) from exc
+    _refuse_unread(
+        [
+            finding.summary
+            for finding in report.config_health_findings
+            if finding.finding_type in ("config_parse_failure", "duplicate_config_key")
+            or (finding.finding_type == "malformed_server_entry" and finding.server_name is None)
+        ]
+    )
+    return report
 
 
 def _rejected_server_names(report: AuditReport) -> set[str]:
@@ -1085,28 +1081,6 @@ def _status_verification(signing: dict[str, object]) -> str:
     return label
 
 
-def _unreachable_configs() -> list[str]:
-    """Config locations that discovery passes over without an error although something may be there."""
-    from mcp_audit.discovery import _DISCOVERERS
-
-    problems: list[str] = []
-    for client, discoverer in _DISCOVERERS.items():
-        try:
-            paths = discoverer().config_paths()
-        except (OSError, RuntimeError):
-            problems.append(f"{client.value} config locations cannot be resolved")
-            continue
-        for path in paths:
-            try:
-                path.stat()
-            except (FileNotFoundError, NotADirectoryError):
-                if link := broken_link(path):
-                    problems.append(f"{path}: link leads nowhere ({link})")
-            except OSError:
-                pass  # discovery reports a location that exists but cannot be read
-    return problems
-
-
 def _configured_pin_server_names(extra_config: str | None, config_only: bool) -> set[str]:
     """Every server name the configs mention, rejected entries included.
 
@@ -1116,14 +1090,14 @@ def _configured_pin_server_names(extra_config: str | None, config_only: bool) ->
     from mcp_audit.engine import _parse_extra_config
 
     errors: list[ConfigParseError] = []
-    problems = [] if config_only else _unreachable_configs()
     configs = [] if config_only else discover_all_configs(None, errors)
     if extra_config:
         try:
             configs.extend(_parse_extra_config(Path(extra_config), errors))
         except ValueError as exc:
-            raise _error(exc) from exc
+            raise click.ClickException(extra_config_error(extra_config, exc)) from exc
     names = {server.name for server in configs}
+    problems: list[str] = []
     for error in errors:
         if error.finding_type == "malformed_server_entry" and error.server_name is not None:
             names.add(error.server_name)
@@ -1131,19 +1105,22 @@ def _configured_pin_server_names(extra_config: str | None, config_only: bool) ->
             click.echo(one_line(note), err=True)
         else:
             problems.append(f"{error.path}: {error.reason}")
-    if problems:
-        raise click.ClickException(
-            "Cannot tell which pins are stale, because not every config was read. No pins were changed. "
-            "Fix this first, then rerun:\n  "
-            + "\n  ".join(one_line(item) for item in problems)
-            + "\nAn empty config file can hold {} or be deleted. "
-            "To remove one pin now: mcp-audit pin --clear NAME"
-        )
+    _refuse_unread(problems)
     return names
 
 
-def _clear_args(server_name: str, pin_file: str | None, signing_key: str | None) -> list[str]:
+def _can_be_argument(name: str) -> bool:
+    """A name from a JSON file can hold what no program can be given as an argument."""
+    try:
+        return b"\0" not in os.fsencode(name)
+    except UnicodeEncodeError:
+        return False
+
+
+def _clear_args(server_name: str, pin_file: str | None, signing_key: str | None) -> list[str] | None:
     """What to pass to mcp-audit to remove this pin, from any folder. Not text for a shell."""
+    if not _can_be_argument(server_name):
+        return None
     args = ["pin", "--clear", server_name]
     for option, path in (("--pin-file", pin_file), ("--signing-key", signing_key)):
         if path:
@@ -1230,6 +1207,8 @@ def _render_pin_stale(
     given = [name for name, path in (("--pin-file", pin_file), ("--signing-key", signing_key)) if path]
     same = f" and the same {' and '.join(given)} as here" if given else ""
     click.echo(f"Remove one with `mcp-audit pin --clear NAME`{same}.")
+    if not all(_can_be_argument(status.server_name) for status in stale):
+        click.echo("No command can name one of them. Remove its entry from the pin file by hand.")
 
 
 def _datetime_or_none(value: datetime | None) -> str | None:

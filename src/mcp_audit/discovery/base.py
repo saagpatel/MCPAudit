@@ -4,6 +4,7 @@ import logging
 import os
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import ClassVar
 
 from mcp_audit.models import ClientType, ServerConfig
 from mcp_audit.terminal_text import TerminalSafeLogFilter
@@ -72,6 +73,8 @@ def broken_link(path: Path) -> Path | None:
 class ConfigDiscoverer(ABC):
     """Base class for per-client MCP config discoverers."""
 
+    client: ClassVar[ClientType]
+
     @abstractmethod
     def config_paths(self) -> list[Path]:
         """Return candidate config file paths for this client."""
@@ -104,7 +107,12 @@ class ConfigDiscoverer(ABC):
             # Path.cwd() raises OSError when the working directory was deleted;
             # Path.home() raises RuntimeError when no home resolves. Neither
             # may take down the other clients' discovery.
-            logger.warning("%s: cannot resolve config paths (%s) — skipping", type(self).__name__, exc)
+            if parse_errors is None:
+                logger.warning("%s: cannot resolve config paths (%s) — skipping", type(self).__name__, exc)
+            else:
+                where = f"({self.client.value} config locations)"
+                reason = f"they cannot be resolved: {type(exc).__name__}"
+                parse_errors.append(ConfigParseError(where, self.client, reason))
             return []
         results: list[ServerConfig] = []
         for path in paths:
@@ -118,6 +126,11 @@ class ConfigDiscoverer(ABC):
                         parse_errors.append(exc)
                     else:
                         logger.warning("%s", exc)
-            elif config_paths is not None and broken_link(path):
-                config_paths.append(path)  # nothing to read, but writing to its target would create it
+            elif link := broken_link(path):
+                # Such as a link to a disk that is not plugged in: its servers are missing here.
+                if config_paths is not None:
+                    config_paths.append(path)  # a report written to its target would become the config
+                if parse_errors is not None:
+                    reason = f"a link on its path leads nowhere: {link}"
+                    parse_errors.append(ConfigParseError(str(path), self.client, reason))
         return results

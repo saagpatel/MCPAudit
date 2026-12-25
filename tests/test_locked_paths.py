@@ -9,14 +9,15 @@ import json
 import os
 import sys
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from click.testing import CliRunner, Result
 
-from mcp_audit import cli, watcher
+from mcp_audit import cli, engine, watcher
 from mcp_audit.connector import ServerConnector
 from mcp_audit.integrity import resolve_artifact_paths
 from mcp_audit.models import ServerAudit, ServerConfig, ToolInfo
@@ -53,39 +54,6 @@ def _config(home: Path, command: str = "/usr/bin/true", args: list[str] | None =
 
 def _run(*args: str) -> Result:
     return CliRunner().invoke(cli.main, list(args))
-
-
-def test_pin_names_the_config_it_could_not_read_and_replaces_no_pin(locked: Path) -> None:
-    home = locked.parent
-    pins = home / "pins.yaml"
-    # The pin of `a` belongs to a server that only the config in the locked folder names.
-    locked.chmod(0o700)
-    (locked / "mcp.json").write_text('{"mcpServers": {"a": {"command": "the-other-one"}}}')
-    assert "Pinned" in _run("pin", "--pin-file", str(pins)).stdout
-    locked.chmod(0)
-    servers = {"a": {"command": "/usr/bin/true"}, "new": {"command": "/usr/bin/true"}}
-    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
-    before = pins.read_bytes()
-    for action, code in (
-        (["--server", "a"], 0),
-        (["--refresh", "a"], 0),
-        (["--refresh", "a", "--json"], 0),
-        (["--refresh", "a", "--apply"], 1),
-        (["--refresh", "a", "--apply", "--json"], 1),
-    ):
-        result = _run("pin", *action, "--pin-file", str(pins))
-        assert result.exit_code == code, result.output
-        assert str(locked / "mcp.json") in result.stderr and "PermissionError" in result.stderr
-        if action[-1] == "--json" and code == 0:
-            json.loads(result.stdout)
-        assert pins.read_bytes() == before
-    result = _run("pin", "--pin-file", str(pins))
-    assert "Kept the pin of 'a'" in result.stdout and "Pinned 1 tool(s) for 'new'" in result.stdout
-    assert "the-other-one" in pins.read_text()
-    # Read in full again, the name is in two configs.
-    locked.chmod(0o700)
-    assert "multiple discovered" in " ".join(_run("pin", "--pin-file", str(pins)).stdout.split())
-    assert "the-other-one" in pins.read_text()
 
 
 def test_discover_names_it(locked: Path) -> None:
@@ -141,17 +109,6 @@ def test_watch_goes_on_without_a_config_it_may_not_read(
     assert target.read_text() == '{"mcpServers": {}}'
 
 
-@pytest.mark.parametrize("name", [".cursor/x.json", "missing.json"])
-def test_watch_stops_when_the_named_config_may_not_be_read(
-    locked: Path, monkeypatch: pytest.MonkeyPatch, name: str
-) -> None:
-    _config(locked.parent)
-    monkeypatch.setitem(sys.modules, "watchfiles", SimpleNamespace(awatch=None))
-    result = _run("watch", "--config", str(locked.parent / name), "--json", str(locked.parent / "out.json"))
-    assert result.exit_code == 1 and "may not be read" in " ".join(result.output.split())
-    assert not (locked.parent / "out.json").exists()
-
-
 @pytest.mark.parametrize("linked", ["file", "folder"])
 def test_watch_does_not_create_the_missing_target_of_a_linked_config(
     locked: Path, monkeypatch: pytest.MonkeyPatch, linked: str
@@ -197,12 +154,65 @@ def test_a_launch_text_that_is_no_path_is_no_artifact(text: str) -> None:
     assert resolve_artifact_paths(server) == []
 
 
-@pytest.mark.parametrize("action", [[], ["--refresh", "a"], ["--stale"]])
-def test_an_unusable_extra_config_gives_a_clean_message(locked: Path, action: list[str]) -> None:
-    pins = str(locked.parent / "pins.yaml")
-    result = _run("pin", *action, "--config", "\x1b[31ma\n\tb token=made-up-value", "--pin-file", pins)
-    assert result.exit_code == 1 and "Config file not found" in result.stderr
-    assert "\x1b" not in result.stderr and "made-up-value" not in result.stderr
-    assert r"a\n\tb" in result.stderr and result.stderr.count("\n") == 1
-    result = _run("pin", *action, "--config", str(locked / "x.json"), "--pin-file", pins)
-    assert result.exit_code == 1 and "Failed to read" in result.stderr and "Permission" in result.stderr
+def _awatch(monkeypatch: pytest.MonkeyPatch, *events: Callable[[], object]) -> None:
+    async def awatch(*paths: str) -> AsyncIterator[object]:
+        for event in events:
+            yield event()
+
+    monkeypatch.setitem(sys.modules, "watchfiles", SimpleNamespace(awatch=awatch))
+
+
+@pytest.mark.parametrize(
+    "name,reason",
+    [
+        (".cursor/x.json", "it cannot be read (PermissionError)"),
+        ("https://user:made-up-password@host.example.test/x", "file not found"),
+    ],
+)
+def test_watch_stops_when_the_named_config_cannot_be_used(
+    locked: Path, monkeypatch: pytest.MonkeyPatch, name: str, reason: str
+) -> None:
+    _config(locked.parent)
+    _awatch(monkeypatch)
+    result = _run("watch", "--config", name)
+    text = " ".join(result.output.split())
+    assert result.exit_code == 1 and reason in text and "made-up-password" not in text
+
+
+def test_watch_stops_with_a_message_when_the_named_config_goes_away(
+    locked: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locked.chmod(0o700)
+    extra = locked.parent / "extra.json"
+    extra.write_text('{"mcpServers": {}}')
+    _awatch(monkeypatch, extra.unlink)
+    result = _run("watch", "--config", str(extra))
+    assert result.exit_code == 1 and "file not found" in " ".join(result.output.split())
+    assert isinstance(result.exception, SystemExit)
+
+
+def test_a_report_never_replaces_the_target_of_the_named_config(
+    locked: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locked.chmod(0o700)
+    target, extra = locked.parent / "target.json", locked.parent / "extra.json"
+    target.write_text('{"mcpServers": {}}')
+    extra.symlink_to(target)
+    _awatch(monkeypatch)
+    real = engine.run_scan
+
+    async def scan(*args: Any, **kwargs: Any) -> Any:
+        report = await real(*args, **kwargs)
+        target.unlink()
+        return report
+
+    # While it is there, it is refused before the scan; so let the first look pass.
+    assert _run("watch", "--config", str(extra), "--json", str(target)).exit_code == 2
+    monkeypatch.setattr(engine, "run_scan", scan)
+    looks = [True]
+    validate = watcher._validate_watch_outputs
+    monkeypatch.setattr(
+        watcher, "_validate_watch_outputs", lambda *args: None if looks and looks.pop() else validate(*args)
+    )
+    result = _run("watch", "--config", str(extra), "--json", str(target))
+    assert result.exit_code == 2 and not target.exists()

@@ -15,11 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On 3.x do not use `pin --clear-stale --apply`; use `pin --clear NAME` for each server
   you removed. 3.x treats a server as removed when its config file cannot be read or its
   entry is malformed, and deletes its baseline and signing expectation.
-- `pin --stale` and `pin --clear-stale` do not list a server whose entry is rejected, and
-  stop with exit code 1 while a config cannot be read in full. They still list servers
-  pinned with `--config` unless you pass the same file again, and servers named only in
-  a project file such as `.mcp.json` of another folder. Check each name before you
-  remove it.
+- **`pin` stops with exit code 1 while a config cannot be read in full**, and changes no
+  pin: `pin`, `pin --server`, `--refresh` with and without `--apply`, `--stale` and
+  `--clear-stale`. Up to 3.0.0 it went on with the configs it could read and could replace
+  the pin of another server of the same name. The message names each config: broken JSON,
+  an empty file, a repeated key, a link that leads nowhere, a folder that may not be
+  opened. Repair it, or use one config only with `--config FILE --config-only`.
+  `pin --clear NAME`, `--status` and the key commands still work. One rejected entry, such
+  as one with an unsupported `type`, takes out only its own name.
+- `pin --stale` and `pin --clear-stale` still list servers pinned with `--config` unless
+  you pass the same file again, and servers named only in a project file such as
+  `.mcp.json` of another folder. Check each name before you remove it.
 
 ### Added
 
@@ -52,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `pin`, `pin --server`, `pin --refresh`, `pin --stale` and `pin --clear-stale` stop with
+  exit code 1 and change nothing while a config cannot be read in full; see the upgrade
+  notes.
 - `pin --clear-stale` only lists stale pins and changes nothing. With `--apply` it is
   refused with exit code 1, because no comparison with the configs it can read tells for
   certain which pins nobody needs. Remove each pin by name with `pin --clear NAME`.
@@ -74,25 +83,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `discover` and `pin` name a config in a folder that may not be opened, as `check`
-  already did, and `watch` goes on with the others. Before, all three stopped with a
-  traceback on Python 3.11 to 3.13; on 3.14 they passed over it without a word.
-- `pin` names every config it could not read in full. Meanwhile it pins only servers that
-  have no pin yet, and `pin --refresh NAME --apply` is refused, because the unread config
-  may name another server of the same name.
-- `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as
-  they already do for two valid entries, so the shared pin is not overwritten.
-- An empty `--pin-file`, `--signing-key` or `--config` of `pin` is refused instead of
-  meaning the default.
+- `watch` goes on without a config that it may not read and names it. It writes no report
+  while a config is in a folder that may not be opened, as `check` already did, because
+  that config could be a link to the file the report would replace. It also refuses to
+  write a report to the missing target of a linked config.
+- `watch --config FILE` stops with exit code 1 and a message if that file cannot be used,
+  at the start or later. Before, a later failure ended in a traceback.
 - On Python 3.11 to 3.13 a very long launch argument stopped `pin` with a traceback, and
   a server command in a folder that may not be opened stopped `check` and `discover`.
+- Discovery reports a client config behind a link that leads nowhere, one in a folder that
+  may not be opened, and client folders that cannot be found out. Before, the servers
+  there were missing without a word, or the command stopped with a traceback.
+- `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as
+  they already do for two valid entries, so the shared pin is not overwritten.
 - `pin --config` with a missing or unusable file gives a message instead of a traceback.
-- `watch` writes no report while a config is in a folder that may not be opened, as
-  `check` already did: that config could be a link to the file the report would replace.
-  It also refuses to write a report to the missing target of a linked config.
-  `watch --config FILE` stops with exit code 1 if that file is missing or may not be read.
+  The message repeats no password from the argument.
+- An empty `--pin-file`, `--signing-key` or `--config` of `pin` is refused instead of
+  meaning the default.
 - `pin --clear ''` removes the pin of a server with an empty name. Before, it pinned
   every server.
+- `pin` skips a server whose name no command could hold, such as one with a NUL, because
+  its pin could not be removed by name.
 - Package references follow each runner's option grammar
   (`--verify-artifacts`, MCP025/MCP026, and the checkup's auto-updating
   launch count). `uv run --with pkg==1.0 server.py` resolves `pkg` as a

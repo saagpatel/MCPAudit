@@ -94,7 +94,7 @@ async def _watch_loop(
         raise SystemExit(1) from None
 
     from mcp_audit.client_filter import _parse_clients
-    from mcp_audit.engine import ScanOptions, run_scan
+    from mcp_audit.engine import ScanOptions, extra_config_error, run_scan
     from mcp_audit.overrides import DEFAULT_OVERRIDE_PATH, OverrideApplier, load_override_config
 
     client_list = _parse_clients(clients_str)
@@ -111,19 +111,12 @@ async def _watch_loop(
     gen = ReportGenerator(console=_console)
 
     extra_path = Path(extra_config) if extra_config else None
-    if extra_path is not None and not _watchable(extra_path):
-        # Named explicitly, so going on without it would hide a typo.
-        _error_console.print(
-            terminal_safe(one_line(f"Config file not found, or it may not be read: {extra_path}")),
-            style="red",
-        )
-        raise SystemExit(1)
     config_paths = _get_config_paths(client_list, extra_path)
     watch_paths = [path for path in config_paths if _watchable(path)]
     from mcp_audit.pinning import DEFAULT_PIN_PATH
 
     _validate_watch_outputs(json_output, sarif_output, [*config_paths, cfg_path, DEFAULT_PIN_PATH])
-    if not watch_paths:
+    if not watch_paths and extra_config is None:
         _console.print("[yellow]No config files found that can be watched.[/yellow]")
         return
 
@@ -131,12 +124,17 @@ async def _watch_loop(
         terminal_safe(f"Watching {len(watch_paths)} config file(s) for changes. Ctrl+C to stop."), style="dim"
     )
 
+    async def scan() -> AuditReport:
+        try:
+            return await run_scan(scan_options, override_applier=override_applier, console=_console)
+        except ValueError as exc:
+            # A config named with --config is never passed over, neither now nor later.
+            message = extra_config_error(extra_config, exc) if extra_config else one_line(str(exc))
+            _error_console.print(terminal_safe(message), style="red")
+            raise SystemExit(1) from exc
+
     # Initial scan
-    try:
-        report = await run_scan(scan_options, override_applier=override_applier, console=_console)
-    except ValueError as exc:
-        _error_console.print(terminal_safe(one_line(str(exc))), style="red")
-        raise SystemExit(1) from exc
+    report = await scan()
     gen.render_terminal(report, verbose=verbose)
     _render_pin_warnings(report)
     _validate_watch_outputs(
@@ -147,7 +145,7 @@ async def _watch_loop(
     prev_report = report
     async for _changes in awatch(*[str(p) for p in watch_paths]):
         _console.rule("[dim]Config changed — re-scanning[/dim]")
-        new_report = await run_scan(scan_options, override_applier=override_applier, console=_console)
+        new_report = await scan()
         _render_diff(prev_report, new_report)
         gen.render_terminal(new_report, verbose=verbose)
         _render_pin_warnings(new_report)
@@ -183,7 +181,7 @@ def _get_watch_paths(clients: list[ClientType] | None = None, extra_config: Path
 def _get_config_paths(
     clients: list[ClientType] | None = None, extra_config: Path | None = None
 ) -> list[Path]:
-    """Return deduplicated list of existing MCP config file paths, those that may not be read included."""
+    """Every config a report must not replace: also one that may not be read or whose target is missing."""
     discovered_paths: list[Path] = []
     servers = discover_all_configs(clients, config_paths=discovered_paths)
     discovered_paths.extend(Path(server.config_path) for server in servers)
@@ -194,7 +192,7 @@ def _get_config_paths(
         if identity not in seen and (present(p) or broken_link(p)):
             paths.append(p)
             seen.add(identity)
-    if extra_config is not None and present(extra_config) and extra_config not in paths:
+    if extra_config is not None and extra_config not in paths:
         paths.append(extra_config)
     return paths
 
