@@ -1598,7 +1598,8 @@ The report top level also includes:
     omitted a tool, or returned malformed output; no model findings were
     admitted),
     `option_ignored` (an option passed without the check that consumes it),
-    `static_result` (a `serve` lookup tool ran without `connect=true`, so no
+    `static_result` (a `serve` lookup tool other than `get_provenance_findings` ran
+    without `connect=true`, so no
     server was started or contacted; the message names what live metadata the
     result lacks),
     `no_sources_reviewed` (`check` accepted no config sources; absent or rejected
