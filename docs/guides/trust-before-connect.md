@@ -54,9 +54,8 @@ inputs are the target you name and public registry metadata.
 
    The whole registry entry and the package metadata are checked before anything
    is installed, started or contacted. An answer is sound, or it says that something
-   is not there (404); anything else is malformed. Then none of it is used, nothing is
-   installed or contacted, and the card is `incomplete` at best. A package
-   whose metadata can't be read is not installed. See
+   is not there (404). After any other answer, or if a registry can't be reached,
+   nothing is installed or contacted and the card is `incomplete` at best. See
    [What is refused](#what-is-refused).
 2. **Install.** The exact version is installed into a fresh container from a
    stock `node:24-slim` or `python:3.13-slim` image. npm install scripts and
@@ -118,8 +117,9 @@ Some valid but unusual targets are refused with a message instead of guessed at:
   or `https://pypi.org`, matching its type
 - a remote address that is not `https://`, or that has credentials, a query or a
   fragment
-- a registry answer in which a field that `trust` reads is `null` or a status is unknown,
-  or a package without a transport
+- a registry answer in which a field that `trust` reads is `null`, a status other than
+  `active`, `deprecated` or `deleted` (a missing one is shown as `unknown`), or a package
+  without a transport
 - published text with an invalid Unicode character
 
 ## Requirements
@@ -148,6 +148,9 @@ never the path of the URL.
 | `review` | 1 | At least one medium mismatch, such as network use at startup or writes outside its home directory. |
 | `do_not_install` | 1 | At least one high mismatch, such as a read-only tool writing files, an ownership check failing, or injection text. |
 | `incomplete` | 3 | The server could not be observed, or observation stopped early. |
+
+If a card file can't be written, the verdict is still shown, and a run that would have
+ended with 0 ends with 3.
 
 ## Mismatch rules
 
