@@ -27,6 +27,7 @@ from mcp_audit.trust.models import (
     RemoteRef,
     Resolution,
     TargetKind,
+    endpoint,
     whole_text,
 )
 
@@ -155,6 +156,10 @@ def _url_target(value: str) -> Target:
         raise TargetError("Remote URLs must not carry a query or fragment; they can hold credentials.")
     if not parts.hostname:
         raise TargetError("Remote URL has no host.")
+    try:
+        endpoint(value)
+    except ValueError:
+        raise TargetError("Remote URL is malformed (host or port).") from None
     return Target("url", value)
 
 
@@ -206,6 +211,12 @@ def default_fetcher(registry_url: str = DEFAULT_REGISTRY_URL) -> Fetcher:
 
 def _str(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def _declared(value: object) -> str | None:
+    """A published value that decides what is contacted or run. None only if there is none:
+    of any other kind it becomes a text that every check refuses."""
+    return REPLACED if value is not None and not isinstance(value, str) else _str(value)
 
 
 def _prose(value: object, limit: int = 600) -> str | None:
@@ -355,11 +366,11 @@ class Resolver:
             resolution.package = PackageRef(
                 registry_type="npm",
                 identifier=target.name,
-                version=_str(data.get("version")),
+                version=_declared(data.get("version")),
                 transport="stdio",
                 install_scripts=npm_install_scripts(data),
             )
-            marker = _str(data.get("mcpName"))
+            marker = _declared(data.get("mcpName"))
             resolution.description = _prose(data.get("description"))
             resolution.repository_url = _npm_repository(data)
         else:
@@ -369,7 +380,7 @@ class Resolver:
             resolution.package = PackageRef(
                 registry_type="pypi",
                 identifier=_str(info.get("name")) or target.name,
-                version=_str(info.get("version")),
+                version=_declared(info.get("version")),
                 transport="stdio",
             )
             found = _PYPI_MARKER.search(_str(info.get("description")) or "")
@@ -386,6 +397,10 @@ class Resolver:
                     summary="Package declares no MCP Registry name, so publisher identity is unverified.",
                 )
             )
+            return
+        if not _SERVER_NAME.fullmatch(marker):
+            text = "The package declares a malformed registry name."
+            resolution.checks.append(Check(id="registry.identity", status="fail", summary=text))
             return
         resolution.checks.append(
             Check(id="registry.identity", status="pass", summary=f"Package declares registry name {marker}.")
@@ -552,7 +567,7 @@ class Resolver:
                 return
             entries.extend(_list(payload.get("servers")))
             cursor = _str(_dict(payload.get("metadata")).get("nextCursor"))
-            if not cursor:
+            if not cursor or REPLACED in cursor:
                 break
         for entry in entries:
             server = _dict(_dict(entry).get("server"))
@@ -674,8 +689,8 @@ def _package(raw: object) -> PackageRef | None:
     return PackageRef(
         registry_type=cast(Any, kind if kind in {"npm", "pypi", "oci"} else "other"),
         identifier=identifier,
-        version=_str(data.get("version")),
-        transport=_str(_dict(data.get("transport")).get("type")),
+        version=_declared(data.get("version")),
+        transport=_declared(_dict(data.get("transport")).get("type")),
         runtime_hint=_str(data.get("runtimeHint")),
         env=env,
         arguments=synthetic_arguments(_list(data.get("packageArguments"))),
@@ -687,7 +702,7 @@ def synthetic_arguments(arguments: list[Any], fill: str = SYNTHETIC_VALUE) -> li
     """Build argv from declared package arguments; placeholders and required gaps get `fill`."""
     argv: list[str] = []
     for arg in map(_dict, arguments):
-        value = _str(arg.get("value")) or _str(arg.get("default"))
+        value = _declared(arg.get("value")) or _declared(arg.get("default"))
         if value is None and arg.get("isRequired") is not True:
             continue
         value = _PLACEHOLDER.sub(fill, value) if value else fill

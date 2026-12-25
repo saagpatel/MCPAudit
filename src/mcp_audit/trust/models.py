@@ -33,11 +33,18 @@ def whole_text(value: Any) -> Any:
 
 
 def endpoint(url: str) -> tuple[str, int]:
-    """Host and port of an address; a ValueError if either is missing or malformed."""
+    """Host and port of an address; a ValueError if any part of it is malformed.
+
+    Checked on the raw text, because urlsplit drops tabs and line breaks.
+    """
     parts = urlsplit(url)
-    if not parts.hostname:
-        raise ValueError("no host")
-    return parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
+    host = parts.hostname or ""
+    labels = host.removesuffix(".").split(".")
+    if REPLACED in url or not url.isprintable() or " " in url or not re.fullmatch(r"[\w.:%-]+", host):
+        raise ValueError("malformed address")
+    if not all(labels):
+        raise ValueError("malformed host")
+    return host, parts.port or (443 if parts.scheme == "https" else 80)
 
 
 class Check(BaseModel):

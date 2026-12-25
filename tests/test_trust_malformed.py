@@ -82,14 +82,16 @@ async def test_a_malformed_published_address_is_never_contacted(
         f"https://user:{SECRET}/mcp",
         "https://[bad",
         "https:///mcp",
+        "https://bad host.example/mcp",
+        "https://a..b/mcp",
+        "https://a\t.example/mcp",
     ):
         server["remotes"] = [{"type": "streamable-http", "url": url}]
         resolver = Resolver(FakeFetch(registry_routes(server)), REGISTRY)
         result = await run.run_trust(NAME, resolver, TrustOptions())
         reason = "not valid Unicode" if "\ud800" in url else "malformed"
         assert result.card.observation.error is not None and reason in result.card.observation.error
-        if reason == "malformed":
-            assert "allow " not in json.dumps([s.body for s in result.card.suggestions])
+        assert "allow " not in json.dumps([s.body for s in result.card.suggestions])
 
 
 def test_deeply_nested_published_data_gives_a_card(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -122,10 +124,18 @@ def test_a_folder_that_cannot_be_written_does_not_lose_the_verdict(
         assert verdict.replace("_", " ").upper() in result.stdout.upper().replace("_", " ")
 
 
-@pytest.mark.parametrize("field", ["identifier", "version"])
-def test_malformed_package_data_is_not_looked_up(field: str) -> None:
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("identifier", f"{SECRET}\ud800"),
+        ("version", f"{SECRET}\ud800"),
+        ("version", 7),
+        ("version", ["1.0.0"]),
+    ],
+)
+def test_malformed_package_data_is_not_looked_up(field: str, value: object) -> None:
     server = server_json()
-    server["packages"][0][field] = f"{SECRET}\ud800"
+    server["packages"][0][field] = value
     fetch = FakeFetch(registry_routes(server))
     resolution = Resolver(fetch, REGISTRY).resolve(NAME)
     assert fetch.seen and all(url.startswith(REGISTRY) for url in fetch.seen)
@@ -155,3 +165,25 @@ async def test_half_a_character_in_metadata_still_gives_a_card(tmp_path: Path, o
     observation, _, _ = await run.observe_container(package, options)
     assert observation.model_dump_json() and package.model_dump_json()
     assert (observation.image is None and odd in (observation.error or "")) == (odd != "version")
+
+
+@pytest.mark.parametrize("name", [f"{SECRET}/\ud800", 7])
+def test_a_malformed_registry_name_in_a_package_is_not_looked_up(name: object) -> None:
+    npm = {"name": "x", "version": "1.0.0", "mcpName": name, "bin": "c.js"}
+    fetch = FakeFetch({"https://registry.npmjs.org/x/": npm})
+    resolution = Resolver(fetch, REGISTRY).resolve("npm:x@1.0.0")
+    assert len(fetch.seen) == 1 and not any(SECRET in check.summary for check in resolution.checks)
+    assert "fail" in [check.status for check in resolution.checks if check.id == "registry.identity"]
+
+
+async def test_a_package_with_a_malformed_transport_or_argument_is_not_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = server_json()
+    server["packages"][0]["transport"] = {"type": 7}
+    result = await run.run_trust(NAME, Resolver(FakeFetch(registry_routes(server)), REGISTRY), TrustOptions())
+    assert result.card.observation.mode == "none"
+    server = server_json()
+    server["packages"][0]["packageArguments"] = [{"type": "positional", "value": 7}]
+    resolution = Resolver(FakeFetch(registry_routes(server)), REGISTRY).resolve(NAME)
+    assert "package.malformed" in [check.id for check in resolution.checks]
