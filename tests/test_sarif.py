@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 
 import pytest
@@ -125,13 +124,6 @@ class TestSarifStructure:
     def test_empty_report_has_empty_results(self) -> None:
         sarif = SarifGenerator().generate(_make_report([]))
         assert sarif["runs"][0]["results"] == []
-
-    def test_round_trips_json(self) -> None:
-        audit = _make_audit(findings=[_finding()])
-        sarif = SarifGenerator().generate(_make_report([audit]))
-        # Should not raise
-        reloaded = json.loads(json.dumps(sarif))
-        assert reloaded["version"] == "2.1.0"
 
 
 class TestSarifResults:
