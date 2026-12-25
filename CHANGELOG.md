@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pinned with `--config` unless you pass the same file again, and servers named only in
   a project file such as `.mcp.json` of another folder. Check each name before you
   remove it.
+- A pin file that cannot be read in full is no longer taken for an empty one: wrong
+  structure or field types, a key that appears twice, no regular file, or a link that
+  leads nowhere. Every `pin` command that uses it stops with exit code 1 and leaves it as
+  it is. `check` with `--pin-check` or another option that compares with pins exits 2, as
+  it already did for a single damaged entry. `watch` warns and goes on. Without such an
+  option, or a policy rule about pins, `check` does not read the pin file.
+- `pin` no longer writes to a pin file that is itself a link, because the write replaced
+  the link and left the linked file as it was. The message names the real file for
+  `--pin-file`. Reading through a link still works, and so do linked folders.
 
 ### Added
 
@@ -52,6 +61,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A pin file that `pin` creates can only be read by you. Later writes keep the permissions
+  and the group of the file; if the group cannot be kept, its access is dropped. Up to
+  3.0.0 every write set default permissions, usually readable for others.
+- `pin --clear NAME` says so when there is no pin of that name.
 - `pin --clear-stale` only lists stale pins and changes nothing. With `--apply` it is
   refused with exit code 1, because no comparison with the configs it can read tells for
   certain which pins nobody needs. Remove each pin by name with `pin --clear NAME`.
@@ -74,6 +87,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `pin --refresh NAME --apply` writes nothing if another process changed or removed that
+  pin while it was being reviewed.
+- `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as
+  they already do for two valid entries, so the shared pin is not overwritten.
+- Writing pins uses a temporary file of its own and no longer replaces or removes another
+  file named like the pin file with the ending `.yaml.tmp`. A lock file that is a link is
+  refused; before, the file it led to was emptied.
+- Trusted keys behind a link that leads nowhere are an error, no longer "no keys".
+- An error about a damaged pin file gives the kind of error and its place, not the text of
+  the damaged line, which could hold a secret.
 - `discover` and `pin` name a config in a folder that may not be opened, as `check`
   already did, and `watch` goes on with the others. Before, all three stopped with a
   traceback on Python 3.11 to 3.13; on 3.14 they passed over it without a word.

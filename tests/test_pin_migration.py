@@ -286,7 +286,7 @@ def test_failed_migration_write_preserves_baseline_and_expectation(
 
 @pytest.mark.parametrize(
     "corrupt",
-    ["annotations", "config_not_mapping", "config_args", "config_hashes"],
+    ["annotations", "config_args", "config_hashes"],
 )
 def test_malformed_unsigned_snapshot_is_not_migration_eligible(
     unsigned_v2: Path, monkeypatch: pytest.MonkeyPatch, corrupt: str
@@ -295,8 +295,6 @@ def test_malformed_unsigned_snapshot_is_not_migration_eligible(
     entry = data["servers"]["fixture"]
     if corrupt == "annotations":
         entry["tools"]["status"]["snapshot"]["annotations"] = "bad"
-    elif corrupt == "config_not_mapping":
-        entry["config_snapshot"] = ["bad"]
     elif corrupt == "config_args":
         entry["config_snapshot"]["args"] = "bad"
     else:
@@ -305,6 +303,5 @@ def test_malformed_unsigned_snapshot_is_not_migration_eligible(
     assert PinStore(unsigned_v2).unsigned_v2_migration_allowed("fixture") is False
     before = unsigned_v2.read_bytes()
     result = _refresh(monkeypatch, unsigned_v2, _live_tools(), "--apply", "--json")
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["applied"] is False
+    assert result.exit_code == 1 and "server entry 1 of" in result.output
     assert unsigned_v2.read_bytes() == before

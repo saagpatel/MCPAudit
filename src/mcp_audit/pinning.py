@@ -5,16 +5,20 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-from collections.abc import Iterator
-from contextlib import contextmanager
+import stat
+import tempfile
+from collections.abc import Hashable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from mcp_audit.canonical import canonical_json_bytes
+from mcp_audit.discovery.base import broken_link, present
 from mcp_audit.models import (
     DriftFinding,
     DriftStatus,
@@ -105,7 +109,84 @@ class PinFileError(Exception):
     def __init__(self, path: str, reason: str) -> None:
         self.path = path
         self.reason = reason
-        super().__init__(f"cannot parse pin file {path}: {reason}")
+        super().__init__(f"cannot use pin file {path}: {reason}")
+
+
+class _PinShapeError(ValueError):
+    """The pin file is no pin store. The message is fixed text and never quotes the file."""
+
+
+_BROKEN_LINK = "a link on its path leads nowhere"
+
+
+class _Saved(BaseModel):
+    """What later code reads from a saved pin, with the types it needs. Older files lack some fields."""
+
+    model_config = ConfigDict(strict=True)
+
+
+class _SavedSnapshot(ToolInfo):
+    model_config = ConfigDict(strict=True)
+
+    name: str = ""
+
+
+class _SavedTool(_Saved):
+    pin_schema: Literal[1, 2] = 1
+    hash: str = ""
+    snapshot: _SavedSnapshot = _SavedSnapshot()
+
+
+class _SavedConfig(_Saved):
+    command: str | None = None
+    url: str | None = None
+    transport: str | None = None
+    args: list[str] = []
+    env_keys: list[str] = []
+    headers_keys: list[str] = []
+    artifact_hashes: dict[str, str] = {}
+    package_hashes: dict[str, str] = {}
+    registry_artifact_hashes: dict[str, str] = {}
+
+
+class _SavedServer(_Saved):
+    pin_schema: Literal[1, 2] = 1
+    protocol: dict[str, object] = {}
+    tools: dict[str, _SavedTool] = {}
+    config_snapshot: _SavedConfig | None = None
+
+
+def _checked_shape(raw: object) -> dict[str, Any]:
+    """The parsed pin file, or an error if any part that is read later has the wrong type."""
+    if raw is None or raw == {}:
+        return {}
+    servers = raw.get("servers") if isinstance(raw, dict) else None
+    if not isinstance(raw, dict) or not isinstance(servers, dict):
+        raise _PinShapeError("it is not a pin file with a servers mapping")
+    for number, (name, entry) in enumerate(servers.items(), 1):
+        try:
+            _SavedServer.model_validate(entry)
+        except ValidationError:
+            name = None
+        if not isinstance(name, str):
+            # Outside the handler: the validation error quotes values.
+            raise _PinShapeError(f"server entry {number} of {len(servers)} is damaged")
+    return dict(raw)
+
+
+def _read_regular(path: Path, *, follow: bool) -> bytes:
+    """Read a bounded regular file. A FIFO or device is refused without waiting for it."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(path, flags if follow else flags | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(descriptor, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise _PinShapeError("it is not a regular file")
+        # Bounded read (not stat-then-read): the file cannot grow past the
+        # cap between a size check and the read.
+        data = handle.read(_MAX_PIN_FILE_BYTES + 1)
+    if len(data) > _MAX_PIN_FILE_BYTES:
+        raise yaml.YAMLError(f"pin file exceeds {_MAX_PIN_FILE_BYTES} bytes")
+    return data
 
 
 class _NoAliasSafeLoader(yaml.SafeLoader):
@@ -120,6 +201,15 @@ class _NoAliasSafeLoader(yaml.SafeLoader):
         if self.check_event(yaml.events.AliasEvent):  # type: ignore[no-untyped-call]
             raise yaml.YAMLError("YAML aliases are not supported in the pin file")
         return super().compose_node(parent, index)
+
+    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+        """YAML keeps the last of two equal keys, so the next write would drop the first one's pins."""
+        keys = [self.construct_object(key, deep=True) for key, _ in node.value]  # type: ignore[no-untyped-call]
+        if len({key for key in keys if isinstance(key, Hashable)}) != len(keys):
+            raise _PinShapeError(
+                f"a key appears twice, or is no plain text, in the mapping at line {node.start_mark.line + 1}"
+            )
+        return super().construct_mapping(node, deep=deep)
 
 
 class _NoAliasSafeDumper(yaml.SafeDumper):
@@ -138,6 +228,8 @@ def _describe_parse_error(exc: Exception) -> str:
     responses. Report only the exception class and, when the parser
     supplies one, its line/column — never the parser's rendered message.
     """
+    if isinstance(exc, _PinShapeError):
+        return str(exc)
     name = type(exc).__name__
     mark = getattr(exc, "problem_mark", None)
     if mark is not None:
@@ -158,9 +250,13 @@ def _file_lock(path: Path) -> Iterator[None]:
     if fcntl is None:
         yield
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = path.with_suffix(".yaml.lock")
-    with open(lock_path, "w") as handle:
+    try:
+        descriptor = os.open(
+            path.with_suffix(".yaml.lock"), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o666
+        )
+    except OSError as exc:
+        raise PinFileError(str(path), f"its lock file cannot be opened ({type(exc).__name__})") from exc
+    with os.fdopen(descriptor, "w") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             yield
@@ -282,6 +378,15 @@ class PinStore:
         if server_name in self._entry_results:
             return self._entry_results[server_name]
         servers = self._data.get("servers", {})
+        if self._read_error:
+            # Nobody knows whether this server was pinned, so no check may pass on it.
+            result = PinVerification(state=PinVerificationState.TAMPERED_ENTRY)
+            self._entry_results[server_name] = result
+            self._verification_messages[server_name] = (
+                f"Pin for {server_name} cannot be checked; the pin file could not be read "
+                f"({self._read_error}). Repair it or restore it from backup."
+            )
+            return result
         if server_name not in servers:
             # A deleted, renamed, or never-written entry (including an empty,
             # missing, or unparseable pin file) must not erase a signing
@@ -739,7 +844,7 @@ class PinStore:
         if (
             was_signed
             or self._explicit_key
-            or self._signing_key.exists()
+            or present(self._signing_key)
             or signature_required(server_name, self._trusted_keys_path)
         ):
             entry.update(sign_document(self._server_document(server_name, entry), self._signing_key))
@@ -763,8 +868,7 @@ class PinStore:
 
         if self._unsigned:
             raise PinSigningError("Key rotation requires signing; omit --unsigned.")
-        with _file_lock(self._path):
-            self._data = self._load(strict=True)
+        with self._changing():
             self._check_manifest_writable()
             for server in self.pinned_servers():
                 if not self._write_trusted(server):
@@ -801,8 +905,7 @@ class PinStore:
 
         if self._unsigned:
             raise PinSigningError("Re-signing requires signing; omit --unsigned.")
-        with _file_lock(self._path):
-            self._data = self._load(strict=True)
+        with self._changing():
             self._check_manifest_writable()
             for server in self.pinned_servers():
                 if not self._write_trusted(server):
@@ -897,8 +1000,12 @@ class PinStore:
         redact_args: bool = True,
         protocol: ProtocolObservation | None = None,
         migrate_unsigned_v2: bool = False,
+        reviewed: str | None = None,
     ) -> None:
         """Upsert pin entries for all tools on a server. Writes atomically.
+
+        ``reviewed`` is the :meth:`entry_state` a refresh was reviewed against. If
+        another process changed or removed that pin since, nothing is written.
 
         When ``server_config`` is provided, its launch fields (command, args, url,
         transport, and env/header KEY NAMES — never values) are snapshotted so the
@@ -910,11 +1017,13 @@ class PinStore:
         from mcp_audit.pin_signing import PinSigningError, signature_required, verify_document
 
         now = datetime.now(UTC).isoformat()
-        with _file_lock(self._path):
-            # Re-read under the lock: another process may have written pins
-            # since this store loaded, and mutating a stale copy would erase them.
-            self._data = self._load(strict=True)
+        with self._changing():
             self._check_manifest_writable()
+            if reviewed is not None and reviewed != self.entry_state(server_name):
+                raise PinSigningError(
+                    f"The pin of {server_name} changed while it was being reviewed. Nothing was written; "
+                    "review it again."
+                )
             if migrate_unsigned_v2 and not self.unsigned_v2_migration_allowed(server_name):
                 raise PinSigningError("Unsigned v2 migration is no longer eligible; review the pin again.")
             if not migrate_unsigned_v2 and not self._write_trusted(server_name):
@@ -1008,6 +1117,11 @@ class PinStore:
             if signed:
                 self._record_signed([server_name])
 
+    def entry_state(self, server_name: str) -> str:
+        """A digest of the saved entry as loaded, to notice a change by another process."""
+        entry = self._data.get("servers", {}).get(server_name)
+        return hashlib.sha256(yaml.dump(entry, Dumper=_NoAliasSafeDumper).encode()).hexdigest()
+
     def new_pin_review(self, server_name: str, tools: list[ToolInfo]) -> list[DriftFinding]:
         """Every current tool as ``NEW``: the review shown before a first pin.
 
@@ -1092,18 +1206,20 @@ class PinStore:
 
         return findings
 
-    def remove_server(self, server_name: str) -> None:
+    def remove_server(self, server_name: str) -> bool:
         """Remove all pins for a server and forget its signing expectation.
+
+        Returns whether there was a pin or an expectation to remove.
 
         An explicit clear is the authorized recovery path for a signed baseline
         that was deleted or damaged. The separate expectation is dropped only
         after the pin file write succeeds (or when no entry remains to write),
         so a failed write never leaves an entry without its expectation.
         """
-        from mcp_audit.pin_signing import PinSigningError, forget_server
+        from mcp_audit.pin_signing import PinSigningError, forget_server, signature_required
 
-        with _file_lock(self._path):
-            self._data = self._load(strict=True)
+        signature_required(server_name, self._trusted_keys_path)  # raises now, not after the write
+        with self._changing():
             self._check_manifest_writable(removing=server_name)
             servers: dict[str, Any] = self._data.get("servers", {})
             removed = servers.pop(server_name, None)
@@ -1119,7 +1235,8 @@ class PinStore:
             if removed is not None or listed:
                 self._write()
             self._reset_verification()
-            forget_server(server_name, self._trusted_keys_path)
+            forgotten = forget_server(server_name, self._trusted_keys_path)
+            return removed is not None or listed or forgotten
 
     def pinned_servers(self) -> list[str]:
         """Return list of server names that have pins."""
@@ -1321,34 +1438,50 @@ class PinStore:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _load(self, *, strict: bool = False) -> dict[str, Any]:
+    @contextmanager
+    def _changing(self) -> Iterator[None]:
+        """Lock the pin file and load it again: another process may have written it since.
+
+        The place is resolved once, so the lock, the load and the write all mean the
+        same file even if a linked folder is pointed elsewhere meanwhile.
+        """
+        try:
+            if broken_link(self._path):
+                raise _PinShapeError(_BROKEN_LINK)
+            if self._path.is_symlink():
+                real = os.path.realpath(self._path)
+                raise _PinShapeError(f"it is a link, which a write would replace. Use --pin-file {real}")
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            target = Path(os.path.realpath(self._path.parent), self._path.name)
+        except (OSError, _PinShapeError) as exc:
+            raise PinFileError(str(self._path), _describe_parse_error(exc)) from exc
+        with _file_lock(target):
+            self._data = self._load(target)
+            self._target = target
+            yield
+
+    def _load(self, target: Path | None = None) -> dict[str, Any]:
         """Parse the pin file.
 
-        ``strict=False`` (read paths): parse failures degrade to ``{}`` with a
-        warning — a broken baseline should not block a scan. ``strict=True``
-        (mutation paths): parse failures raise :class:`PinFileError`, because
-        writing through them would wipe a possibly-repairable baseline.
+        Without ``target`` (read paths): failures degrade to ``{}`` with a warning and
+        :attr:`read_error` — a broken baseline should not block a scan. With the
+        ``target`` of a change they raise :class:`PinFileError`, because writing
+        through them would wipe a possibly-repairable baseline.
         """
         self._reset_verification()
         self._keys_trusted_cache = None
-        if not self._path.exists():
-            self._read_error = None
-            return {}
+        self._read_error = None
         try:
-            # Bounded read (not stat-then-read): the file cannot grow past the
-            # cap between a size check and the read.
-            with open(self._path, "rb") as handle:
-                data = handle.read(_MAX_PIN_FILE_BYTES + 1)
-            if len(data) > _MAX_PIN_FILE_BYTES:
-                raise yaml.YAMLError(f"pin file exceeds {_MAX_PIN_FILE_BYTES} bytes")
-            raw: Any = yaml.load(data.decode("utf-8"), Loader=_NoAliasSafeLoader)  # noqa: S506 - loader subclasses SafeLoader
-            if isinstance(raw, dict) and "servers" in raw and not isinstance(raw["servers"], dict):
-                raise yaml.YAMLError("pin servers must be a mapping")
-            self._read_error = None
-            return dict(raw) if isinstance(raw, dict) else {}
+            try:
+                data = _read_regular(target or self._path, follow=target is None)
+            except (FileNotFoundError, NotADirectoryError):
+                if broken_link(self._path):
+                    raise _PinShapeError(_BROKEN_LINK) from None
+                return {}
+            return _checked_shape(yaml.load(data.decode("utf-8"), Loader=_NoAliasSafeLoader))  # noqa: S506 - loader subclasses SafeLoader
         except Exception as exc:
-            if strict:
-                raise PinFileError(str(self._path), f"{type(exc).__name__}: {exc}") from exc
+            if target is not None:
+                raise PinFileError(str(self._path), _describe_parse_error(exc)) from exc
             self._read_error = _describe_parse_error(exc)
             logger.warning(
                 "Failed to parse pin file %s (%s) — treating as empty for reading; "
@@ -1359,18 +1492,29 @@ class PinStore:
             return {}
 
     def _write(self) -> None:
-        """Write pin data atomically (tmp file → rename)."""
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(".yaml.tmp")
-        tmp.write_text(
-            yaml.dump(
-                self._data,
-                Dumper=_NoAliasSafeDumper,
-                default_flow_style=False,
-                allow_unicode=True,
-            )
-        )
-        tmp.rename(self._path)
+        """Replace the file that :meth:`_changing` locked, keeping its mode and group."""
+        target = self._target
+        content = yaml.dump(
+            self._data, Dumper=_NoAliasSafeDumper, default_flow_style=False, allow_unicode=True
+        ).encode()
+        temporary: str | None = None
+        try:
+            before = target.stat() if present(target) else None
+            descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(content)
+                if before is not None and hasattr(os, "fchown"):
+                    # A new file can get the folder's group, which must not get the old group's access.
+                    with suppress(OSError):
+                        os.fchown(descriptor, -1, before.st_gid)
+                    same_group = os.fstat(descriptor).st_gid == before.st_gid
+                    os.fchmod(descriptor, stat.S_IMODE(before.st_mode) & (0o777 if same_group else 0o707))
+            os.replace(temporary, target)
+        except OSError as exc:
+            if temporary is not None:
+                with suppress(OSError):
+                    os.unlink(temporary)
+            raise PinFileError(str(self._path), f"it cannot be written ({type(exc).__name__})") from exc
 
     def _parse_datetime(self, value: object) -> datetime | None:
         if not isinstance(value, str):

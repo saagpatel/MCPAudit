@@ -211,9 +211,15 @@ certain which pins nobody needs, so there is no command that removes them togeth
 Both exit with code 1 and print the reason to stderr while a config cannot be read in
 full (broken JSON, an empty file, a folder that may not be opened, a link that leads
 nowhere). Fix the named file first; an empty config can hold `{}` or be deleted.
-`pin --clear <server>` works meanwhile. Servers pinned with `--config FILE` look stale
-unless you pass the same `--config` again, and so do servers named only in a project
-file of another folder. With `--config-only` every pin made from another config is listed.
+`pin --clear <server>` works meanwhile. With a damaged or unreadable pin file every `pin`
+command that uses it refuses; restore the file from backup.
+
+Servers pinned with `--config FILE` look stale unless you pass the same `--config`
+again, and so do servers named only in a project file of another folder. With
+`--config-only` every pin made from another config is listed.
+
+`pin --refresh <server> --apply` writes nothing if another process changed or removed
+that pin while it was being reviewed. Review it again.
 
 Prefer `--clear` for removed servers and `--refresh` for changed servers.
 

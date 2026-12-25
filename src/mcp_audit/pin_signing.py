@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 from mcp_audit.canonical import canonical_json_bytes
+from mcp_audit.discovery.base import broken_link
 
 try:
     import fcntl
@@ -511,10 +512,10 @@ def record_signature_requirement(
         _write_json(trusted_keys_path, data)
 
 
-def forget_server(server_name: str, trusted_keys_path: Path = DEFAULT_TRUSTED_KEYS_PATH) -> None:
-    """Drop a server's signing expectation and rollback history after an explicit clear."""
+def forget_server(server_name: str, trusted_keys_path: Path = DEFAULT_TRUSTED_KEYS_PATH) -> bool:
+    """Drop a server's signing expectation and rollback history. Returns whether there was one."""
     if _read_trust_json(trusted_keys_path) is None:
-        return
+        return False
     with _trusted_store_lock(trusted_keys_path):
         data = _read_trust_data(trusted_keys_path)
         servers = data.get("servers")
@@ -523,6 +524,8 @@ def forget_server(server_name: str, trusted_keys_path: Path = DEFAULT_TRUSTED_KE
         if server_name in servers:
             del servers[server_name]
             _write_json(trusted_keys_path, data)
+            return True
+        return False
 
 
 def _create_keypair(key_dir: Path) -> GeneratedKey:
@@ -602,6 +605,11 @@ def _extract_trusted_keys(value: dict[str, object]) -> dict[str, object]:
     return raw_keys
 
 
+def _refuse_broken_link(path: Path) -> None:
+    if broken_link(path):
+        raise PinSigningError("Trusted pin keys could not be read: a link on their path leads nowhere.")
+
+
 def _read_trust_json(path: Path) -> dict[str, object] | None:
     try:
         descriptor = os.open(
@@ -609,6 +617,7 @@ def _read_trust_json(path: Path) -> dict[str, object] | None:
             os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
         )
     except FileNotFoundError:
+        _refuse_broken_link(path)
         return None
     except OSError as exc:
         raise PinSigningError("Trusted pin keys could not be read.") from exc
@@ -639,6 +648,7 @@ def _trusted_store_lock(path: Path) -> Iterator[None]:
     if fcntl is None:
         yield
         return
+    _refuse_broken_link(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_path = path.with_suffix(path.suffix + ".lock")
     try:

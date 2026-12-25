@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
 
 from mcp_audit import cli, pin_signing
-from mcp_audit.models import ToolInfo
+from mcp_audit.connector import ServerConnector
+from mcp_audit.models import ServerAudit, ServerConfig, ToolInfo
 from mcp_audit.pinning import PinStore
 
 VALID = {"command": "x"}
@@ -178,3 +180,59 @@ def test_an_empty_name_is_a_name_and_the_arguments_work_from_another_folder(
     assert (home / "pins.yaml").read_bytes() == before
     for other in (["--status"], ["--server", "x"]):
         assert "mutually exclusive" in CliRunner().invoke(cli.main, ["pin", "--clear", "", *other]).output
+
+
+def test_a_rejected_twin_never_lets_a_pin_be_overwritten(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def connect(self: ServerConnector, srv: ServerConfig, **_: object) -> ServerAudit:
+        return ServerAudit(server=srv, connection_status="connected", tools=[ToolInfo(name="other")])
+
+    monkeypatch.setattr(ServerConnector, "connect", connect)
+    twin = {"mcpServers": {"kept": VALID}, "projects": {"/p": {"mcpServers": {"kept": REJECTED}}}}
+    _config(home, json.dumps(twin))
+    before = (home / "pins.yaml").read_bytes()
+    for action in (["--refresh", "kept", "--apply"], ["--server", "kept"], []):
+        assert "multiple discovered MCP configs" in " ".join(_pin(home, *action)[1].split())
+        assert (home / "pins.yaml").read_bytes() == before
+
+
+def test_clear_removes_one_name_from_the_file_as_it_is_now(home: Path) -> None:
+    store = PinStore(path=home / "pins.yaml")
+    PinStore(path=home / "pins.yaml").pin_server("kept", [ToolInfo(name="newer")])
+    newer = PinStore(path=home / "pins.yaml").entry_state("kept")
+    assert store.remove_server("gone") is True
+    assert _pinned(home) == {"kept"} and PinStore(path=home / "pins.yaml").entry_state("kept") == newer
+    before = (home / "pins.yaml").read_bytes()
+    code, out, _ = _pin(home, "--clear", "gome")
+    assert code == 0 and "No pins for server 'gome'" in out and (home / "pins.yaml").read_bytes() == before
+
+
+@pytest.mark.parametrize("change", ["repinned", "cleared"])
+@pytest.mark.parametrize("output", [[], ["--json"]])
+def test_refresh_does_not_apply_a_review_of_another_pin(
+    home: Path, monkeypatch: pytest.MonkeyPatch, change: str, output: list[str]
+) -> None:
+    from mcp_audit import pin_cli
+
+    review = pin_cli._refresh_security_deltas
+    changed: list[bytes] = []
+
+    async def connect(self: ServerConnector, srv: ServerConfig, **_: object) -> ServerAudit:
+        return ServerAudit(server=srv, connection_status="connected", tools=[ToolInfo(name="mine")])
+
+    def review_while_another_process_writes(*args: Any, **kwargs: Any) -> Any:
+        other = PinStore(path=home / "pins.yaml")
+        if change == "cleared":
+            other.remove_server("kept")
+        else:
+            other.pin_server("kept", [ToolInfo(name="theirs")])
+        changed.append((home / "pins.yaml").read_bytes())
+        return review(*args, **kwargs)
+
+    monkeypatch.setattr(ServerConnector, "connect", connect)
+    monkeypatch.setattr(pin_cli, "_refresh_security_deltas", review_while_another_process_writes)
+    code, _, err = _pin(home, "--refresh", "kept", "--apply", *output)
+    assert code == 1 and "changed while it was being reviewed" in " ".join(err.split())
+    assert (home / "pins.yaml").read_bytes() == changed[0]
+    monkeypatch.setattr(pin_cli, "_refresh_security_deltas", review)
+    assert _pin(home, "--refresh", "kept", "--apply")[0] == 0
+    assert set(PinStore(path=home / "pins.yaml")._data["servers"]["kept"]["tools"]) >= {"mine"}

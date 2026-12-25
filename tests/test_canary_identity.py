@@ -239,12 +239,17 @@ async def test_corrupt_v2_pins_warn_and_run_session_canary(
     assert audit.canary.status == "complete" and audit.canary.completed_calls == 5
     assert audit.canary.baseline_hash == audit.canary.current_hash
     assert not audit.drift_findings
-    assert {warning.code for warning in report.warnings} == {"pin_baseline_corrupted", "pin_unsigned"}
+    codes = {warning.code for warning in report.warnings}
+    if field == "input_schema":  # a wrong type makes the whole file unreadable
+        assert codes == {"pin_baseline_corrupted", "pin_baseline_withheld", "pin_integrity_failed"}
+        assert "invalid-snapshot-value" not in report.model_dump_json()
+        assert store.path.read_bytes() == before
+        return
+    assert codes == {"pin_baseline_corrupted", "pin_unsigned"}
     warning = next(warning for warning in report.warnings if warning.code == "pin_baseline_corrupted")
     assert warning.code == "pin_baseline_corrupted"
     assert warning.check == "canary_check" and warning.servers == [config.name]
     assert "using an in-session baseline only" in warning.message
-    assert "invalid-snapshot-value" not in report.model_dump_json()
     assert store.path.read_bytes() == before
 
 

@@ -434,7 +434,7 @@ def test_pin_mutation_on_unparseable_pin_file_exits_1(tmp_path: Path) -> None:
     result = CliRunner().invoke(cli.main, ["pin", "--clear", "keep", "--pin-file", str(pin_path)])
 
     assert result.exit_code == 1
-    assert "cannot parse pin file" in result.stderr
+    assert "cannot use pin file" in result.stderr
     assert pin_path.read_text() == original
 
 

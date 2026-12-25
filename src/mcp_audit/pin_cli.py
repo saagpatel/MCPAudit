@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
     from mcp_audit.overrides import OverrideApplier
+    from mcp_audit.pinning import PinStore
     from mcp_audit.pkgverify import ArtifactCapture, ArtifactVerifier, PackageVerifier
 
 import anyio
@@ -78,6 +79,7 @@ class _PinServerOptions(TypedDict, total=False):
     redact_args: bool
     protocol: ProtocolObservation
     migrate_unsigned_v2: bool
+    reviewed: str
 
 
 # ---------------------------------------------------------------------------
@@ -239,10 +241,15 @@ def pin_command(
     if apply_refresh and refresh_server is None:
         raise click.ClickException("--apply can only be used with --refresh.")
 
+    if clear_server is None:  # --clear reads the file again under its lock and refuses there
+        _refuse_unread_pin_file(store)
+
     try:
         if clear_server is not None:
-            store.remove_server(clear_server)
-            console.print(terminal_safe(f"Removed pins for server '{clear_server}'."), style="green")
+            if store.remove_server(clear_server):
+                console.print(terminal_safe(f"Removed pins for server '{clear_server}'."), style="green")
+            else:
+                console.print(terminal_safe(f"No pins for server '{clear_server}'."), style="yellow")
             return
 
         if status:
@@ -286,7 +293,7 @@ def pin_command(
     except PinFileError as exc:
         # Mutations refuse to write through an unparseable pin file — wiping a
         # repairable baseline is worse than failing loudly.
-        error_console.print(terminal_safe(f"{exc}. Fix or remove the file, then re-run."), style="red")
+        error_console.print(terminal_safe(_one_line(f"{exc}. Fix this, then re-run.")), style="red")
         raise SystemExit(1) from exc
     except PinSigningError as exc:
         error_console.print(terminal_safe(str(exc)), style="red")
@@ -315,13 +322,14 @@ def pin_keygen() -> None:
 def pin_rotate_key(store: object, grace_days: int, resign: bool) -> None:
     """Rotate the signing key and retain the previous key for a grace period."""
     from mcp_audit.pin_signing import PinSigningError
+    from mcp_audit.pinning import PinFileError
     from mcp_audit.pinning import PinStore as PS
 
     try:
         if not isinstance(store, PS):
             raise click.ClickException("Pin store was not initialized.")
         public_key = store.resign() if resign else store.rotate_key(grace_days)
-    except (OSError, ValueError, PinSigningError) as exc:
+    except (OSError, ValueError, PinFileError, PinSigningError) as exc:
         raise _error(exc) from exc
     click.echo(
         "Re-signed pins with the current key." if resign else f"Rotated signing key ({grace_days}-day grace)."
@@ -357,7 +365,7 @@ async def _run_pin(
     assert isinstance(store, PS)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
     report = await _scan_for_pins(extra_config, config_only, override_applier)
-    duplicate_names = _duplicate_server_names(report.audits)
+    duplicate_names = _duplicate_server_names(report.audits) | _rejected_server_names(report)
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
 
     matched = False
@@ -477,7 +485,7 @@ async def _run_pin_refresh(
             return
         console.print(terminal_safe(f"Server '{server_name}' not found."), style="yellow")
         return
-    if len(matching_audits) > 1:
+    if len(matching_audits) > 1 or server_name in _rejected_server_names(report):
         error = _ambiguous_pin_message(server_name)
         if json_status:
             click.echo(_pin_refresh_json(server_name, 0, [], applied=False, error=error))
@@ -507,6 +515,8 @@ async def _run_pin_refresh(
         )
         return
 
+    # What this review compares with. Applying refuses if the saved pin is another one by then.
+    reviewed = store.entry_state(audit.server.name)
     migrate_unsigned_v2 = store.unsigned_v2_migration_allowed(audit.server.name)
     if not migrate_unsigned_v2 and not store.baseline_trusted(audit.server.name):
         verification_error = store.verification_message(audit.server.name)
@@ -571,13 +581,13 @@ async def _run_pin_refresh(
         await _capture_artifacts(artifact_verifier, audit.server) if apply_refresh else ArtifactCapture()
     )
     refresh_artifacts = art_capture.hashes
+    pin_options: _PinServerOptions = {"redact_args": redact_args, "reviewed": reviewed}
+    if migrate_unsigned_v2:
+        pin_options["migrate_unsigned_v2"] = True
+    if audit.protocol is not None:
+        pin_options["protocol"] = audit.protocol
     if json_status:
         if apply_refresh:
-            pin_options: _PinServerOptions = {"redact_args": redact_args}
-            if migrate_unsigned_v2:
-                pin_options["migrate_unsigned_v2"] = True
-            if audit.protocol is not None:
-                pin_options["protocol"] = audit.protocol
             store.pin_server(
                 audit.server.name,
                 audit.tools,
@@ -630,18 +640,13 @@ async def _run_pin_refresh(
         )
         return
 
-    final_pin_options: _PinServerOptions = {"redact_args": redact_args}
-    if migrate_unsigned_v2:
-        final_pin_options["migrate_unsigned_v2"] = True
-    if audit.protocol is not None:
-        final_pin_options["protocol"] = audit.protocol
     store.pin_server(
         audit.server.name,
         audit.tools,
         audit.server,
         refresh_pkgs or None,
         refresh_artifacts or None,
-        **final_pin_options,
+        **pin_options,
     )
     console.print(
         terminal_safe(f"Refreshed {len(audit.tools)} pin(s) for '{audit.server.name}'."), style="green"
@@ -687,6 +692,15 @@ def _refresh_security_deltas(
 
 def _duplicate_server_names(audits: list[ServerAudit]) -> set[str]:
     return set(duplicate_server_config_counts([audit.server for audit in audits]))
+
+
+def _rejected_server_names(report: AuditReport) -> set[str]:
+    """Names of rejected entries. One can share its name, and so its pin, with a valid entry."""
+    return {
+        finding.server_name
+        for finding in report.config_health_findings
+        if finding.finding_type == "malformed_server_entry" and finding.server_name is not None
+    }
 
 
 async def _scan_for_pins(
@@ -951,6 +965,12 @@ def _render_refresh_security_section(
             terminal_safe(rule_id), terminal_safe(severity), terminal_safe(target), terminal_safe(detail)
         )
     console.print(table)
+
+
+def _refuse_unread_pin_file(store: PinStore) -> None:
+    """A pin file that could not be read is not an empty one."""
+    if store.read_error:
+        raise click.ClickException(_one_line(f"Pin file {store.path} could not be read: {store.read_error}"))
 
 
 def _render_pin_status(store: object, json_status: bool) -> None:

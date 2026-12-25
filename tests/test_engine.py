@@ -716,9 +716,10 @@ def test_corrupted_pin_baseline_gets_distinct_warning_code(
 
     report = anyio.run(run_scan, ScanOptions(skip_connect=True, escalation_check=True, integrity_check=True))
 
-    warnings = {w.check: w for w in report.warnings}
+    warnings = {w.check: w for w in report.warnings if w.code == "pin_baseline_corrupted"}
     assert set(warnings) == {"escalation_check", "integrity_check"}
-    assert all(w.code == "pin_baseline_corrupted" for w in warnings.values())
+    withheld = {w.check for w in report.warnings if w.code == "pin_baseline_withheld"}
+    assert withheld == {"escalation_check", "integrity_check"}
     assert str(pin_file) in warnings["escalation_check"].message
     assert "could not be parsed" in warnings["escalation_check"].message
     assert "pin_baseline_missing" not in {w.code for w in report.warnings}

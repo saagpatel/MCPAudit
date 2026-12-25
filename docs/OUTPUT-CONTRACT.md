@@ -1571,10 +1571,11 @@ The report top level also includes:
     message; they are never compared and count as uncovered, and refresh
     review is required for v2 coverage),
     `pin_baseline_corrupted` (a pin baseline file exists but could not be
-    parsed, or saved v2 canary tool snapshots are invalid or incomplete — materially
+    parsed, or saved v2 canary tool snapshots are incomplete — materially
     different from "missing", since it can mask a wiped or tampered baseline.
-    Parse failures name the file and sanitized error; pin mutations refuse to
-    overwrite unparseable files. Invalid or incomplete
+    Parse failures name the file and sanitized error; pin commands refuse to
+    use the file, and every server counts as withheld with
+    `pin_integrity_failed`, so a requested pin check exits 2. Incomplete
     v2 snapshots produce a sanitized per-server canary warning and use the
     in-session baseline without modifying the pin file),
     `pin_baseline_stale` (pinned servers whose baseline predates the capture

@@ -606,8 +606,9 @@ class TestHostileFileBounds:
         path = tmp_path / "pins.yaml"
         store = PinStore(path=path)
         shared = {"k": "sha256:aa"}
-        store._data = {"servers": {"one": {"pkg": shared}, "two": {"pkg": shared}}}
-        store._write()
+        with store._changing():
+            store._data = {"servers": {"one": {"pkg": shared}, "two": {"pkg": shared}}}
+            store._write()
         text = path.read_text()
         assert "&id" not in text and "*id" not in text
         assert set(PinStore(path=path).pinned_servers()) == {"one", "two"}
@@ -630,13 +631,6 @@ class TestHostileFileBounds:
     ]
     + [
         pytest.param("snapshot", {}, id="empty-snapshot"),
-        pytest.param("snapshot", "invalid", id="invalid-snapshot"),
-        pytest.param("input_schema", "invalid", id="invalid-input-schema"),
-        pytest.param("description", [], id="invalid-description"),
-        pytest.param("title", {}, id="invalid-title"),
-        pytest.param("output_schema", [], id="invalid-output-schema"),
-        pytest.param("icons", ["invalid"], id="invalid-icons"),
-        pytest.param("meta", "invalid", id="invalid-meta"),
         pytest.param("annotations", {"read_only_hint": "true"}, id="coercible-annotation"),
         pytest.param("input_schema", {"default": float("nan")}, id="nonfinite-schema"),
         pytest.param("input_schema", {"default": {1, 2}}, id="nonjson-schema"),
