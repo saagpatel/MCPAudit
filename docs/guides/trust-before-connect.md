@@ -116,6 +116,9 @@ never the path of the URL.
 
 Cards, terminal output and pins go through the same credential check as every other
 report. What looks like a credential is shown as `<redacted>`, also in a suggested line.
+The check can hide too much: the value behind a flag such as `--token-file` is hidden
+although it is only a path. A tool whose name is hidden is never suggested under
+`allow`. Log lines of the MCP library are not shown, because they can repeat server text.
 Your home folder's path is removed from error text. Other private details, such as the
 address of a proxy, can remain: read a card before you share it.
 
@@ -141,8 +144,9 @@ address of a proxy, can remain: read a card before you share it.
 | `TBC-LOCAL-CLAIM-NET` | medium | Its description reads as local or offline, but network attempts were seen. |
 | `TBC-DRIFT` | medium / low | The tool surface differs from the pin passed with `--pin`. |
 | `TBC-TRANSIENT-WRITE` | low | A read-only tool created and removed temporary entries (such as lock files) in a directory during its call. |
-| `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They were not run, so their effects are unobserved. |
-| `TBC-STARTUP-WRITE` | info | Files created in its home directory at startup. |
+| `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They run only with `--allow-install-scripts`, and their effects are not recorded. |
+| `TBC-STARTUP-WRITE` | info | Files created in its home directory at startup or shutdown. |
+| `TBC-PIN-OTHER-SERVER` | info | The `--pin` file belongs to another server; drift was not compared. This does not change the exit code. |
 
 ## Output
 

@@ -7,8 +7,10 @@ synthetic inputs only; tool results are never resolved, stored, or forwarded.
 
 from __future__ import annotations
 
+import logging
 import tempfile
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, TextIO, cast
 
@@ -233,6 +235,23 @@ async def _record(observation: Observation, phase: Phase, snapshot: Snapshot, se
     observation.phases.append(phase)
 
 
+@contextmanager
+def _without_library_logs() -> Iterator[None]:
+    """The SDK and its HTTP client log raw server text and addresses. The card says what matters."""
+    loggers = [logging.getLogger(name) for name in ("mcp", "client", "httpx2", "httpcore2")]
+    before = [logger.propagate for logger in loggers]
+    nowhere = logging.NullHandler()
+    for logger in loggers:
+        logger.addHandler(nowhere)
+        logger.propagate = False
+    try:
+        yield
+    finally:
+        for logger, propagate in zip(loggers, before, strict=True):
+            logger.removeHandler(nowhere)
+            logger.propagate = propagate
+
+
 async def observe_stdio(
     params: StdioServerParameters,
     snapshot: Snapshot,
@@ -243,7 +262,10 @@ async def observe_stdio(
     """Run one session: startup, listing, read-only-safe calls. Phases attribute effects in time."""
     capture = ProtocolCapture(ProtocolObservation())
     tools: list[ToolInfo] = []
-    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errlog:
+    with (
+        _without_library_logs(),
+        tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errlog,
+    ):
         budget = plan.startup_timeout + plan.max_calls * (plan.call_timeout + plan.settle_seconds + 5) + 30
         try:
             with anyio.fail_after(budget):
@@ -270,7 +292,8 @@ async def observe_stdio(
                 try:
                     await _record(observation, Phase(name="startup", error=observation.error), snapshot, 0)
                 except Exception as record_error:  # noqa: BLE001 - the session error already explains it
-                    observation.limits.append(f"Startup effects could not be recorded ({record_error}).")
+                    reason = checked_text(str(record_error).encode("utf-8", "replace"))
+                    observation.limits.append(f"Startup effects could not be recorded ({reason}).")
     return tools
 
 
@@ -332,7 +355,7 @@ async def observe_remote(
     capture = ProtocolCapture(ProtocolObservation())
     tools: list[ToolInfo] = []
     try:
-        with anyio.fail_after(plan.startup_timeout):
+        with _without_library_logs(), anyio.fail_after(plan.startup_timeout):
             async with (
                 (
                     BoundedHttpClient(transport=PublicOnlyTransport())
@@ -360,7 +383,7 @@ async def observe_remote(
             else f"Could not list the remote surface ({names}"
             + (f", HTTP {', '.join(codes)}" if codes else "")
             + ")"
-            + (f": {checked_text(str(leaves[0]).encode())[:160]}" if str(leaves[0]) else "")
+            + (f": {checked_text(str(leaves[0]).encode('utf-8', 'replace'))[:160]}" if str(leaves[0]) else "")
             + "."
         )
     return tools

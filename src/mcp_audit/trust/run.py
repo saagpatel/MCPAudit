@@ -82,55 +82,60 @@ async def observe_container(
         "with install scripts and source builds "
         + ("enabled." if options.sandbox.allow_install_scripts else "disabled.")
     )
-    async with Sandbox(options.sandbox) as sandbox:
-        observation.runtime = sandbox.runtime
-        try:
-            prepared = await sandbox.prepare(package)
-            command = prepared.command
-            if prepared.version and prepared.version != package.version:
-                # Every output names the version that was actually observed.
-                if checks is not None and package.version is not None:
-                    checks.append(
-                        Check(
-                            id="package.version",
-                            status="warn",
-                            summary=f"Declared version {package.version} installed as {prepared.version}; "
-                            "outputs use the installed version.",
+    try:
+        async with Sandbox(options.sandbox) as sandbox:
+            observation.runtime = sandbox.runtime
+            try:
+                prepared = await sandbox.prepare(package)
+                command = prepared.command
+                if prepared.version and prepared.version != package.version:
+                    # Every output names the version that was actually observed.
+                    if checks is not None and package.version is not None:
+                        checks.append(
+                            Check(
+                                id="package.version",
+                                status="warn",
+                                summary=f"Declared version {package.version} installed as {prepared.version}; "
+                                "outputs use the installed version.",
+                            )
                         )
-                    )
-                package.version = prepared.version
-            observation.image = prepared.base_image + (
-                f" ({prepared.base_digest})" if prepared.base_digest else ""
-            )
-            await sandbox.start_sink()
-        except SandboxError as exc:
-            observation.error = str(exc)
-            observation.limits = [install, *observation.limits]
-            return observation, tools, command
-
-        async def attest() -> None:
-            observation.sandbox = await sandbox.attest()
-
-        params = sandbox.server_parameters(prepared, package.arguments, env)
-        tools = await observe_stdio(params, sandbox.snapshot, options.plan, observation, attest)
-        observation.limits = [install, *CONTAINER_LIMITS, *observation.limits]
-        try:
-            await sandbox.stop_server()
-            record = await sandbox.snapshot()
-            observation.phases.append(
-                Phase(
-                    name="shutdown",
-                    file_changes=record.changes,
-                    file_changes_truncated=record.truncated,
-                    network=record.network,
-                    rewrites_checked=record.rewrites_checked,
+                    package.version = prepared.version
+                observation.image = prepared.base_image + (
+                    f" ({prepared.base_digest})" if prepared.base_digest else ""
                 )
-            )
-        except SandboxError as exc:
-            observation.status = "partial" if observation.status == "complete" else observation.status
-            observation.limits.append(f"Shutdown was not recorded: {exc}")
-        if not sandbox.ipv6:
-            observation.limits.append("IPv6 attempts were blocked but not recorded.")
+                await sandbox.start_sink()
+            except SandboxError as exc:
+                observation.error = str(exc)
+                observation.limits = [install, *observation.limits]
+                return observation, tools, command
+
+            async def attest() -> None:
+                observation.sandbox = await sandbox.attest()
+
+            params = sandbox.server_parameters(prepared, package.arguments, env)
+            tools = await observe_stdio(params, sandbox.snapshot, options.plan, observation, attest)
+            observation.limits = [install, *CONTAINER_LIMITS, *observation.limits]
+            try:
+                await sandbox.stop_server()
+                record = await sandbox.snapshot()
+                observation.phases.append(
+                    Phase(
+                        name="shutdown",
+                        file_changes=record.changes,
+                        file_changes_truncated=record.truncated,
+                        network=record.network,
+                        rewrites_checked=record.rewrites_checked,
+                    )
+                )
+            except SandboxError as exc:
+                observation.status = "partial" if observation.status == "complete" else observation.status
+                observation.limits.append(f"Shutdown was not recorded: {exc}")
+            if not sandbox.ipv6:
+                observation.limits.append("IPv6 attempts were blocked but not recorded.")
+    except SandboxError as exc:
+        observation.limits.append(
+            f"Cleaning up failed: {exc} Containers named mcp-audit-trust-* can be left; remove them."
+        )
     return observation, tools, command
 
 

@@ -162,7 +162,7 @@ def without_private_text(text: str) -> str:
     """Text from the container runtime or a server, without credentials or the home folder's path."""
     text = redact_text(text)
     if home := os.environ.get("HOME", "").rstrip("/"):
-        text = re.sub(re.escape(home) + r"(?![\w.-])", "~", text)
+        text = re.sub(re.escape(home) + r"(?![\w-]|\.\w)", "~", text)
         # Clients also write the path of their socket like this, inside an address.
         text = re.sub(re.escape(quote(home, safe="")), "~", text, flags=re.IGNORECASE)
     return text
@@ -347,6 +347,8 @@ class Sandbox:
                 result = await anyio.run_process([self.binary, *args], input=input, check=False, env=self.env)
         except TimeoutError:
             raise SandboxError(f"{self.name} {args[0]} timed out after {timeout:.0f}s.") from None
+        except OSError as exc:
+            raise SandboxError(f"{self.name} could not be started ({type(exc).__name__}).") from None
         if check and result.returncode != 0:
             raise SandboxError(f"{self.name} {args[0]} failed: {error_tail(result.stderr, 3)}")
         return result

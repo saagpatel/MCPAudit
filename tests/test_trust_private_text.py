@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 from click.testing import CliRunner
+from mcp.client.stdio import StdioServerParameters
 
 from mcp_audit.cli import main
 from mcp_audit.models import ToolInfo
@@ -31,8 +34,15 @@ from mcp_audit.trust.resolve import (
     parse_target,
 )
 from mcp_audit.trust.run import TrustOptions, run_trust, synthetic_env
-from mcp_audit.trust.sandbox import WITHHELD, RuntimeUnavailable, Sandbox, SandboxConfig, without_private_text
-from mcp_audit.trust.session import ExercisePlan, observe_remote
+from mcp_audit.trust.sandbox import (
+    WITHHELD,
+    PhaseRecord,
+    RuntimeUnavailable,
+    Sandbox,
+    SandboxConfig,
+    without_private_text,
+)
+from mcp_audit.trust.session import ExercisePlan, observe_remote, observe_stdio
 from mcp_audit.trust.shown import shown_card, shown_pin
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch, registry_routes, server_json
@@ -144,6 +154,8 @@ def test_messages_name_neither_the_install_path_nor_a_password(
     monkeypatch.setenv("HOME", "/Users/made-up")
     text = without_private_text("http://%2fUsers%2Fmade-up%2F.docker/x /Users/made-up/y /Users/made-up2")
     assert text == "http://~%2F.docker/x ~/y /Users/made-up2"
+    text = without_private_text("cannot open /Users/made-up. See /Users/made-up.old or /Users/made-up")
+    assert text == "cannot open ~. See /Users/made-up.old or ~"
 
 
 def test_required_proxy_variables_stay_empty() -> None:
@@ -244,3 +256,70 @@ async def test_a_failed_install_still_names_the_empty_proxy_variable(tmp_path: P
     observation, _, _ = await run.observe_container(package, options)
     assert observation.error is not None and "Package install failed" in observation.error
     assert any("HTTPS_PROXY" in limit for limit in observation.limits)
+
+
+@pytest.mark.parametrize("name", ["mcp-token", "mcp-server-api-key"])
+def test_a_package_name_that_ends_like_a_label_keeps_its_version(name: str) -> None:
+    package = PackageRef(
+        registry_type="pypi",
+        identifier=name,
+        version="1.0",
+        launch_arguments=[f"--api-key={LAUNCH_PLACEHOLDER}", "--token", LAUNCH_PLACEHOLDER],
+    )
+    res = Resolution(input=f"pypi:{name}==1.0", kind="pypi", package=package)
+    phase = _phase("t", arguments={"token": SYNTHETIC_VALUE, "deep": [{"password": SYNTHETIC_VALUE}]})
+    observation = Observation(mode="container", status="complete", phases=[phase])
+    card = build_card(res, observation, [], ["/srv/venv/bin/serve"])
+    assert shown_card(card) == card
+    assert f'"{name}==1.0"' in card.suggestions[0].body
+    assert shown_pin(_pin(res, "t")).target == res.input
+    # Only a version is spared: this value is none, and a placeholder protects nothing beside it.
+    package.launch_arguments = ["password==hunter", f"token={SECRET}={LAUNCH_PLACEHOLDER}"]
+    body = shown_card(build_card(res, observation, [], None)).suggestions[0].body
+    assert "hunter" not in body and SECRET not in body
+
+
+async def test_library_log_lines_with_server_text_are_not_printed(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    server = tmp_path / "server.py"
+    server.write_text(
+        "import json, sys\n"
+        f"print('password={SECRET}', flush=True)\n"
+        f"message = {{'jsonrpc': '2.0', 'method': 'notifications/{SECRET}', 'params': 5}}\n"
+        "print(json.dumps(message), flush=True)\n"
+        "sys.stdin.readline()\n"
+    )
+
+    async def snapshot() -> PhaseRecord:
+        return PhaseRecord([], 0, [], True)
+
+    observation = Observation(mode="container", status="failed")
+    before = [logging.getLogger(name).propagate for name in ("mcp", "client")]
+    handler = logging.StreamHandler()
+    logging.getLogger().addHandler(handler)
+    try:
+        params = StdioServerParameters(command=sys.executable, args=[str(server)])
+        await observe_stdio(params, snapshot, ExercisePlan(startup_timeout=5), observation)
+    finally:
+        logging.getLogger().removeHandler(handler)
+    assert observation.status == "failed"
+    assert SECRET not in "".join(capfd.readouterr())
+    assert before == [logging.getLogger(name).propagate for name in ("mcp", "client")]
+
+
+@pytest.mark.parametrize("gone_after", ["version", "commit"])
+async def test_a_client_that_disappears_still_gives_a_card(tmp_path: Path, gone_after: str) -> None:
+    client = tmp_path / "docker"
+    client.write_text(
+        '#!/bin/sh\ncase "$1" in\nversion) echo "1 linux/any";;\n'
+        'run) echo \'MCPAUDIT_META={"version": "1.0.0", "bin": "cli.js"}\';;\nesac\n'
+        f'[ "$1" = {gone_after} ] && rm -- "$0"\nexit 0\n'
+    )
+    client.chmod(0o755)
+    package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
+    options = TrustOptions(sandbox=SandboxConfig(binary=str(client)))
+    observation, _, _ = await run.observe_container(package, options)
+    assert observation.error is not None and "docker could not be started" in observation.error
+    assert any("Cleaning up failed" in limit for limit in observation.limits)
+    assert str(tmp_path) not in observation.model_dump_json()
