@@ -26,14 +26,14 @@ def parse_mapping(
     client = ClientType.CLAUDE_CODE
     keys = ("mcpServers", "servers") if sniff_format else ("mcpServers",)
     maps = [(data[key], f"/{key}") for key in keys if key in data]
-    section = data.get("mcp", {}) if sniff_format else {}
+    section = data["mcp"] if sniff_format and data.get("mcp") is not None else {}
     if isinstance(section, dict) and "servers" in section:
         maps.append((section["servers"], "/mcp/servers"))
     found = bool(maps)
     results = parse_server_maps(maps, config_path, client, parse_errors)
     if not isinstance(section, dict):
         raise ConfigParseError(config_path, client, "mcp section is not an object")
-    if "projects" in data:
+    if data.get("projects") is not None:
         projects = data["projects"]
         if not isinstance(projects, dict):
             raise ConfigParseError(config_path, client, "projects map is not an object")

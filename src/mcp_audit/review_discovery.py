@@ -130,7 +130,7 @@ def _parse_source(
         keys = ("mcpServers", "servers") if client == ClientType.VSCODE else ("mcpServers",)
         maps.extend((data[key], f"/{key}") for key in keys if key in data)
         invalid_mcp_section = False
-        if client == ClientType.VSCODE and "mcp" in data:
+        if client == ClientType.VSCODE and data.get("mcp") is not None:
             section = data["mcp"]
             if not isinstance(section, dict):
                 if not scan_compatible:

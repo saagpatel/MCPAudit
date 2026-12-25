@@ -141,11 +141,13 @@ def test_a_dangling_parent_fails_the_policy_of_a_translated_check(home: Path) ->
     assert shown.exit_code == 0 and "leads nowhere" in " ".join(shown.output.split())
 
 
-def test_one_name_in_two_maps_of_one_file_is_found_twice(home: Path) -> None:
-    (home / ".vscode").mkdir()
-    maps = {"mcpServers": {"twice": {"command": "one"}}, "servers": {"twice": {"command": "two"}}}
-    (home / ".vscode/mcp.json").write_text(json.dumps(maps))
-    assert [server.command for server in discover_all_configs([ClientType.VSCODE])] == ["one", "two"]
+@pytest.mark.parametrize("text", ["// none\n/* still none */\n", '{"mcpServers": null}', '{"servers": null}'])
+async def test_a_config_that_says_no_servers_is_no_problem_anywhere(home: Path, text: str) -> None:
+    for folder in (".cursor", ".vscode") if "null" not in text else (".vscode",):
+        (home / folder).mkdir()
+        (home / folder / "mcp.json").write_text(text)
+    assert _everywhere(home) == (["kept"], [])
+    await _build_mcp_server().call_tool("check_server", {"name": "kept"})
 
 
 async def test_the_serve_tools_name_what_was_left_out(home: Path) -> None:

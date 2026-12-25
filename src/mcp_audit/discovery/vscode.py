@@ -44,7 +44,7 @@ class VSCodeDiscoverer(ConfigDiscoverer):
     def parse(self, path: Path, parse_errors: list[ConfigParseError] | None = None) -> list[ServerConfig]:
         data = read_config(path, ClientType.VSCODE, parse_errors, jsonc=True)
         maps = [(data[key], f"/{key}") for key in ("mcpServers", "servers") if key in data]
-        section = data.get("mcp", {})
+        section = {} if data.get("mcp") is None else data["mcp"]
         if isinstance(section, dict) and "servers" in section:
             maps.append((section["servers"], "/mcp/servers"))
         results = parse_server_maps(maps, str(path), ClientType.VSCODE, parse_errors)
