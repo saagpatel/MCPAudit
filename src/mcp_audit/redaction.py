@@ -1382,7 +1382,19 @@ def _swallowed_delimiter_edits(
             yield min(anchors), token_ends[index], _REDACTED
 
 
-_SINGLE_SLASH_URL = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]{1,30}):/(?=[^/\n])")
+# Tried only where such a stretch of letters starts, so the search stays linear.
+_SINGLE_SLASH = re.compile(r"(?<![A-Za-z0-9+.-])([A-Za-z0-9+.-]+):/(?=[^/])")
+_SCHEME = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]+\Z")
+
+
+def _restore_slashes(line: str) -> str:
+    """Give ``https:/`` its second slash back where a user, query or fragment follows."""
+    last = max(map(line.rfind, "@?#"))
+
+    def restored(url: re.Match[str]) -> str:
+        return f"{url[0]}/" if url.end() < last and _SCHEME.search(line, *url.span(1)) else url[0]
+
+    return _SINGLE_SLASH.sub(restored, line)
 
 
 def redact_text(value: str) -> str:
@@ -1397,14 +1409,14 @@ def one_line(text: str) -> str:
     ``Path`` turns ``https://`` into ``https:/``, which would hide the user, query
     or fragment of a URL from the redaction.
     """
-    last = max(map(text.rfind, "@?#"))
-    text = _SINGLE_SLASH_URL.sub(lambda url: f"{url[1]}://" if url.end() < last else url[0], text)
+    text = "\n".join(map(_restore_slashes, text.split("\n")))
     return "".join(
         char if char.isprintable() else char.encode("unicode_escape").decode() for char in redact_text(text)
     )
 
 
 _COLON = re.compile(":|%3a", re.IGNORECASE)
+_WINDOWS_ANCHOR = re.compile(r"[A-Za-z]:(?=[\\/])|\\\\")
 
 
 def one_line_path(path: str | Path) -> str:
@@ -1418,14 +1430,29 @@ def one_line_path(path: str | Path) -> str:
 
 
 def report_path(path: str | Path) -> str:
-    """A path for a report: exact, but without a login such as ``user:password@`` in a folder name."""
-    parts = str(path).split("/")
+    """A path for a report: exact, but without a login such as ``user:password@`` in a folder name.
+
+    A Windows path is recognized by its start, because another system can read its report.
+    """
+    text = str(path)
+    windows = _WINDOWS_ANCHOR.match(text)
+    anchor = windows[0] if windows else ""
+    parts = re.split(r"([\\/])" if windows else "(/)", text[len(anchor) :])
     for index, part in enumerate(parts):
-        before, at, after = part.rpartition("@")
-        colon = _COLON.search(before, len(os.path.splitdrive(before)[0]))
-        if at and colon and colon.end() < len(before):
+        before, _, after = part.rpartition("@")
+        colon = _COLON.search(before)
+        if colon and colon[0] != before:
             parts[index] = f"{_REDACTED}@{after}"
-    return "/".join(parts)
+    return anchor + "".join(parts)
+
+
+def report_project(key: str) -> str:
+    """A project key for a report. One that is no absolute path can be a mistyped address with a login."""
+    if not key.startswith("/") and not _WINDOWS_ANCHOR.match(key) and ":/" not in key:
+        before, _, after = key.rpartition("@")
+        if ":" in before:
+            key = f"{_REDACTED}@{after}"
+    return report_path(key)
 
 
 def one_line_error(exc: Exception, *paths: Path | None) -> str:
@@ -1783,8 +1810,10 @@ def redact_model(model: BaseModel, *, _typed: bool = False) -> dict[str, object]
                         data[key] = redact_url(item)
                     elif key == "config_pointer":
                         data[key] = _redact_config_pointer(item)
-                    elif is_config and key in ("config_path", "project_path"):
+                    elif is_config and key == "config_path":
                         data[key] = redact_text(report_path(item))
+                    elif is_config and key == "project_path":
+                        data[key] = redact_text(report_project(item))
                     else:
                         data[key] = cached(item) if len(item) <= 1024 else _redact_text(item)
                     continue
@@ -1850,7 +1879,7 @@ def _redact_config_pointer(pointer: str) -> str:
     """Redact credentials inside each JSON Pointer token, which ``~1`` escaping hides."""
     if pointer.startswith("/projects/"):
         head, project, *rest = pointer[1:].split("/")
-        project = report_path(project.replace("~1", "/").replace("~0", "~"))
+        project = report_project(project.replace("~1", "/").replace("~0", "~"))
         pointer = "/" + "/".join((head, project.replace("~", "~0").replace("/", "~1"), *rest))
     if "~" not in pointer and _argv_safe_ascii(pointer):
         # With no escaped delimiters, every token is a safe ASCII substring.
