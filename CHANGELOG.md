@@ -64,9 +64,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pin --clear-stale` only lists stale pins and changes nothing. With `--apply` it is
   refused with exit code 1, because no comparison with the configs it can read tells for
   certain which pins nobody needs. Remove each pin by name with `pin --clear NAME`.
-  In `--json`, every stale pin has `clear_args`: the list of arguments for `mcp-audit`
-  that removes it, with the full paths of the `--pin-file` and `--signing-key` you gave.
-  It is a list, not text for a shell.
 - **Breaking behavior:** MCP `serve` lookup tools no longer connect to servers
   by default. Static results include a coverage warning. Pass `connect=true`
   to restore live probing of workstation-scope servers, which can start
@@ -95,8 +92,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   meaning the default.
 - `pin --clear ''` removes the pin of a server with an empty name. Before, it pinned
   every server.
-- `pin` skips a server whose name no command could hold, such as one with a NUL, because
-  its pin could not be removed by name.
+- `pin` skips a server whose name would not reach a command unchanged, such as one with a
+  NUL, or is longer than 1,000 bytes: `pin --clear` could remove another server's pin.
+- A server name or tool text with a rare line break, such as U+0085, is stored unchanged.
+  Before, such a name became the name of another server. Letters outside ASCII are now
+  written as escapes; pin files with readable ones still load and verify.
+- Two servers of one name in different maps of one VS Code file (`mcpServers`, `servers`,
+  `mcp.servers`) are both found. Before, `pin`, `discover`, `watch` and `serve` knew only the
+  first, while `check` already listed both.
 - Package references follow each runner's option grammar
   (`--verify-artifacts`, MCP025/MCP026, and the checkup's auto-updating
   launch count). `uv run --with pkg==1.0 server.py` resolves `pkg` as a

@@ -11,8 +11,8 @@ from click.testing import CliRunner
 
 from mcp_audit import cli, pin_signing
 from mcp_audit.connector import ServerConnector
-from mcp_audit.discovery import base
-from mcp_audit.models import ServerAudit, ServerConfig, ToolInfo
+from mcp_audit.discovery import base, discover_all_configs
+from mcp_audit.models import ClientType, ServerAudit, ServerConfig, ToolInfo
 from mcp_audit.pinning import PinStore
 from mcp_audit.server import _build_mcp_server
 
@@ -192,25 +192,6 @@ def test_an_extra_config_counts_its_rejected_entries_too(home: Path) -> None:
     assert code == 0 and [s["name"] for s in json.loads(out)["stale_servers"]] == ["gone"]
 
 
-def test_stale_pins_are_listed_with_what_removes_each(home: Path) -> None:
-    pins = home / "pins.yaml"
-    odd = "-o'dd na\nme & \"x"
-    PinStore(path=pins).pin_server(odd, [ToolInfo(name="t")])
-    before = pins.read_bytes()
-    for action in ("--stale", "--clear-stale"):
-        code, out, err = _pin(home, action)
-        assert code == 0 and "`mcp-audit pin --clear NAME` and the same --pin-file as here." in out
-        assert "pinned with --config FILE" in err and ".mcp.json" in err
-        code, out, _ = _pin(home, action, "--json")
-        assert code == 0
-        entries = {entry["name"]: entry for entry in json.loads(out)["stale_servers"]}
-        assert set(entries) == {"gone", odd}
-    assert json.loads(out)["applied"] is False and json.loads(out)["removed_servers"] == []
-    assert pins.read_bytes() == before
-    assert CliRunner().invoke(cli.main, entries[odd]["clear_args"]).exit_code == 0
-    assert _pinned(home) == {"kept", "gone"}
-
-
 @pytest.mark.parametrize("pin_text", [None, "servers: [", "[]"])
 def test_clear_stale_apply_is_refused_before_anything_is_read(
     home: Path, monkeypatch: pytest.MonkeyPatch, pin_text: str | None
@@ -230,35 +211,6 @@ def test_clear_stale_apply_is_refused_before_anything_is_read(
         assert code == 1 and out == ""
         assert "cannot know for certain" in err and "mcp-audit pin --clear NAME" in err
     assert before == {path: path.read_bytes() for path in home.rglob("*") if path.is_file()}
-
-
-def test_an_empty_name_is_a_name_and_the_arguments_work_from_another_folder(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def scan(*args: object, **kwargs: object) -> None:
-        raise AssertionError("must not scan or pin")
-
-    (home / "keys").rename(home / "other-keys")
-    key = os.path.join("other-keys", pin_signing.DEFAULT_SIGNING_KEY_PATH.name)
-    PinStore(path=home / "pins.yaml", signing_key=home / key).pin_server("", [ToolInfo(name="t")])
-    before = (home / "pins.yaml").read_bytes()
-    # Behind a link, link/.. is the folder of the linked one, not this one.
-    reviewed = home / "real" / "pins.yaml"
-    (home / "real" / "sub").mkdir(parents=True)
-    (home / "link").symlink_to(home / "real" / "sub")
-    reviewed.write_bytes(before)
-    args = ["--pin-file", "link/../pins.yaml", "--signing-key", key]
-    result = CliRunner().invoke(cli.main, ["pin", "--clear-stale", "--json", *args])
-    clear = {e["name"]: e["clear_args"] for e in json.loads(result.stdout)["stale_servers"]}[""]
-    result = CliRunner().invoke(cli.main, ["pin", "--stale", *args])
-    assert "the same --pin-file and --signing-key as here" in result.stdout
-    monkeypatch.setattr("mcp_audit.pin_cli.run_scan", scan)
-    monkeypatch.chdir(home / "real" / "sub")
-    assert CliRunner().invoke(cli.main, clear).exit_code == 0
-    assert set(PinStore(path=reviewed).pinned_servers()) == {"gone", "kept"}
-    assert (home / "pins.yaml").read_bytes() == before
-    for other in (["--status"], ["--server", "x"]):
-        assert "mutually exclusive" in CliRunner().invoke(cli.main, ["pin", "--clear", "", *other]).output
 
 
 def test_a_rejected_twin_never_lets_a_pin_be_overwritten(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -296,30 +248,6 @@ def test_the_message_about_a_config_repeats_no_password(
     assert "made-up-password" not in err and "\x1b" not in err
 
 
-@pytest.mark.parametrize("name", ["a\0b", "\ud800"])
-def test_a_name_that_no_command_can_hold(home: Path, name: str) -> None:
-    _config(home, json.dumps({"mcpServers": {"kept": VALID, name: VALID}}))
-    code, out, _ = _pin(home)
-    assert code == 0 and "no command could name it" in " ".join(out.split())
-    assert _pinned(home) == {"kept", "gone"}
-    if name == "a\0b":  # YAML cannot hold the other one
-        pins = home / "pins.yaml"
-        PinStore(path=pins).pin_server(name, [ToolInfo(name="t")])
-        _config(home, json.dumps({"mcpServers": {"kept": VALID}}))
-        entries = {e["name"]: e for e in json.loads(_pin(home, "--stale", "--json")[1])["stale_servers"]}
-        assert entries[name]["clear_args"] is None and entries["gone"]["clear_args"]
-        assert "can't be typed stays" in _pin(home, "--stale")[1]
-        # It is true that the entry does nothing.
-        assert _pin(home, "--status")[0] == 0
-        checked = CliRunner().invoke(
-            cli.main, ["check", "--connect-all", "--pin-check", "--pin-file", str(pins)]
-        )
-        assert checked.exit_code == 0, checked.output
-        assert _pin(home, "--clear", "gone")[0] == 0 and _pin(home, "--refresh", "kept", "--apply")[0] == 0
-        assert _pin(home)[0] == 0
-        assert PinStore(path=pins).baseline_trusted("kept") and name in PinStore(path=pins).pinned_servers()
-
-
 def test_discover_names_a_config_behind_a_dead_link(home: Path) -> None:
     (home / ".cursor").symlink_to(home / "unplugged")
     result = CliRunner().invoke(cli.main, ["discover"])
@@ -334,13 +262,85 @@ async def test_the_server_list_names_a_config_behind_a_dead_link(home: Path) -> 
     assert [entry["name"] for entry in json.loads(result.structured_content["result"])] == ["kept"]
 
 
-def test_absolute_paths_need_no_current_folder(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    config = home / "one.json"
-    config.write_text(json.dumps({"mcpServers": {"kept": VALID}}))
+def test_stale_pins_are_listed_with_how_to_remove_one(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scan(*args: object, **kwargs: object) -> None:
+        raise AssertionError("must not scan or pin")
 
-    def gone() -> str:
-        raise FileNotFoundError
+    pins = home / "pins.yaml"
+    names = ["", "-o'dd na\nme & \"x"]
+    for name in names:
+        PinStore(path=pins).pin_server(name, [ToolInfo(name="t")])
+    before = pins.read_bytes()
+    for action in ("--stale", "--clear-stale"):
+        code, out, err = _pin(home, action)
+        assert code == 0 and "pinned with --config FILE" in err and ".mcp.json" in err
+        assert "`mcp-audit pin --clear NAME`, with the same --pin-file and --signing-key" in out
+        code, out, _ = _pin(home, action, "--json")
+        assert code == 0
+        assert {entry["name"] for entry in json.loads(out)["stale_servers"]} == {"gone", *names}
+    assert json.loads(out)["applied"] is False and json.loads(out)["removed_servers"] == []
+    assert pins.read_bytes() == before
+    monkeypatch.setattr("mcp_audit.pin_cli.run_scan", scan)
+    for name in names:  # an empty name is a name, not "every server"
+        assert _pin(home, "--clear", name)[0] == 0
+    assert _pinned(home) == {"kept", "gone"} == set(PinStore(path=pins).pinned_servers())
+    for other in (["--status"], ["--server", "x"]):
+        assert "mutually exclusive" in _pin(home, "--clear", "", *other)[2]
 
-    monkeypatch.setattr(os, "getcwd", gone)
-    code, out, _ = _pin(home, "--stale", "--json", "--config", str(config), "--config-only")
-    assert code == 0 and json.loads(out)["stale_servers"][0]["clear_args"][-1] == str(home / "pins.yaml")
+
+@pytest.mark.parametrize("name", ["a\0b", "\ud800", "\udcc3\udca9", "x" * 1001])
+def test_a_name_that_would_not_arrive_unchanged_is_not_pinned(home: Path, name: str) -> None:
+    # As an argument, the third one arrives as the name of the second server.
+    _config(home, json.dumps({"mcpServers": {"kept": VALID, "\u00e9": VALID, name: VALID}}))
+    code, out, _ = _pin(home)
+    assert code == 0 and "no command could safely name it" in " ".join(out.split())
+    assert set(PinStore(path=home / "pins.yaml").pinned_servers()) == {"kept", "gone", "\u00e9"}
+
+
+def test_a_stored_name_that_cannot_be_typed_stays_and_does_nothing(home: Path) -> None:
+    pins, name = home / "pins.yaml", "a\0b"
+    PinStore(path=pins).pin_server(name, [ToolInfo(name="t")])
+    for output in ([], ["--json"]):
+        code, _, err = _pin(home, "--stale", *output)
+        assert code == 0 and "can't be typed stays" in err
+    assert _pin(home, "--status")[0] == 0
+    args = ["check", "--connect-all", "--pin-check", "--pin-file", str(pins)]
+    checked = CliRunner().invoke(cli.main, args)
+    assert checked.exit_code == 0, checked.output
+    assert _pin(home, "--clear", "gone")[0] == 0 and _pin(home, "--refresh", "kept", "--apply")[0] == 0
+    assert _pin(home)[0] == 0
+    assert PinStore(path=pins).baseline_trusted("kept") and name in PinStore(path=pins).pinned_servers()
+
+
+def test_a_name_is_not_written_as_the_name_of_another_server(home: Path) -> None:
+    # YAML folds U+0085 into a space when it is written as it is.
+    _config(home, json.dumps({"mcpServers": {"a b": VALID, "a\u0085b": VALID}}))
+    assert _pin(home)[0] == 0
+    assert set(PinStore(path=home / "pins.yaml").pinned_servers()) == {"kept", "gone", "a b", "a\u0085b"}
+
+
+def test_one_name_in_two_maps_of_one_file_is_used_twice(home: Path) -> None:
+    folder = home / ".vscode"
+    folder.mkdir()
+    maps = {"mcpServers": {"kept": {"command": "one"}}, "servers": {"kept": {"command": "two"}}}
+    (folder / "mcp.json").write_text(json.dumps(maps))
+    _config(home, "{}")
+    before = (home / "pins.yaml").read_bytes()
+    for action in ([], ["--server", "kept"], ["--refresh", "kept", "--apply"]):
+        code, out, _ = _pin(home, *action)
+        assert code == 0 and "multiple discovered MCP configs" in " ".join(out.split())
+        assert (home / "pins.yaml").read_bytes() == before
+    commands = {s.command for s in discover_all_configs([ClientType.VSCODE])}
+    assert commands == {"one", "two"} and len(discover_all_configs([ClientType.VSCODE])) == 2
+
+
+async def test_the_server_list_names_what_was_left_out_of_a_config(home: Path) -> None:
+    _config(home, '{"mcpServers": {"kept": {"command": "x"}, "odd": {"type": "websocket"}}, "a": 1, "a": 2}')
+    result = await _build_mcp_server().call_tool("list_discovered_servers", {})
+    warnings = result.structured_content["warnings"]
+    assert {w["code"] for w in warnings} == {"config_not_audited"} and len(warnings) == 2
+    (odd,) = [w for w in warnings if w["servers"]]
+    assert odd["servers"] == ["odd"] and "Entry 'odd' is left out" in odd["message"]
+    assert any("duplicate" in w["message"] for w in warnings)
+    assert "Entry 'odd' is left out" in result.content[1].text
+    assert [entry["name"] for entry in json.loads(result.structured_content["result"])] == ["kept"]

@@ -201,8 +201,7 @@ mcp-audit pin --clear github
 `pin --stale` is read-only. It compares stored pin baselines to currently
 discovered MCP client config names without connecting to servers and without
 deleting anything. Check each name, then remove it with `pin --clear <server>` and the
-same `--pin-file` and `--signing-key`. In `--json`, `clear_args` of each stale pin is
-the list of arguments to pass to `mcp-audit` for that, without a shell.
+same `--pin-file` and `--signing-key`.
 
 `pin --clear-stale` prints the same list and changes nothing either. With `--apply` it
 is refused with exit code 1: no comparison with the configs it can read tells for

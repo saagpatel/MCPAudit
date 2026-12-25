@@ -41,6 +41,8 @@ _UNSEEN_CONFIGS_NOTE = (
     "--config FILE (add the same --config again), or one in a project file such as .mcp.json of "
     "another folder."
 )
+_MAX_NAME_BYTES = 1_000  # of a server name that `pin` accepts
+_MAX_ARGUMENT_BYTES = 100_000  # Linux takes no single argument over 128 KiB
 _LEGACY_V1_NOTE = (
     "Legacy v1 baseline is not compared: every current tool is shown as new, as for a "
     "first pin. Review the full surface with `mcp-audit pin --refresh SERVER`, then apply "
@@ -249,9 +251,7 @@ def pin_command(
             return
 
         if stale or clear_stale:
-            _render_pin_stale(
-                store, json_status, extra_config, config_only, pin_file, signing_key, clear_stale
-            )
+            _render_pin_stale(store, json_status, extra_config, config_only, clear_stale)
             return
 
         if refresh_server is not None:
@@ -370,8 +370,10 @@ async def _run_pin(
                 console.print(terminal_safe(_ambiguous_pin_message(audit.server.name)), style="yellow")
                 skipped_ambiguous.add(audit.server.name)
             continue
-        if not _can_be_argument(audit.server.name):
-            message = f"Skipped '{one_line(audit.server.name)}': no command could name it to remove its pin."
+        length = _typed_length(audit.server.name)
+        if length is None or length > _MAX_NAME_BYTES:
+            shown = one_line(audit.server.name[:80])
+            message = f"Skipped '{shown}': no command could safely name it to remove its pin."
             console.print(terminal_safe(message), style="yellow")
             continue
         if audit.connection_status != "connected":
@@ -1121,24 +1123,16 @@ def _configured_pin_server_names(extra_config: str | None, config_only: bool) ->
     return names
 
 
-def _can_be_argument(name: str) -> bool:
-    """A name from a JSON file can hold what no program can be given as an argument."""
+def _typed_length(name: str) -> int | None:
+    """How many bytes the name has as an argument, or None if a program would get another name.
+
+    A name from a JSON file can hold a NUL, or halves of characters that arrive joined.
+    """
     try:
-        return b"\0" not in os.fsencode(name)
+        encoded = os.fsencode(name)
     except UnicodeEncodeError:
-        return False
-
-
-def _clear_args(server_name: str, pin_file: str | None, signing_key: str | None) -> list[str] | None:
-    """What to pass to mcp-audit to remove this pin, from any folder. Not text for a shell."""
-    if not _can_be_argument(server_name):
         return None
-    args = ["pin", "--clear", server_name]
-    for option, path in (("--pin-file", pin_file), ("--signing-key", signing_key)):
-        if path:
-            # As this process opened it. Collapsing ".." could lead elsewhere behind a link.
-            args += [option, path if os.path.isabs(path) else os.path.join(os.getcwd(), path)]
-    return args
+    return len(encoded) if b"\0" not in encoded and os.fsdecode(encoded) == name else None
 
 
 def _render_pin_stale(
@@ -1146,8 +1140,6 @@ def _render_pin_stale(
     json_status: bool,
     extra_config: str | None = None,
     config_only: bool = False,
-    pin_file: str | None = None,
-    signing_key: str | None = None,
     clear_stale: bool = False,
 ) -> None:
     """List pins whose server no config mentions, and how to remove one. Changes nothing."""
@@ -1158,6 +1150,13 @@ def _render_pin_stale(
     stale = store.stale_baselines(discovered_names)
     if stale:
         click.echo(_UNSEEN_CONFIGS_NOTE, err=True)
+    lengths = [_typed_length(status.server_name) for status in stale]
+    if any(length is None or length > _MAX_ARGUMENT_BYTES for length in lengths):
+        click.echo(
+            "The pin of a name that can't be typed stays. It does nothing, because no config can be "
+            "pinned under it any more.",
+            err=True,
+        )
 
     if json_status:
         import json
@@ -1176,7 +1175,6 @@ def _render_pin_stale(
                     "age": _pin_age(status.newest_pinned_at),
                     "reason": status.reason,
                     "remediation": status.remediation,
-                    "clear_args": _clear_args(status.server_name, pin_file, signing_key),
                 }
                 for status in stale
             ],
@@ -1216,14 +1214,7 @@ def _render_pin_stale(
 
     console.print(table)
     console.print("[yellow]Review only; no pins were changed.[/yellow]")
-    given = [name for name, path in (("--pin-file", pin_file), ("--signing-key", signing_key)) if path]
-    same = f" and the same {' and '.join(given)} as here" if given else ""
-    click.echo(f"Remove one with `mcp-audit pin --clear NAME`{same}.")
-    if not all(_can_be_argument(status.server_name) for status in stale):
-        click.echo(
-            "The pin of a name that can't be typed stays. It does nothing, because no config can be "
-            "pinned under it any more."
-        )
+    click.echo("Remove one with `mcp-audit pin --clear NAME`, with the same --pin-file and --signing-key.")
 
 
 def _datetime_or_none(value: datetime | None) -> str | None:

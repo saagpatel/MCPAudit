@@ -1367,7 +1367,8 @@ class PinStore:
                 self._data,
                 Dumper=_NoAliasSafeDumper,
                 default_flow_style=False,
-                allow_unicode=True,
+                # ASCII only: YAML changes U+0085 and similar characters written as they are.
+                allow_unicode=False,
             )
         )
         tmp.rename(self._path)
