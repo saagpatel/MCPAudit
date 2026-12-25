@@ -44,10 +44,11 @@ class _Outbound(_Finding, Protocol):
     def target_name(self) -> str: ...
 
 
-def action_owner(audit: ServerAudit) -> tuple[str, str, str, str]:
+def action_owner(audit: ServerAudit) -> tuple[str, ...]:
     """Raw identity used only while computing the unredacted snapshot."""
     server = audit.server
-    return server.client.value, server.scope, server.config_path, server.name
+    pointer = server.config_pointer or ""  # one file can hold two entries of one name
+    return server.client.value, server.scope, server.config_path, server.name, pointer
 
 
 def actions(report: AuditReport) -> list[Action]:
