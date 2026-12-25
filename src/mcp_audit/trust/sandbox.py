@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import posixpath
 import re
 import secrets
 import shutil
@@ -36,9 +37,9 @@ DEFAULT_SINK_BASE_IMAGE = "python:3.13-alpine"
 LABEL = "io.mcp-audit.trust=1"
 SERVER_USER = "10001:10001"
 HOME = "/scratch"
-MAX_CHANGES_PER_PHASE = 200
 STAT_BATCH = 500
 MAX_STAT_PATHS = 20000
+MAX_CHANGES = 20000  # Per phase. Beyond it, recording is unconfirmed.
 ATTEST_SECONDS = 20.0
 _PASSTHROUGH_ENV = (
     "PATH",
@@ -182,7 +183,7 @@ def parse_diff(output: str) -> list[FileChange]:
     for line in output.splitlines():
         code, _, path = line.partition(" ")
         if code in kinds and path.startswith("/"):
-            entries.append((path, kinds[code]))
+            entries.append((posixpath.normpath(path), kinds[code]))
     paths = {path for path, _ in entries}
     result: list[FileChange] = []
     for path, change in entries:
@@ -200,7 +201,11 @@ def parse_diff(output: str) -> list[FileChange]:
 
 def diff_paths(output: str) -> set[str]:
     """Every path `docker diff` lists, including parents parse_diff folds away."""
-    return {line[2:] for line in output.splitlines() if line[:2] in {"A ", "C ", "D "} and line[2:3] == "/"}
+    return {
+        posixpath.normpath(line[2:])
+        for line in output.splitlines()
+        if line[:2] in {"A ", "C ", "D "} and line[2:3] == "/"
+    }
 
 
 def parse_sink_log(output: str, after: int) -> tuple[list[NetworkEvent], int, dict[str, object] | None]:
@@ -270,7 +275,11 @@ def sink_log_gap(output: str) -> str:
     if record.get("waiting") is not False:
         return "ended while attempts were still waiting to be recorded"
     lost = record.get("dropped")
-    if not isinstance(lost, dict) or not {"InErrors", "ListenOverflows", "ListenDrops"} <= lost.keys():
+    if (
+        not isinstance(lost, dict)
+        or not {"InErrors", "ListenOverflows", "ListenDrops"} <= lost.keys()
+        or min(lost.values()) < 0
+    ):
         return "can miss attempts: the system's count of what it dropped could not be read"
     if any(lost.values()):
         # An overflow is counted as a drop, too.
@@ -719,12 +728,12 @@ class Sandbox:
             # A directory only counts on its own when no child change explains it.
             if not change.entries_only or not any(p.startswith(change.path + "/") for p in lasting):
                 new.append(change)
-        # Writes outside home come first so presentation truncation never hides them.
+        # Writes outside home come first, so that the limit cuts them last.
         new.sort(key=lambda c: (c.in_home, c.entries_only, c.path))
         self._seen.changes.update({path: c.change for path, c in current.items()})
         if stats:
             self._seen.stats.update(stats)
-        truncated = max(0, len(new) - MAX_CHANGES_PER_PHASE)
+        truncated = max(0, len(new) - MAX_CHANGES)
         logs = await self.docker("logs", self.sink, check=False)
         running = await self.docker("inspect", "--format", "{{.State.Running}}", self.sink, check=False)
         if logs.returncode != 0 or running.stdout.strip() != b"true":
@@ -735,7 +744,7 @@ class Sandbox:
             logs.stdout.decode("utf-8", "replace"), self._seen.last_seq
         )
         return PhaseRecord(
-            changes=new[:MAX_CHANGES_PER_PHASE],
+            changes=new[:MAX_CHANGES],
             truncated=truncated,
             network=events,
             rewrites_checked=complete,

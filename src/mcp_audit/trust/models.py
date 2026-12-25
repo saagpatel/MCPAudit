@@ -110,6 +110,7 @@ class Phase(BaseModel):
     is_error: bool | None = None
     error: str | None = None
     file_changes: list[FileChange] = Field(default_factory=list)
+    # Beyond the recorder's limit, or, on a finished card, also left out after everything was judged.
     file_changes_truncated: int = 0
     network: list[NetworkEvent] = Field(default_factory=list)
     rewrites_checked: bool = False

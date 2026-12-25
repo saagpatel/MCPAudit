@@ -886,11 +886,12 @@ async def test_outside_home_write_survives_truncation(monkeypatch: pytest.Monkey
         },
     )
     record = await sandbox.snapshot()
-    assert record.changes[0].path == "/tmp/outside" and record.truncated == 51
+    assert record.changes[0].path == "/tmp/outside" and (len(record.changes), record.truncated) == (251, 0)
     phase = Phase(name="startup", file_changes=record.changes, file_changes_truncated=record.truncated)
     card = build_card(resolution(), observation([phase]), [], None)
     assert "TBC-WRITE-OUTSIDE-HOME" in {m.rule for m in card.mismatches}
     writes = next(s for s in card.suggestions if s.title == "Filesystem writes").body
+    assert len(card.observation.phases[0].file_changes) == 200 and card.observation.missing == []
     assert "list truncated" in writes and "nothing else was recorded" not in writes
 
 

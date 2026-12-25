@@ -180,7 +180,8 @@ pin before you share it.
 - "Nothing else was recorded" means just that. What the recorder can't see is named under
   [Limits](#limits).
 - A text that leaves out hosts or paths says how many, and `card.json` has them. It keeps
-  up to 200 file changes per phase and says how many it leaves out.
+  up to 200 file changes per phase, mismatches first, and says how many it leaves out. All
+  of them are judged before that. With more than 20,000 in a phase the run is incomplete.
 - A server that declares no tools and has none can still be a whole observation.
 - If the tools match the pin passed with `--pin`, a line under the claims says so.
 - A call that returned an error was answered, but doesn't count as exercised. If every
@@ -222,9 +223,15 @@ ended with 0 ends with 3.
 | `TBC-DRIFT` | medium / low | The tool surface differs from the pin passed with `--pin`. |
 | `TBC-TRANSIENT-WRITE` | low | A read-only tool created and removed temporary entries (such as lock files) in a directory during its call. |
 | `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They run only with `--allow-install-scripts`, and their effects are not recorded. |
-| `TBC-HOME-CONFIG-WRITE` | medium | At startup or shutdown it changed files in its home directory that other programs read later: shell startup files, `.ssh`, `.gitconfig`, or the settings of Claude, Codex or Cursor. |
-| `TBC-STARTUP-WRITE` | info | Other files created in its home directory at startup or shutdown. This is a note, not a mismatch. |
+| `TBC-HOME-CONFIG-WRITE` | medium | In any phase it changed files in its home directory that other programs are known to read or run later, such as shell, SSH and Git files, autostart entries, folders on the `PATH`, and settings of editors and AI programs. The list isn't complete. |
+| `TBC-HOME-WRITE` | low | At startup or shutdown it changed anything else in its home directory. |
+| `TBC-STARTUP-WRITE` | info | A note, not a mismatch: at startup or shutdown it wrote only to the places named below. |
 | `TBC-PIN-OTHER-SERVER` | low | The `--pin` file belongs to another target; drift was not compared. |
+
+A write to the home directory outside a call is a mismatch, except in these places, where it
+is a note: `.cache`, npm's cache and logs (`.npm/_cacache`, `.npm/_logs`), `tmp`, `.tmp`,
+`temp`, and inside a folder in `.local/share` or `.local/state` that is named like the server
+or its package.
 
 ## Output
 
@@ -282,8 +289,9 @@ drifted surface never quietly becomes the next baseline.
   other character a server put in a name shows as `?`.
 - The network recorder numbers its lines and stops after 20,000. A missing or unreadable
   line, an attempt it could not handle, a missing end or a reached limit makes the run
-  incomplete. So does any packet that the system counts as dropped before the recorder
-  saw it, for example because a queue was full; the card says how many.
+  incomplete. So does any increase in the system's counters `InErrors` (UDP),
+  `Udp6InErrors`, `ListenOverflows` and `ListenDrops`; the card says how many packets that
+  were. Other losses, such as in the network interface or connection tracking, are not seen.
 - Attempts over other protocols than TCP and UDP, such as ICMP, are not seen.
 - The recorder closes a connection after half a second of silence. If a client sends the
   TLS name or the HTTP host later, the card shows only the address.

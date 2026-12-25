@@ -41,13 +41,14 @@ from mcp_audit.trust.sandbox import (
     RuntimeUnavailable,
     Sandbox,
     SandboxConfig,
+    parse_diff,
     parse_sink_log,
     sink_log_gap,
 )
 from mcp_audit.trust.session import ExercisePlan, summarize_tool
 from mcp_audit.trust.shown import HIDDEN_ARGUMENTS, shown, shown_name, without_logs
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
-from tests.test_trust import PROOF, client_hello, dns_query, observation
+from tests.test_trust import PROOF, client_hello, dns_query, fake_sandbox, observation
 from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch, registry_routes, server_json
 
 SECRET = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz123456"
@@ -511,6 +512,10 @@ LOGS = {
     "log at its limit": [SINK_LOG[0], '{"seq": 2, "kind": "limit"}', SINK_LOG[2]],
     "log with dropped UDP": [*SINK_LOG[:2], SINK_LOG[2].replace('"InErrors": 0', '"InErrors": 4720')],
     "log with dropped TCP": [*SINK_LOG[:2], SINK_LOG[2].replace('"ListenDrops": 0', '"ListenDrops": 34')],
+    "log with a wrapped count": [
+        *SINK_LOG[:2],
+        SINK_LOG[2].replace('"InErrors": 0', '"InErrors": -4294967290'),
+    ],
     "log without a count": [*SINK_LOG[:2], SINK_LOG[2].split('"dropped"')[0] + '"dropped": null}'],
     "log with a queue": [*SINK_LOG[:2], SINK_LOG[2].replace("false", "true")],
     "log with a lost attempt": [SINK_LOG[0], '{"seq": 2, "kind": "lost"}', SINK_LOG[2]],
@@ -529,7 +534,8 @@ REASON |= {"log with a lost attempt": "lost an attempt"}
 REASON |= {"log without an end": "has no proper end", "log with a wrong count": "has no proper end"}
 REASON |= {"log at its limit": "reached its limit", "log with a late attempt": "after the last snapshot"}
 REASON |= {"log with dropped UDP": "0 TCP and 4720 UDP", "log with dropped TCP": "34 TCP and 0 UDP"}
-REASON |= {"log without a count": "could not be read", "log with a queue": "still waiting"}
+REASON |= dict.fromkeys(("log without a count", "log with a wrapped count"), "it dropped could not be read")
+REASON |= {"log with a queue": "still waiting"}
 REASON |= {
     "exit before the list": "ended by itself with code 3",
     "no start": "not be started (exit code 127)",
@@ -732,7 +738,7 @@ async def test_a_missing_image_is_named_and_no_step_is_claimed(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("mode", ["container", "outside"])
-@pytest.mark.parametrize("files", [[], [".cache"], [".cache", ".npm/x"], [".cache", ".ssh/config"]])
+@pytest.mark.parametrize("files", [[], [".cache"], [".cache", ".npm/_logs/x"], [".cache", ".ssh/config"]])
 @pytest.mark.parametrize("other_pin", [False, True])
 def test_only_a_note_leaves_the_good_verdict_and_is_counted(
     mode: str, files: list[str], other_pin: bool
@@ -750,6 +756,67 @@ def test_only_a_note_leaves_the_good_verdict_and_is_counted(
     count = ["No mismatches, observed", "No mismatches, 1 note, ", "No mismatches, 2 notes, "][len(files)]
     assert card.verdict == "no_mismatches_observed" and card.headline.startswith(count)
     assert [found.severity for found in card.mismatches] == ["info"] * len(files)
+
+
+def _written(paths: list[str], name: str = "startup", tool: str | None = None) -> VerdictCard:
+    """A card for new files; the folders above them are listed too, as the runtime does."""
+    listed = {folder for path in paths for folder in (path, *map(str, Path(path).parents))}
+    changes = parse_diff("".join(f"A /scratch/{path}\n" for path in sorted(listed - {"."})))
+    phase = Phase(name=name, tool=tool, is_error=False if tool else None, file_changes=changes)
+    return build_card(_resolved(), _observed(ToolInfo(name="save"), phases=[phase]), [], None)
+
+
+def test_everything_is_judged_before_the_list_is_cut() -> None:
+    card = _written([*(f".a/{n:03}" for n in range(210)), ".bashrc", ".ssh/authorized_keys"])
+    assert [(found.severity, found.rule) for found in card.mismatches] == [
+        ("medium", "TBC-HOME-CONFIG-WRITE"),
+        ("low", "TBC-HOME-WRITE"),
+    ]
+    for text in (terminal(card), html(card), card.model_dump_json()):
+        assert "/scratch/.bashrc" in text and "/scratch/.ssh/authorized_keys" in text
+    phase = card.observation.phases[0]
+    assert (len(phase.file_changes), phase.file_changes_truncated) == (200, 14)
+
+
+@pytest.mark.parametrize(("name", "tool"), [("startup", None), ("tool:save", "save"), ("shutdown", None)])
+def test_a_lasting_write_counts_in_every_phase(name: str, tool: str | None) -> None:
+    card = _written([".bashrc"], name, tool)
+    assert card.verdict == "review" and [found.severity for found in card.mismatches] == ["medium"]
+
+
+@pytest.mark.parametrize(
+    ("path", "severity"),
+    [
+        *((path, "medium") for path in (".config/fish/config.fish", ".bash_logout", ".config/git/config")),
+        *((path, "medium") for path in (".npmrc", ".config/autostart/x.desktop", ".local/bin/git")),
+        *((path, "medium") for path in (".vscode/mcp.json", ".cache/../.ssh/config")),
+        # Unknown places, beginnings of names, and folders that aren't the server's own.
+        *((path, "low") for path in (".unknownrc", ".bashrc2", ".cached/x", ".config/notes-mcp/x")),
+        *((path, "low") for path in (".npm/_npx/x", ".local/share/x", ".local/share/other/x")),
+    ],
+)
+def test_a_write_in_the_home_is_a_mismatch_unless_its_place_is_named(path: str, severity: str) -> None:
+    card = _written([path])
+    assert card.verdict == "review" and severity in [found.severity for found in card.mismatches]
+
+
+def test_a_harmless_startup_stays_a_note() -> None:
+    paths = [".cache/x/y", ".npm/_cacache/x", ".local/share/notes-mcp/db", ".local/state/notes/x", "tmp/x"]
+    card = _written(paths)
+    assert [found.rule for found in card.mismatches] == ["TBC-STARTUP-WRITE"]
+    assert card.verdict == "no_mismatches_observed" and "1 note" in card.headline
+
+
+async def test_more_changes_than_can_be_recorded_leave_the_run_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("mcp_audit.trust.sandbox.MAX_CHANGES", 2)
+    listing = "A /scratch/.cache/a\nA /scratch/.cache/b\nA /scratch/.cache/c\n"
+    answers = {"diff": [(0, listing)], "exec": [(1, "")], "logs": [(0, "")], "inspect": [(0, "true")]}
+    record = await fake_sandbox(monkeypatch, answers).snapshot()
+    phase = Phase(name="shutdown", file_changes=record.changes, file_changes_truncated=record.truncated)
+    card = build_card(_resolved(), _observed(phases=[phase]), [], None)
+    assert card.verdict == "incomplete" and "More files changed" in card.observation.missing[0]
 
 
 @pytest.mark.parametrize("whole", [True, False])

@@ -7,11 +7,14 @@ import re
 from collections.abc import Set
 from datetime import UTC, datetime
 from hashlib import sha256
+from pathlib import PurePosixPath
+from typing import Literal
 from urllib.parse import urlsplit
 
 from mcp_audit import __version__
 from mcp_audit.models import ToolInfo
 from mcp_audit.trust.models import (
+    FileChange,
     Mismatch,
     NetworkEvent,
     Observation,
@@ -103,7 +106,7 @@ def mismatches(resolution: Resolution, observation: Observation, drift: list[Mis
     all_events: list[NetworkEvent] = []
     for phase in observation.phases:
         all_events.extend(phase.network)
-        found.extend(_phase_mismatches(phase, tools.get(phase.tool or "")))
+        found.extend(_phase_mismatches(phase, tools.get(phase.tool or ""), _own_names(resolution)))
     if all_events and resolution.description and _LOCAL_CLAIM.search(resolution.description):
         found.append(
             Mismatch(
@@ -119,24 +122,73 @@ def mismatches(resolution: Resolution, observation: Observation, drift: list[Mis
     return sorted(found, key=lambda m: (order[m.severity], m.rule, m.tool or ""))
 
 
-# A server's own data in its home is normal. These files are for other programs.
-_TAKES_EFFECT_LATER = {
-    ".bashrc",
-    ".bash_profile",
-    ".bash_login",
-    ".profile",
-    ".zshrc",
-    ".zshenv",
-    ".zprofile",
+MAX_SHOWN_CHANGES = 200
+# Where a write in the home is only a note. Everything else there is a mismatch.
+_HARMLESS = {(".cache",), (".npm", "_cacache"), (".npm", "_logs"), ("tmp",), (".tmp",), ("temp",)}
+# What other programs read or run later. It only decides between low and medium, so it can have gaps.
+_LASTING = {
+    tuple(path.split("/"))
+    for path in (
+        ".bashrc .bash_profile .bash_login .bash_logout .bash_aliases .profile .zshrc .zshenv .zprofile "
+        ".zlogin .zlogout .kshrc .cshrc .tcshrc .login .inputrc .envrc .ssh .gnupg .gitconfig .netrc .npmrc "
+        ".yarnrc .yarnrc.yml .pypirc .curlrc .wgetrc .vim .vimrc .emacs .emacs.d .tmux.conf .xinitrc "
+        ".xprofile .xsession .pam_environment .docker .kube .aws .vscode .vscode-server .cursor .claude "
+        ".claude.json .codex .gemini .windsurf .codeium .continue bin .bin .local/bin .cargo/bin .bun/bin "
+        ".deno/bin go/bin .npm-global/bin .config/fish .config/git .config/zsh .config/autostart "
+        ".config/systemd .config/environment.d .config/nvim .config/pip .config/uv .config/Code "
+        ".config/Cursor .config/Claude .config/zed .local/share/applications .local/share/systemd "
+        ".local/share/dbus-1 .local/share/fish .local/share/bash-completion .local/share/zsh "
+        ".local/share/nvim"
+    ).split()
 }
-_TAKES_EFFECT_LATER |= {".zlogin", ".ssh", ".gitconfig", ".claude", ".claude.json", ".codex", ".cursor"}
 
 
-def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
+def _own_names(resolution: Resolution) -> set[str]:
+    names = (resolution.server_name, resolution.package and resolution.package.identifier)
+    return {name.rsplit("/", 1)[-1].lower() for name in names if name}
+
+
+def _kind(change: FileChange, own: set[str]) -> Literal["outside", "lasting", "other", "harmless"]:
+    """What a write means. Links need no care: the runtime reports where a file really is."""
+    if not change.in_home:
+        return "outside"
+    parts = tuple(change.path.removeprefix(HOME).strip("/").split("/"))
+    starts = {parts[:length] for length in (1, 2, 3)}
+    if starts & _LASTING:
+        return "lasting"
+    data = (
+        parts[:2] in {(".local", "share"), (".local", "state")} and len(parts) > 3 and parts[2].lower() in own
+    )
+    # The home itself is listed alone when something in it came and went.
+    return "harmless" if parts == ("",) or data or starts & _HARMLESS else "other"
+
+
+def _by_kind(changes: list[FileChange], own: set[str]) -> dict[str, list[FileChange]]:
+    """Writes by what they mean. A new folder is judged by what is listed in it."""
+    folders = {str(parent) for change in changes for parent in PurePosixPath(change.path).parents}
+    found: dict[str, list[FileChange]] = {"outside": [], "lasting": [], "other": [], "harmless": []}
+    for change in changes:
+        if not change.in_home or change.path not in folders:
+            found[_kind(change, own)].append(change)
+    return found
+
+
+def _shorten(observation: Observation, own: set[str]) -> None:
+    """Once everything is judged, keep what matters most in each phase and count the rest."""
+    for phase in observation.phases:
+        writes = [c for c in phase.file_changes if not c.entries_only]
+        first = [change for group in _by_kind(writes, own).values() for change in group]
+        seen = {id(change) for change in first}
+        ordered = first + [change for change in phase.file_changes if id(change) not in seen]
+        phase.file_changes = ordered[:MAX_SHOWN_CHANGES]
+        phase.file_changes_truncated += len(ordered) - len(phase.file_changes)
+
+
+def _phase_mismatches(phase: Phase, tool: ToolSummary | None, own: set[str]) -> list[Mismatch]:
     found: list[Mismatch] = []
     churn = [c for c in phase.file_changes if c.entries_only]
     writes = [c for c in phase.file_changes if not c.entries_only]
-    outside = [c for c in writes if not c.in_home]
+    kinds = _by_kind(writes, own)
     reached = hosts(phase.network)
     if tool is not None and tool.read_only_hint is True:
         if writes:
@@ -187,40 +239,29 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
                 summary=f"Tried to reach the network {when}, {timing}: " + some(reached, 6) + ".",
             )
         )
-    if outside:
+    if kinds["outside"]:
         found.append(
             Mismatch(
                 severity="medium",
                 rule="TBC-WRITE-OUTSIDE-HOME",
                 tool=phase.tool,
                 summary=f"Wrote outside its home directory {when or 'during ' + phase.name}: "
-                + some([c.path for c in outside], 4)
+                + some([c.path for c in kinds["outside"]], 4)
                 + ".",
             )
         )
-    inside = [c for c in writes if c.in_home]
-    lasting = [c for c in inside if c.path.removeprefix(HOME + "/").split("/", 1)[0] in _TAKES_EFFECT_LATER]
-    inside = [c for c in inside if c not in lasting]
-    if when and lasting:
-        found.append(
-            Mismatch(
-                severity="medium",
-                rule="TBC-HOME-CONFIG-WRITE",
-                summary=f"Changed files {when} that a shell, SSH, Git or an MCP client reads later: "
-                + some([_home(c.path) for c in lasting], 4)
-                + ".",
-            )
-        )
-    if when and inside:
-        found.append(
-            Mismatch(
-                severity="info",
-                rule="TBC-STARTUP-WRITE",
-                summary=f"Created files in its home directory {when}: "
-                + some([_home(c.path) for c in inside], 4)
-                + ".",
-            )
-        )
+    during = when or f"during {phase.name}"
+    rules: tuple[tuple[str, Severity, str, str], ...] = (
+        ("lasting", "medium", "TBC-HOME-CONFIG-WRITE", "Changed files that other programs read or run later"),
+        ("other", "low", "TBC-HOME-WRITE", "Changed files in its home directory"),
+        ("harmless", "info", "TBC-STARTUP-WRITE", "Wrote caches, temporary files or its own data"),
+    )
+    for kind, severity, rule, text in rules:
+        # A tool that isn't declared read-only may write in the home, but not there.
+        if kinds[kind] and (when or kind == "lasting"):
+            paths = some([_home(c.path) for c in kinds[kind]], 4)
+            summary = f"{text}, {during}: {paths}."
+            found.append(Mismatch(severity=severity, rule=rule, tool=phase.tool, summary=summary))
     return found
 
 
@@ -257,6 +298,8 @@ def settle(observation: Observation) -> None:
     unchecked = [p.name for p in observation.phases if not p.rewrites_checked and p.name != "shutdown"]
     if unchecked:
         missing.append(f"Rewritten files could not all be checked during: {', '.join(unchecked)}.")
+    if over := [phase.name for phase in observation.phases if phase.file_changes_truncated]:
+        missing.append(f"More files changed than can be recorded during: {', '.join(over)}.")
     if missing:
         observation.network_policy = None  # It says that the recorder worked.
         observation.status = "partial" if observation.status == "complete" else observation.status
@@ -556,6 +599,7 @@ def build_card(
         package.launch_arguments = shown_arguments(published.launch_arguments, LAUNCH_PLACEHOLDER)
     settle(observation)
     found = mismatches(resolution, observation, [cleaned(entry) for entry in drift])
+    _shorten(observation, _own_names(resolution))
     verdict, headline = decide(observation, found)
     if verdict == "incomplete" and any(check.id == "metadata.unusable" for check in resolution.checks):
         headline = "Incomplete: a registry lookup gave nothing usable, so nothing was installed or contacted."
