@@ -1125,7 +1125,7 @@ def _clear_args(server_name: str, pin_file: str | None, signing_key: str | None)
     for option, path in (("--pin-file", pin_file), ("--signing-key", signing_key)):
         if path:
             # As this process opened it. Collapsing ".." could lead elsewhere behind a link.
-            args += [option, os.path.join(os.getcwd(), path)]
+            args += [option, path if os.path.isabs(path) else os.path.join(os.getcwd(), path)]
     return args
 
 
@@ -1208,7 +1208,10 @@ def _render_pin_stale(
     same = f" and the same {' and '.join(given)} as here" if given else ""
     click.echo(f"Remove one with `mcp-audit pin --clear NAME`{same}.")
     if not all(_can_be_argument(status.server_name) for status in stale):
-        click.echo("No command can name one of them. Remove its entry from the pin file by hand.")
+        click.echo(
+            "The pin of a name that can't be typed stays. It does nothing, because no config can be "
+            "pinned under it any more."
+        )
 
 
 def _datetime_or_none(value: datetime | None) -> str | None:

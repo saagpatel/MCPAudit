@@ -216,3 +216,17 @@ def test_a_report_never_replaces_the_target_of_the_named_config(
     )
     result = _run("watch", "--config", str(extra), "--json", str(target))
     assert result.exit_code == 2 and not target.exists()
+
+
+@pytest.mark.parametrize("kind", ["locked", "link"])
+def test_watch_says_why_there_is_nothing_to_watch(
+    locked: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    if kind == "link":
+        locked.chmod(0o700)
+        (locked / "mcp.json").symlink_to(locked / "nowhere.json")
+    _awatch(monkeypatch)
+    result = _run("watch")
+    text = "".join(result.output.split())
+    assert result.exit_code == 0 and "thatcanbewatched" in text
+    assert str(locked / "mcp.json") in text and ("PermissionError" if kind == "locked" else "alink") in text

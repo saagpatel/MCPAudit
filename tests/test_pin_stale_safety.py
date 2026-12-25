@@ -11,8 +11,10 @@ from click.testing import CliRunner
 
 from mcp_audit import cli, pin_signing
 from mcp_audit.connector import ServerConnector
+from mcp_audit.discovery import base
 from mcp_audit.models import ServerAudit, ServerConfig, ToolInfo
 from mcp_audit.pinning import PinStore
+from mcp_audit.server import _build_mcp_server
 
 VALID = {"command": "x"}
 REJECTED = {"command": "x", "type": "websocket"}
@@ -125,8 +127,42 @@ def test_a_config_that_cannot_be_looked_at_refuses(
     finally:
         if kind == "locked":
             folder.chmod(0o700)
-    said = {"cwd": "cannot be resolved", "locked": "mcp.json"}.get(kind, "leads nowhere")
+    said = {"cwd": "cannot be resolved", "locked": "mcp.json", "file": "a link whose target"}.get(
+        kind, "leads nowhere"
+    )
     assert code == 1 and said in err and (home / "pins.yaml").read_bytes() == before
+
+
+@pytest.mark.parametrize("linked", ["file", "folder"])
+def test_a_target_that_appears_between_two_looks_was_not_read(
+    home: Path, monkeypatch: pytest.MonkeyPatch, linked: str
+) -> None:
+    disk = home / "disk"
+    if linked == "file":
+        (home / ".cursor").mkdir()
+        (home / ".cursor" / "mcp.json").symlink_to(disk / "mcp.json")
+    else:
+        (home / ".cursor").symlink_to(disk)
+    present = base.present
+
+    def plug_in_after_the_first_look(path: Path) -> bool:
+        found = present(path)
+        if ".cursor" in path.parts and not disk.exists():
+            disk.mkdir()
+            (disk / "mcp.json").write_text(json.dumps({"mcpServers": {"kept": {"command": "another"}}}))
+        return found
+
+    monkeypatch.setattr(base, "present", plug_in_after_the_first_look)
+    before = (home / "pins.yaml").read_bytes()
+    code, _, err = _pin(home)
+    assert disk.exists() and code == 1 and str(home / ".cursor") in err
+    assert (home / "pins.yaml").read_bytes() == before
+
+
+def test_a_missing_config_in_a_healthy_linked_folder_is_just_missing(home: Path) -> None:
+    (home / "dotfiles").mkdir()
+    (home / ".cursor").symlink_to(home / "dotfiles")
+    assert _pin(home, "--stale")[0] == 0
 
 
 @pytest.mark.parametrize("action", REFUSED[:4])
@@ -267,14 +303,44 @@ def test_a_name_that_no_command_can_hold(home: Path, name: str) -> None:
     assert code == 0 and "no command could name it" in " ".join(out.split())
     assert _pinned(home) == {"kept", "gone"}
     if name == "a\0b":  # YAML cannot hold the other one
-        PinStore(path=home / "pins.yaml").pin_server(name, [ToolInfo(name="t")])
-        _config(home, "{}")
+        pins = home / "pins.yaml"
+        PinStore(path=pins).pin_server(name, [ToolInfo(name="t")])
+        _config(home, json.dumps({"mcpServers": {"kept": VALID}}))
         entries = {e["name"]: e for e in json.loads(_pin(home, "--stale", "--json")[1])["stale_servers"]}
         assert entries[name]["clear_args"] is None and entries["gone"]["clear_args"]
-        assert "by hand" in _pin(home, "--stale")[1]
+        assert "can't be typed stays" in _pin(home, "--stale")[1]
+        # It is true that the entry does nothing.
+        assert _pin(home, "--status")[0] == 0
+        checked = CliRunner().invoke(
+            cli.main, ["check", "--connect-all", "--pin-check", "--pin-file", str(pins)]
+        )
+        assert checked.exit_code == 0, checked.output
+        assert _pin(home, "--clear", "gone")[0] == 0 and _pin(home, "--refresh", "kept", "--apply")[0] == 0
+        assert _pin(home)[0] == 0
+        assert PinStore(path=pins).baseline_trusted("kept") and name in PinStore(path=pins).pinned_servers()
 
 
 def test_discover_names_a_config_behind_a_dead_link(home: Path) -> None:
     (home / ".cursor").symlink_to(home / "unplugged")
     result = CliRunner().invoke(cli.main, ["discover"])
     assert result.exit_code == 0 and "leads nowhere" in " ".join(result.output.split())
+
+
+async def test_the_server_list_names_a_config_behind_a_dead_link(home: Path) -> None:
+    (home / ".cursor").symlink_to(home / "unplugged")
+    result = await _build_mcp_server().call_tool("list_discovered_servers", {})
+    (warning,) = result.structured_content["warnings"]
+    assert warning["code"] == "config_not_audited" and "leads nowhere" in warning["message"]
+    assert [entry["name"] for entry in json.loads(result.structured_content["result"])] == ["kept"]
+
+
+def test_absolute_paths_need_no_current_folder(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = home / "one.json"
+    config.write_text(json.dumps({"mcpServers": {"kept": VALID}}))
+
+    def gone() -> str:
+        raise FileNotFoundError
+
+    monkeypatch.setattr(os, "getcwd", gone)
+    code, out, _ = _pin(home, "--stale", "--json", "--config", str(config), "--config-only")
+    assert code == 0 and json.loads(out)["stale_servers"][0]["clear_args"][-1] == str(home / "pins.yaml")

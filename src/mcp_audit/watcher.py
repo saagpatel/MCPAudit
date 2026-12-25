@@ -15,8 +15,7 @@ from rich.console import Console
 from rich.text import Text
 
 from mcp_audit.artifact_paths import validate_artifact_paths
-from mcp_audit.discovery import discover_all_configs
-from mcp_audit.discovery.base import broken_link, present
+from mcp_audit.discovery import ConfigParseError, discover_all_configs
 from mcp_audit.models import AuditReport, ClientType, ServerAudit
 from mcp_audit.redaction import one_line
 from mcp_audit.report import ReportGenerator
@@ -111,12 +110,15 @@ async def _watch_loop(
     gen = ReportGenerator(console=_console)
 
     extra_path = Path(extra_config) if extra_config else None
-    config_paths = _get_config_paths(client_list, extra_path)
+    unread: list[ConfigParseError] = []
+    config_paths = _get_config_paths(client_list, extra_path, unread)
     watch_paths = [path for path in config_paths if _watchable(path)]
     from mcp_audit.pinning import DEFAULT_PIN_PATH
 
     _validate_watch_outputs(json_output, sarif_output, [*config_paths, cfg_path, DEFAULT_PIN_PATH])
     if not watch_paths and extra_config is None:
+        for error in unread:
+            _error_console.print(terminal_safe(one_line(str(error))), style="yellow")
         _console.print("[yellow]No config files found that can be watched.[/yellow]")
         return
 
@@ -179,17 +181,19 @@ def _get_watch_paths(clients: list[ClientType] | None = None, extra_config: Path
 
 
 def _get_config_paths(
-    clients: list[ClientType] | None = None, extra_config: Path | None = None
+    clients: list[ClientType] | None = None,
+    extra_config: Path | None = None,
+    unread: list[ConfigParseError] | None = None,
 ) -> list[Path]:
     """Every config a report must not replace: also one that may not be read or whose target is missing."""
     discovered_paths: list[Path] = []
-    servers = discover_all_configs(clients, config_paths=discovered_paths)
+    servers = discover_all_configs(clients, unread, config_paths=discovered_paths)
     discovered_paths.extend(Path(server.config_path) for server in servers)
     paths: list[Path] = []
     seen: set[str] = set()
     for p in discovered_paths:
         identity = str(p)
-        if identity not in seen and (present(p) or broken_link(p)):
+        if identity not in seen:
             paths.append(p)
             seen.add(identity)
     if extra_config is not None and extra_config not in paths:

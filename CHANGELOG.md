@@ -83,7 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `watch` goes on without a config that it may not read and names it. It writes no report
+- `watch` goes on without a config that it may not read and names it, also when there is
+  nothing else to watch. It writes no report
   while a config is in a folder that may not be opened, as `check` already did, because
   that config could be a link to the file the report would replace. It also refuses to
   write a report to the missing target of a linked config.
@@ -93,7 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a server command in a folder that may not be opened stopped `check` and `discover`.
 - Discovery reports a client config behind a link that leads nowhere, one in a folder that
   may not be opened, and client folders that cannot be found out. Before, the servers
-  there were missing without a word, or the command stopped with a traceback.
+  there were missing without a word, or the command stopped with a traceback. The `serve`
+  tool `list_discovered_servers` lists such configs as `config_not_audited` warnings.
 - `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as
   they already do for two valid entries, so the shared pin is not overwritten.
 - `pin --config` with a missing or unusable file gives a message instead of a traceback.
