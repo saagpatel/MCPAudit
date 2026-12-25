@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import sys
@@ -33,21 +34,25 @@ from mcp_audit.trust.resolve import (
     TargetError,
     parse_target,
 )
-from mcp_audit.trust.run import TrustOptions, run_trust, synthetic_env
+from mcp_audit.trust.run import TrustOptions, run_trust
 from mcp_audit.trust.sandbox import (
+    MAX_ERROR_BYTES,
     WITHHELD,
     PhaseRecord,
     RuntimeUnavailable,
     Sandbox,
     SandboxConfig,
+    SandboxError,
+    error_tail,
     without_private_text,
 )
-from mcp_audit.trust.session import ExercisePlan, _without_logs, observe_remote, observe_stdio
+from mcp_audit.trust.session import ExercisePlan, _describe, _without_logs, observe_remote, observe_stdio
 from mcp_audit.trust.shown import shown_card, shown_pin
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch, registry_routes, server_json
 
 SECRET = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz123456"
+PASSWORD = "synthetic-proxy-password"
 NOTE = "Text that looks like a credential"
 
 
@@ -154,14 +159,6 @@ def test_messages_name_neither_the_install_path_nor_a_password(
     monkeypatch.setenv("HOME", "/Users/made-up")
     text = "%2fUsers%2Fmade-up%2Fx /Users/made-up/y /Users/made-up2 /Users/made-up.old /Users/made-up."
     assert without_private_text(text) == "~%2Fx ~/y /Users/made-up2 /Users/made-up.old ~."
-
-
-def test_required_proxy_variables_stay_empty() -> None:
-    names = ("HTTPS_PROXY", "no_proxy", "TOKEN")
-    package = PackageRef(
-        registry_type="npm", identifier="x", env=[EnvVar(name=name, required=True) for name in names]
-    )
-    assert list(synthetic_env(package)) == ["TOKEN"]
 
 
 def _phase(tool: str, **values: Any) -> Phase:
@@ -284,19 +281,6 @@ def test_a_rejected_target_is_not_repeated(form: str) -> None:
     assert result.exit_code == 2 and SECRET not in result.output
 
 
-async def test_a_failed_install_still_names_the_empty_proxy_variable(tmp_path: Path) -> None:
-    client = tmp_path / "docker"
-    client.write_text('#!/bin/sh\n[ "$1" = version ] && echo "1 linux/any" && exit 0\nexit 1\n')
-    client.chmod(0o755)
-    package = PackageRef(
-        registry_type="npm", identifier="x", version="1.0.0", env=[EnvVar(name="HTTPS_PROXY", required=True)]
-    )
-    options = TrustOptions(sandbox=SandboxConfig(binary=str(client)))
-    observation, _, _ = await run.observe_container(package, options)
-    assert observation.error is not None and "Package install failed" in observation.error
-    assert any("HTTPS_PROXY" in limit for limit in observation.limits)
-
-
 @pytest.mark.parametrize("name", ["mcp-token", "mcp-server-api-key"])
 def test_a_package_name_that_ends_like_a_label_keeps_its_version(name: str) -> None:
     package = PackageRef(
@@ -402,3 +386,61 @@ async def test_a_refused_clean_up_is_named_piece_by_piece(
     await sandbox.__aexit__()
     assert len(notes) == len(left)
     assert all(piece in note and answer in note for piece, note in zip(left, notes, strict=True))
+
+
+@pytest.mark.parametrize("failing", ["commit", "run"])
+async def test_runtime_errors_hide_credentials_and_the_home_path(
+    failing: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = tmp_path / "docker"
+    client.write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        "if sys.argv[1] == 'version': print('1 linux/any')\n"
+        f"elif sys.argv[1] == '{failing}':\n"
+        f"    sys.exit('proxy http://user:{PASSWORD}@proxy.example.test:3128 refused, "
+        f"see {tmp_path}/.docker/config.json and {tmp_path}-other/x')\n"
+        'elif sys.argv[1] == \'run\': print(\'MCPAUDIT_META={"version": "1", "bin": "cli.js"}\')\n'
+    )
+    client.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    package = PackageRef(registry_type="npm", identifier="notes-mcp", version="1.0.0")
+    with pytest.raises(SandboxError) as caught:
+        async with Sandbox(SandboxConfig(binary=str(client))) as sandbox:
+            await sandbox.prepare(package)
+    text = str(caught.value)
+    assert PASSWORD not in text and "proxy.example.test" in text
+    assert "~/.docker/config.json" in text and f"{tmp_path}/" not in text and f"{tmp_path}-other/x" in text
+
+
+def _log(text: str) -> io.TextIOWrapper:
+    return io.TextIOWrapper(io.BytesIO(text.encode()), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        f"api_key={PASSWORD}\n",
+        f"api_key=\n{PASSWORD}\n",
+        f'password = "first {PASSWORD}\nmore {PASSWORD}\nlast {PASSWORD}"\n',
+    ],
+)
+def test_error_output_is_checked_as_a_whole_or_not_shown(secret: str) -> None:
+    for filler in (0, 2000, MAX_ERROR_BYTES // 2 - 100, MAX_ERROR_BYTES // 2, MAX_ERROR_BYTES):
+        text = secret + "x\n" * filler
+        for shown in (_describe(RuntimeError("x"), _log(text)), error_tail(text.encode(), 10**6)):
+            assert PASSWORD not in shown
+            assert (WITHHELD in shown) == (len(text) > MAX_ERROR_BYTES)
+
+
+def test_a_short_error_is_shown_in_full() -> None:
+    assert error_tail(b"one\n\ntwo\nthree\nfour\n", 3) == "two | three | four"
+    assert error_tail(b"", 3) == ""
+
+
+def test_error_text_of_the_server_session_is_cleaned_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    log = _log(f"proxy http://user:{PASSWORD}@proxy.example.test:3128\nsee {tmp_path}/.docker/config.json\n")
+    text = _describe(RuntimeError("x"), log)
+    assert PASSWORD not in text and "~/.docker/config.json" in text and str(tmp_path) not in text
