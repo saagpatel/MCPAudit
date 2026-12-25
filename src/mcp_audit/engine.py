@@ -81,10 +81,7 @@ def connect_refusal(server: ServerConfig) -> str | None:
     if server.launch_blocker == "cwd":
         return "its source sets a working folder (cwd), which MCPAudit does not apply."
     if server.launch_blocker == "unread_file":
-        return (
-            "a Codex file that is not read here can switch it off. No option overrides this: move that file "
-            "away, or check the server through a small --config file."
-        )
+        return "a Codex file that is not read here can switch it off. No option overrides this."
     return None
 
 

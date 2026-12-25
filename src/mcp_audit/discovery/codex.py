@@ -61,9 +61,18 @@ def unread_layers(project: Path) -> list[Path]:
     # A linked project folder has other parents than the folder it leads to.
     for start in (project, Path(os.path.realpath(project))):
         layers += [folder / ".codex" / "config.toml" for folder in _project_folders(start)]
-    found = {os.path.realpath(path): path for path in reversed(layers) if _present(path)}
-    found.pop(os.path.realpath(home / "config.toml"), None)
+    found = {_place(path): path for path in reversed(layers) if _present(path)}
+    found.pop(_place(home / "config.toml"), None)
     return list(reversed(found.values()))
+
+
+def _place(path: Path) -> Path:
+    """The path with only the folder above .codex resolved.
+
+    A project's .codex, or the file in it, can be a link to the main one. Codex then
+    reads the main file once more, over the profile, so it is not the same place.
+    """
+    return Path(os.path.realpath(path.parent.parent), path.parent.name, path.name)
 
 
 def profile_name(path: Path) -> str | None:
