@@ -1330,7 +1330,7 @@ Additive, optional fields for compatibility with older reports:
   exercised, a server that writes a new file on every request can still be
   reported against that tool.
 
-- `client_identity`: the presented MCP client name/version, e.g. `mcp-audit/3.1.0`;
+- `client_identity`: the presented MCP client name/version, e.g. `mcp-audit/4.0.0`;
   MCPAudit presents this explicit identity on stdio, Streamable HTTP, and SSE,
   in canary and ordinary connected scans. Older reports load with an empty string
   (identity unrecorded), not the current package identity.

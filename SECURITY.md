@@ -189,6 +189,7 @@ themselves. See
 
 | Version | Supported |
 |---------|-----------|
+| 4.x | Yes |
 | 3.x | Yes |
 | 2.x | Security fixes only, until 2027-03-01 |
 | 1.x and earlier | No |

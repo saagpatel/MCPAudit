@@ -7,20 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.1.0] - Unreleased
+## [4.0.0] - Unreleased
+
+### Read this first: `serve` lookup tools no longer connect on their own
+
+Eight lookup tools of `mcp-audit serve` connect to your MCP servers only when a
+call says `connect=true`. Up to 3.0.0 every call started or contacted them. This
+is why the version is 4.0.0.
+
+**What an agent sees less of.** It gets no error, only fewer findings and often lower
+scores. Each affected result carries a `static_result` warning that says what is
+missing. An empty list with that warning means "not checked", not "clean".
+
+| Tool | What a call without `connect=true` leaves out |
+|---|---|
+| `get_injection_findings` | All findings: they need live tool, prompt or resource text |
+| `get_ssrf_findings` | All findings: they need live tools or resources |
+| `get_shadowing_findings` | All findings: they need live tool lists |
+| `get_escalation_findings` | All findings: they need a live tool list and a pin baseline |
+| `get_trifecta_findings` | Everything but evidence from the configuration |
+| `get_high_risk_servers` | Risk seen in tool metadata; scores rest on configuration and overrides |
+| `check_server` | Tool metadata, and pin drift checks that need a live tool list |
+| `get_provenance_findings` | Nothing: it compares launch configuration with the pin |
+
+**The switch back.** Pass `connect=true` in the call. It is a choice per call;
+there is no setting that turns it on for all of them. It starts configured local
+programs and contacts configured endpoints of workstation-scope servers, as
+before. Report fields, exit codes and `schema_version` do not change.
 
 ### Upgrade notes
 
-- **Changed default, read first.** The eight `mcp-audit serve` lookup tools
-  (`get_high_risk_servers`, `check_server`, `get_injection_findings`,
-  `get_ssrf_findings`, `get_trifecta_findings`, `get_shadowing_findings`,
-  `get_escalation_findings` and `get_provenance_findings`) no longer connect to
-  servers by default. 3.0.0 kept their live probing. Static results now carry a `static_result` coverage
-  warning that says which live metadata is missing, so a client that relied on
-  live tool descriptions will see fewer findings, not an error. Pass
-  `connect=true` to restore live probing of workstation-scope servers, which can
-  start configured stdio programs or contact configured endpoints. No report
-  field, exit code or `schema_version` changes.
+- A limit such as `mcp-audits<4` keeps this release out. The 2.x line gets
+  security fixes only until March 1, 2027.
 - Both new commands below are experimental. Their output, rules and flags may
   change in a minor release.
 
@@ -156,12 +174,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Release status: candidate
 Publication decision: NO-GO
 
-MCPAudit 3.1.0 is a candidate for review and CI validation only. This source
+MCPAudit 4.0.0 is a candidate for review and CI validation only. This source
 state does not authorize tagging, publication, Registry mutation, deployment,
 or claims of downstream adoption. The release-state flip belongs in a separate
 reviewed PR after the candidate lands.
 
-Package and lock metadata name 3.1.0 for all three lockstep distributions
+Package and lock metadata name 4.0.0 for all three lockstep distributions
 (`mcp-audits`, `mcp-audits-labs`, `mcp-audits-proof`). Published-version
 metadata, the Registry descriptor, Action examples, and pre-commit examples
 remain at 3.0.0. Retain `mcp-audits==3.0.0` as the rollback pin and verify
@@ -3072,7 +3090,7 @@ real workstations; API surface may still shift before the `1.0.0` stable cut.
 - `mcp-audit` CLI entry point
 
 [Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...HEAD
-[3.1.0]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...HEAD
+[4.0.0]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...HEAD
 [3.0.0]: https://github.com/saagpatel/MCPAudit/compare/v2.12.0...v3.0.0
 [2.12.0]: https://github.com/saagpatel/MCPAudit/compare/v2.11.0...v2.12.0
 [2.11.0]: https://github.com/saagpatel/MCPAudit/compare/v2.10.1...v2.11.0

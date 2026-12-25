@@ -19,17 +19,17 @@ tests, and install path agree.
 - Known limitations are documented in release notes and beta/stable readiness
   docs.
 
-## Current 3.1.0 Candidate State
+## Current 4.0.0 Candidate State
 
-The 3.1.0 source state is a candidate for review and CI validation only. It
+The 4.0.0 source state is a candidate for review and CI validation only. It
 adds the experimental `mcp-audit trust` and `check --canary-observe`, makes the
 `serve` lookup tools static by default (`connect=true` restores live probing),
 and carries detector and package-check fixes. Upgrade notes and remaining
 limitations are recorded in the changelog and
-[candidate notes](../docs/3.1-RELEASE-NOTES.md); the 3.0 breaks stay in the
+[candidate notes](../docs/4.0-RELEASE-NOTES.md); the 3.0 breaks stay in the
 [migration guide](../docs/3.0-MIGRATION.md). The supported MCP dependency
 remains `mcp>=2.2.0,<3.0`, and `schema_version` is unchanged. Package and lock
-metadata name 3.1.0 for all three distributions; `server.json`, Action
+metadata name 4.0.0 for all three distributions; `server.json`, Action
 examples, and pre-commit examples retain published 3.0.0. Publication remains
 `NO-GO`; source metadata does not prove public availability. Release evidence
 must query each external surface separately.
@@ -38,7 +38,7 @@ Release evidence must establish:
 
 - package, lock metadata for all three distributions, changelog candidate
   section, versioned candidate notes, and `docs/release-state.json` agree on
-  candidate 3.1.0; `server.json` and Action/pre-commit examples retain
+  candidate 4.0.0; `server.json` and Action/pre-commit examples retain
   published 3.0.0 until a separate reviewed release-state flip; publication
   evidence must still report PyPI for all six files, the GitHub tag, the Action ref, and the
   official Registry entry separately;
