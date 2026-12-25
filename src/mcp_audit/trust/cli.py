@@ -105,7 +105,8 @@ def trust(
     drift checks.
 
     Exit codes: 0 no mismatches observed, 1 review or do not install,
-    3 incomplete, or no container runtime for a package (remote URLs need none).
+    3 incomplete, or no container runtime for a package (remote URLs need none),
+    130 stopped with Ctrl-C.
     """
     try:
         checked = parse_target(target)
@@ -146,6 +147,9 @@ def trust(
         click.echo(f"Error: {exc}", err=True)
         click.echo("Nothing was installed or started. Start a container runtime and rerun.", err=True)
         raise SystemExit(3) from None
+    except KeyboardInterrupt:
+        click.echo("Stopped; no card was made.", err=True)
+        raise SystemExit(130) from None
     except Exception as exc:  # noqa: BLE001 - a traceback would repeat text from outside
         click.echo(
             f"Error: The check stopped unexpectedly ({type(exc).__name__}); no card was made.", err=True

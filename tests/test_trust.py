@@ -550,7 +550,7 @@ async def test_directory_churn_is_entries_only(monkeypatch: pytest.MonkeyPatch) 
     phase = Phase(name="tool:list_notes", tool="list_notes", is_error=False, file_changes=record.changes)
     card = build_card(resolution(), observation([phase]), [], None)
     assert [m.rule for m in card.mismatches] == ["TBC-TRANSIENT-WRITE"]
-    assert card.verdict == "no_mismatches_observed"
+    assert card.verdict == "review"
     assert json.loads(card.suggestions[1].body)["permissions"]["allow"] == []
 
 
@@ -891,7 +891,7 @@ async def test_outside_home_write_survives_truncation(monkeypatch: pytest.Monkey
     card = build_card(resolution(), observation([phase]), [], None)
     assert "TBC-WRITE-OUTSIDE-HOME" in {m.rule for m in card.mismatches}
     writes = next(s for s in card.suggestions if s.title == "Filesystem writes").body
-    assert "list truncated" in writes and "nothing else was written" not in writes
+    assert "list truncated" in writes and "nothing else was recorded" not in writes
 
 
 def test_missing_registry_status_is_unknown_not_fail() -> None:

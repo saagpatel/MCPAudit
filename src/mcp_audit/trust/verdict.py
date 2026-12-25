@@ -59,6 +59,12 @@ def hosts(events: list[NetworkEvent]) -> list[str]:
     return list(seen)
 
 
+def some(items: list[str], limit: int) -> str:
+    """The first items. A text that leaves some out says how many and where they are."""
+    more = len(items) - limit
+    return ", ".join(items[:limit]) + (f" and {more} more (see card.json)" if more > 0 else "")
+
+
 def _home(path: str) -> str:
     return "$HOME" + path.removeprefix(HOME) if path == HOME or path.startswith(HOME + "/") else path
 
@@ -104,7 +110,7 @@ def mismatches(resolution: Resolution, observation: Observation, drift: list[Mis
                 severity="medium",
                 rule="TBC-LOCAL-CLAIM-NET",
                 summary="Its description reads as local or offline, yet it tried to reach "
-                + ", ".join(hosts(all_events)[:5])
+                + some(hosts(all_events), 5)
                 + ".",
             )
         )
@@ -127,7 +133,7 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
                     rule="TBC-READONLY-WRITE",
                     tool=tool.name,
                     summary=f"Declared read-only, but {len(writes)} file change(s) appeared during its call: "
-                    + ", ".join(_home(c.path) for c in writes[:4])
+                    + some([_home(c.path) for c in writes], 4)
                     + ".",
                 )
             )
@@ -143,7 +149,7 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
                         if closed
                         else "Read-only tool reached the network during its call: "
                     )
-                    + ", ".join(reached[:5])
+                    + some(reached, 5)
                     + ".",
                 )
             )
@@ -154,7 +160,7 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
                     rule="TBC-TRANSIENT-WRITE",
                     tool=tool.name,
                     summary="Declared read-only, but created and removed temporary entries (such as lock "
-                    "files) during its call in: " + ", ".join(_home(c.path) for c in churn[:4]) + ".",
+                    "files) during its call in: " + some([_home(c.path) for c in churn], 4) + ".",
                 )
             )
         return found
@@ -165,7 +171,7 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
             Mismatch(
                 severity="medium",
                 rule="TBC-UNPROMPTED-NET",
-                summary=f"Tried to reach the network {when}, {timing}: " + ", ".join(reached[:6]) + ".",
+                summary=f"Tried to reach the network {when}, {timing}: " + some(reached, 6) + ".",
             )
         )
     if outside:
@@ -175,7 +181,7 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
                 rule="TBC-WRITE-OUTSIDE-HOME",
                 tool=phase.tool,
                 summary=f"Wrote outside its home directory {when or 'during ' + phase.name}: "
-                + ", ".join(c.path for c in outside[:4])
+                + some([c.path for c in outside], 4)
                 + ".",
             )
         )
@@ -186,7 +192,7 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
                 severity="info",
                 rule="TBC-STARTUP-WRITE",
                 summary=f"Created files in its home directory {when}: "
-                + ", ".join(_home(c.path) for c in inside[:4])
+                + some([_home(c.path) for c in inside], 4)
                 + ".",
             )
         )
@@ -227,7 +233,7 @@ def settle(observation: Observation) -> None:
     if unchecked:
         missing.append(f"Rewritten files could not all be checked during: {', '.join(unchecked)}.")
     if missing:
-        observation.network_policy = None  # It promises that everything was captured.
+        observation.network_policy = None  # It says that the recorder worked.
         observation.status = "partial" if observation.status == "complete" else observation.status
         for tool in observation.tools:
             if tool.exercised:
@@ -247,6 +253,8 @@ def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, st
         return "review", "Review before installing: what it did differs from what it claims."
     if observation.missing:
         return "incomplete", "Incomplete: something could not be observed; see what is missing below."
+    if found:
+        return "review", "Review before installing: there are smaller mismatches; see below."
     if observation.mode == "outside":
         return (
             "no_mismatches_observed",
@@ -375,7 +383,7 @@ def _egress(resolution: Resolution, observation: Observation) -> Suggestion:
             safe = host.replace("\n", "?").replace("\r", "?")
             lines.append(f"review {safe}  # attempted during {', '.join(dict.fromkeys(phases))}")
         lines.append(
-            "deny *  # nothing else was attempted" if seen else "deny *  # no egress attempts observed"
+            "deny *  # nothing else was recorded" if seen else "deny *  # no egress attempts recorded"
         )
     return Suggestion(
         title="Network egress",
@@ -400,7 +408,7 @@ def _filesystem(observation: Observation) -> Suggestion:
         lines.append("# list truncated: more paths were written than the card shows; review before allowing")
     else:
         lines.append(
-            "deny-write *  # nothing else was written" if roots else "deny-write *  # no writes observed"
+            "deny-write *  # nothing else was recorded" if roots else "deny-write *  # no writes recorded"
         )
     return Suggestion(
         title="Filesystem writes",

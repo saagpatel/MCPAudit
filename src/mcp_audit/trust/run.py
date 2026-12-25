@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
 from urllib.parse import urlsplit
@@ -17,18 +18,20 @@ from mcp_audit.trust.sandbox import PROXY_NAMES, Sandbox, SandboxConfig, Sandbox
 from mcp_audit.trust.session import NOT_PUBLIC, ExercisePlan, observe_remote, observe_stdio
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 
+ENDING_SECONDS = 2.0  # How long a failed session waits for the server to have ended.
 SINKHOLE_POLICY = (
-    "sinkhole: DNS is answered with placeholder addresses and every {ipv4}TCP connection "
-    "and UDP datagram is captured inside the sandbox{ipv6}; nothing leaves it"
+    "sinkhole: DNS is answered with placeholder addresses, and {ipv4}TCP connections and UDP "
+    "datagrams go to a recorder inside the sandbox{ipv6}; nothing leaves it"
 )
 CONTAINER_LIMITS = (
     "File reads are not recorded; writes are measured against the freshly installed image.",
     "Writes to tmpfs mounts such as /dev/shm are not visible.",
-    "Only tools declared read-only (or named with --safe-tool) were called, with synthetic inputs; "
+    "The card names what was recorded. Other protocols than TCP and UDP, such as ICMP, are not seen.",
+    "Only tools declared read-only (or named with --safe-tool) are called, with synthetic inputs; "
     "every other tool's behaviour is unobserved.",
     "Effects are attributed to the phase in which they appeared; background activity can land in a "
     "neighbouring phase.",
-    "One short session was observed; delayed or conditional behaviour may not have triggered.",
+    "At most one short session is observed; delayed or conditional behaviour may not have triggered.",
     "Rewrites of files already changed in an earlier phase are detected by size and modification time "
     "while the server runs; a rewrite that keeps both, or one during shutdown, is not seen.",
     "Non-DNS UDP is counted without its destination.",
@@ -109,7 +112,8 @@ async def observe_container(
             observation.network_policy = SINKHOLE_POLICY.format(**only)
         except SandboxError as exc:
             observation.error = str(exc)
-            observation.limits.insert(0, install)
+            if sandbox.install_ran:
+                observation.limits.insert(0, install)
             return observation, tools, command
 
         async def attest() -> None:
@@ -118,11 +122,19 @@ async def observe_container(
                 raise SandboxError("The server was not in the closed network.")
 
         async def before_end() -> None:
-            ended = "The server ended by itself, so it was not observed to the end."
-            observation.proof["running"] = "" if await sandbox.running() else ended
+            observation.proof["running"] = await sandbox.ended()
+
+        async def on_failure() -> None:
+            # Its output can close a moment before it ends. Still running confirms nothing here.
+            with anyio.move_on_after(ENDING_SECONDS, shield=True), suppress(SandboxError):
+                while not (ended := await sandbox.ended()):
+                    await anyio.sleep(0.2)
+                observation.proof["running"] = ended
 
         params = sandbox.server_parameters(prepared, package.arguments, env)
-        tools = await observe_stdio(params, sandbox.snapshot, options.plan, observation, attest, before_end)
+        tools = await observe_stdio(
+            params, sandbox.snapshot, options.plan, observation, attest, before_end, on_failure
+        )
         observation.limits[:0] = [install, *CONTAINER_LIMITS]
         try:
             await sandbox.stop_server()
@@ -198,4 +210,7 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
     # An empty listing still pins: a server that drops every tool is drift too.
     pin = build_pin(resolution, observation, tools) if observation.tools_listed else None
     drift = compare_pin(options.previous_pin, pin) if options.previous_pin and pin else []
+    if options.previous_pin and pin and not drift:
+        same = "The tools are the same as in the pin passed with --pin."
+        resolution.checks.append(Check(id="pin.same", status="pass", summary=same))
     return TrustResult(card=build_card(resolution, observation, drift, command), pin=pin)
