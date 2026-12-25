@@ -17,6 +17,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   link that leads nowhere. `--clear`, `--status` and the key commands still work.
 - **`check` can newly exit 2 under `fail_on.config_health`**: a config behind a link that
   leads nowhere, and locations that cannot be worked out, are now findings.
+- **`pin --clear NAME` exits 1 if no pin matches**, or if the text matches two pins; it
+  printed "Removed" and exited 0. An empty `--config`, `--server`, `--clear` or `--refresh`,
+  such as from an unset shell variable, exits 2; it counted as not given.
+- **`pin --config-only` keeps every existing pin** and still exits 0. It replaced them. To
+  update one, review it with `--refresh NAME` and the same options, then add `--apply`.
+- `pin` and `pin --refresh` skip a server whose name is empty, longer than 1,000 bytes or
+  holds a control character or line break. Rename it in its config.
+- `pin --stale` and `--clear-stale` print each name complete, in quotes and on a line of its
+  own instead of in a table. `--clear` takes the exact name or that quoted form. `--json`
+  keeps its fields.
+- A name in two server maps of one VS Code file counts as two servers if the entries differ,
+  so `pin` skips it and `check_server` calls it ambiguous. Entries that say the same are one.
 
 ### Fixed
 
@@ -32,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A server map that is `null`, a Cursor or VS Code file with only comments and an empty
   VS Code `settings.json` count as no servers. A setting repeated outside the server maps
   no longer stops `check_server`.
+- `pin --clear-stale --apply` leaves a pin that changed after it was listed.
+- The pin file is UTF-8 in every locale, and U+0085 in it no longer turns into a space,
+  which broke the signature.
 
 ## [4.0.0] - 2026-12-25
 
