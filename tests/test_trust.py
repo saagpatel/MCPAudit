@@ -22,6 +22,7 @@ from click.testing import CliRunner
 from mcp_audit.cli import main
 from mcp_audit.models import ToolAnnotations, ToolInfo
 from mcp_audit.trust import sinkhole_agent
+from mcp_audit.trust.cli import trust
 from mcp_audit.trust.models import (
     FileChange,
     NetworkEvent,
@@ -389,7 +390,7 @@ def test_remote_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_cli_rejects_ambiguous_target() -> None:
-    result = CliRunner().invoke(main, ["trust", "left-pad"])
+    result = CliRunner().invoke(trust, ["left-pad"])
     assert result.exit_code == 2 and "registry:NAME" in result.output
 
 
@@ -398,7 +399,7 @@ def test_cli_without_runtime_exits_3(monkeypatch: pytest.MonkeyPatch, tmp_path: 
         raise RuntimeUnavailable("The docker daemon is not reachable.")
 
     monkeypatch.setattr("mcp_audit.trust.cli.run_trust", unavailable)
-    result = CliRunner().invoke(main, ["trust", NAME, "--out", str(tmp_path / "out")])
+    result = CliRunner().invoke(trust, [NAME, "--out", str(tmp_path / "out")])
     assert result.exit_code == 3 and "Nothing was installed or started" in result.output
     assert not (tmp_path / "out").exists()
 
@@ -414,7 +415,7 @@ def test_cli_writes_card_html_and_pin(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
     monkeypatch.setattr("mcp_audit.trust.cli.run_trust", fake)
     out = tmp_path / "out"
-    result = CliRunner().invoke(main, ["trust", NAME, "--out", str(out), "--json"])
+    result = CliRunner().invoke(trust, [NAME, "--out", str(out), "--json"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["schema"] == "mcp-audit.trust-card/1"
     assert sorted(p.name for p in out.iterdir()) == ["card.html", "card.json", "pin.json"]
@@ -822,7 +823,7 @@ def test_cli_never_overwrites_the_pin_it_compares_against(
         return TrustResult(card=build_card(resolution(), obs, [], None), pin=drifted)
 
     monkeypatch.setattr("mcp_audit.trust.cli.run_trust", fake)
-    result = CliRunner().invoke(main, ["trust", NAME, "--out", str(out), "--pin", str(baseline)])
+    result = CliRunner().invoke(trust, [NAME, "--out", str(out), "--pin", str(baseline)])
     assert result.exit_code == 0, result.output
     assert baseline.read_text() == original
     assert json.loads((out / "pin.new.json").read_text())["tools"][0]["name"] == "other"
@@ -944,11 +945,15 @@ def test_remote_egress_line_uses_the_endpoint_port() -> None:
     assert egress.startswith("allow 127.0.0.1:8080")
 
 
-def test_trust_is_marked_experimental_with_its_limits() -> None:
-    result = CliRunner().invoke(main, ["trust", "--help"])
+def test_trust_is_not_offered_yet_and_marked_experimental() -> None:
+    listing = CliRunner().invoke(main, ["--help"]).output
+    assert "Trust Before Connect" not in listing and "check a server in a sandbox" not in listing
+    result = CliRunner().invoke(main, ["trust", NAME])
+    assert result.exit_code == 2 and "No such command" in result.output
+    result = CliRunner().invoke(trust, ["--help"])
     assert result.exit_code == 0
     assert "(experimental)" in result.output and "only listed" in result.output.replace("\n", " ")
-    listing = CliRunner().invoke(main, ["--help"]).output
-    assert "Experimental: check a server in a sandbox" in listing
     guide = (Path(__file__).parents[1] / "docs" / "guides" / "trust-before-connect.md").read_text()
-    assert guide.splitlines()[2].startswith("> **Experimental.**") and "observed from outside only" in guide
+    assert (
+        guide.splitlines()[2].startswith("> **Not released yet.**") and "observed from outside only" in guide
+    )

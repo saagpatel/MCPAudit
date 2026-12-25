@@ -1,5 +1,8 @@
 # Trust Before Connect
 
+> **Not released yet.** The command `trust` is in the source, but no release offers it:
+> `mcp-audit trust` ends with "No such command". This guide describes the plan.
+>
 > **Experimental.** The command, its card format (`mcp-audit.trust-card/1`),
 > its rules and its flags may change between releases. Known limits, all
 > detailed under [Limits](#limits):
