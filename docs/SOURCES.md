@@ -62,7 +62,7 @@ or changes a grade. SARIF does not hold it.
 - Names are compared exactly. `a-b` and `a_b` are two lines.
 - **The same name can mean two servers.** The line shows every source, so check the files when it matters.
 - A running process is named after its package or program, so it often differs from the name in a file. If a configured entry starts a program of that name, the line says "may be `NAME`", and adds "which is switched off" when that entry is. The two lines stay separate, because another copy of the same program looks the same.
-- Otherwise a running process whose name no source has is marked. If every source was read, the mark is "no source has this name". If not, it is "in no source that was read", and one line says that some sources were not read. That is so with `--client`, with `--config` without `--include-discovered`, when a config file was skipped or could not be read, when `~/.claude.json` holds other project scopes (empty ones too), and when `claude mcp list` was asked for and failed or was cut.
+- Otherwise a running process whose name no source has is marked. If every source this run was asked to read was read, the mark is "no source has this name". If some were not read, or were left out, it is "in no source that was read", and one line says that some sources were not read. That is so with `--client`, with `--config` without `--include-discovered`, when a config file was skipped or could not be read, when `~/.claude.json` holds other project scopes (empty ones too), and when `claude mcp list` was asked for and failed or was cut.
 - If only switched-off entries have the name, the mark is "switched off in every read source that has this name".
 - With `--connect --server ID` the list holds the selected server only.
 

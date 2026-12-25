@@ -2707,9 +2707,10 @@ warning, grade or estimate. See [Sources](SOURCES.md).
 - `configured`: a settings file or `claude mcp list` has the name, not switched off.
 - `running`: a process has the name.
 - `may_be`: `{name, switched_off}` for each configured entry that starts a program of this name.
-- `note`: a fixed word for a running name, or `null`. `no_source`: every source was read
-  and none has it. `sources_incomplete`: no source that was read has it, but some were not
-  read. `switched_off`: only switched-off entries have it.
+- `note`: a fixed word for a running name, or `null`. `no_source`: every source
+  this run was asked to read was read, and none has it. `sources_incomplete`: no source
+  that was read has it, but some were not read, or were left out with `--client` or
+  `--config`. `switched_off`: only switched-off entries have it.
 
 `seen_servers` is present only when `--running` or `--from-claude-cli` was used. It holds
 counts and problems, never a name or a command line:
