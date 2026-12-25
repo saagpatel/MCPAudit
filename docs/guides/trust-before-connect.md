@@ -269,6 +269,8 @@ drifted surface never quietly becomes the next baseline.
   20,000, or the check fails), the run is partial and no tool gets `allow`.
 - Recorded host names are reduced to letters, digits, `.`, `-` and `:`; any
   other character a server put in a name shows as `?`.
+- The network recorder numbers its lines and stops after 20,000. A missing or unreadable
+  line, a missing end or a reached limit makes the run incomplete.
 - If write or network recording fails, the run is reported as incomplete
   rather than clean.
 - One short session is observed. Delayed or conditional behaviour may not

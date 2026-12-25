@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
+import sys
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,7 +32,14 @@ from mcp_audit.trust.models import (
 from mcp_audit.trust.render import html, terminal
 from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE, Resolver
 from mcp_audit.trust.run import TrustOptions, TrustResult, run_trust
-from mcp_audit.trust.sandbox import PhaseRecord, RuntimeUnavailable, Sandbox, SandboxConfig, parse_sink_log
+from mcp_audit.trust.sandbox import (
+    PhaseRecord,
+    RuntimeUnavailable,
+    Sandbox,
+    SandboxConfig,
+    parse_sink_log,
+    sink_log_gap,
+)
 from mcp_audit.trust.session import ExercisePlan, summarize_tool
 from mcp_audit.trust.shown import HIDDEN_ARGUMENTS, shown, shown_name, without_logs
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
@@ -356,6 +365,7 @@ case "$1" in
     m='[]'; n="container:mcp-audit-trust-sink-${{4##*-}}"
     case "{fail}" in mount) m='[{{"Source":"{private}"}}]';; bridge) n=bridge;; unreadable) exit 9;; esac
     echo "$m|[\\"ALL\\"]null|$n|10001:10001|[\\"no-new-privileges\\"]";;
+  logs) cat "{log}.sink";;
   image) echo "{private}@sha256:{digest}";;
   {fail}) exit 9;;
 esac
@@ -363,11 +373,19 @@ exit 0
 """
 
 
+SINK_LOG = [
+    '{"seq": 1, "kind": "ready"}',
+    '{"seq": 2, "kind": "tcp_detail", "conn": 1}',
+    '{"seq": 3, "kind": "end", "count": 3}',
+]
+
+
 def _client(tmp_path: Path, private: str, fail: str) -> SandboxConfig:
     client = tmp_path / "docker"
     log = tmp_path / "calls"
     client.write_text(CLIENT.format(log=log, private=private, fail=fail, digest="a" * 64))
     client.chmod(0o755)
+    (tmp_path / "calls.sink").write_text("\n".join(SINK_LOG))
     return SandboxConfig(binary=str(client))
 
 
@@ -458,11 +476,23 @@ EARLY += ["exit at the first call", "no call answered", "clean-up failed"]
 EARLY += ["snapshot 1", "snapshot 2", "snapshot 4"]  # Startup, the first call, shutdown.
 EARLY += ["exit after the calls", "exit, nothing to call", "only errors", "only JSON-RPC errors"]
 EARLY += ["host mount", "open network", "unreadable isolation"]
+LOGS = {
+    "log with a gap": [SINK_LOG[0], SINK_LOG[2]],
+    "log with a broken line": [SINK_LOG[0], SINK_LOG[1][:-5], SINK_LOG[2]],
+    "log without an end": SINK_LOG[:2],
+    "log with a wrong count": [*SINK_LOG[:2], SINK_LOG[2].replace(": 3}", ": 4}")],
+    "log at its limit": [SINK_LOG[0], '{"seq": 2, "kind": "limit"}', SINK_LOG[2]],
+    "log with a late attempt": [SINK_LOG[0], '{"seq": 2, "kind": "udp"}', SINK_LOG[2]],
+}
+EARLY += LOGS
 FAIL = {"install failed": "--name", "clean-up failed": "rm", "host mount": "mount", "open network": "bridge"}
 FAIL |= {"unreadable isolation": "unreadable"} | dict.fromkeys(EARLY[10:12], "exited")
 REASON = {"exit after the calls": "ended by itself", "exit, nothing to call": "ended by itself"}
 REASON |= dict.fromkeys(EARLY[12:14], "Every call returned an error") | {"host mount": "Host mounts:"}
 REASON |= {"open network": "The server was stopped", "unreadable isolation": "could not be read back"}
+REASON |= {"log with a gap": "misses a line", "log with a broken line": "has an unreadable line"}
+REASON |= {"log without an end": "has no proper end", "log with a wrong count": "has no proper end"}
+REASON |= {"log at its limit": "reached its limit", "log with a late attempt": "after the last snapshot"}
 REASON |= {"exit at the first call": "no usable answer: a, b"}
 
 
@@ -485,6 +515,8 @@ async def test_only_a_whole_observation_gives_good_news(
         monkeypatch.setattr(Sandbox, name, stand_in)
     plan = ExercisePlan(startup_timeout=1, call_timeout=0.01, settle_seconds=0)
     options = TrustOptions(sandbox=_client(tmp_path, "", FAIL.get(ending, "none")), plan=plan)
+    if ending in LOGS:
+        (tmp_path / "calls.sink").write_text("\n".join(LOGS[ending]))
     package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
     observation, _, _ = await run.observe_container(package, options)
     card = build_card(_resolved(), observation, [], None)
@@ -504,6 +536,25 @@ async def test_only_a_whole_observation_gives_good_news(
         assert "exercised: b\n      a: called, but it returned an error" in terminal(card)
     else:
         assert "exercised: a, b" in terminal(card) and card.verdict == "no_mismatches_observed"
+
+
+@pytest.mark.parametrize(("limit", "reason"), [(20_000, ""), (2, "reached its limit")])
+def test_the_recorder_ends_its_log_so_that_it_can_be_checked(limit: int, reason: str) -> None:
+    code = (
+        "from mcp_audit.trust import sinkhole_agent as agent\n"
+        f"agent.MAX_RECORDS, agent.DNS_PORT, agent.TCP_PORT, agent.UDP_PORT = {limit}, 0, 0, 0\n"
+        "agent.setup_network, wait = lambda: False, agent.signal.sigwait\n"
+        "udp = {'kind': 'udp'}\n"
+        "agent.signal.sigwait = lambda asked: [agent.emit(udp), agent.emit(udp), wait(asked)]\n"
+        "raise SystemExit(agent.main())"
+    )
+    with subprocess.Popen([sys.executable, "-u", "-c", code], stdout=subprocess.PIPE, text=True) as agent:
+        assert agent.stdout is not None
+        output = "".join(agent.stdout.readline() for _ in range(3))
+        agent.terminate()
+        output += agent.stdout.read()
+    assert agent.returncode == 0 and '"kind": "end"' in output
+    assert sink_log_gap(output).startswith(reason) and bool(sink_log_gap(output)) == bool(reason)
 
 
 async def test_isolation_facts_are_our_own_words(tmp_path: Path, home: str) -> None:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import signal
 import socket
 import socketserver
 import struct
@@ -30,12 +31,14 @@ UDP_PORT = 15002
 SO_ORIGINAL_DST = 80
 FAKE_NET = ipaddress.IPv4Network("198.18.0.0/15")
 MAX_PEEK = 4096
+MAX_RECORDS = 20_000  # A server can connect without end; the log says when it stops recording.
 
 _lock = threading.Lock()
 _names: dict[str, str] = {}
 _addresses: dict[str, str] = {}
 _seq = 0
 _connections = 0
+_closed = False
 
 
 def whole(name: str) -> str:
@@ -44,8 +47,15 @@ def whole(name: str) -> str:
 
 
 def emit(record: dict[str, object]) -> None:
-    global _seq
+    """Write one numbered line. After the limit or the end nothing follows but the end itself."""
+    global _seq, _closed
     with _lock:
+        if record["kind"] == "end":
+            record, _closed = {"kind": "end", "count": _seq + 1}, True
+        elif _closed:
+            return
+        elif _seq >= MAX_RECORDS:
+            record, _closed = {"kind": "limit"}, True
         _seq += 1
         record = {"seq": _seq, "t": round(time.monotonic(), 3), **record}
         sys.stdout.write(json.dumps(record, sort_keys=True) + "\n")
@@ -278,6 +288,8 @@ def main() -> int:
     except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as exc:
         emit({"kind": "setup_error", "error": type(exc).__name__})
         return 1
+    # Blocked before any thread starts, so that only sigwait below takes it.
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     servers: list[socketserver.BaseServer] = [
         Udp4(("127.0.0.1", DNS_PORT), DnsSink),
         Tcp4(("127.0.0.1", TCP_PORT), TcpSink),
@@ -295,8 +307,9 @@ def main() -> int:
     for server in servers:
         serve(server)
     emit({"kind": "ready", "ipv6": ipv6})
-    while True:
-        time.sleep(3600)
+    signal.sigwait({signal.SIGTERM})
+    emit({"kind": "end"})
+    return 0
 
 
 if __name__ == "__main__":

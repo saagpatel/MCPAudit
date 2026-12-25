@@ -248,6 +248,21 @@ def parse_sink_log(output: str, after: int) -> tuple[list[NetworkEvent], int, di
     return events, last, status
 
 
+def sink_log_gap(output: str) -> str:
+    """What keeps the recorder's whole log from being complete, or "": lines 1 to n and an end that says n."""
+    number, record = 0, {}
+    for number, line in enumerate(output.splitlines(), start=1):
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            return "has an unreadable line"
+        if not isinstance(record, dict) or record.get("seq") != number:
+            return "misses a line"
+        if record.get("kind") == "limit":
+            return "reached its limit, so later attempts are not in it"
+    return "" if record.get("kind") == "end" and record.get("count") == number else "has no proper end"
+
+
 def _text(value: object) -> str | None:
     if not isinstance(value, str) or not value:
         return None
@@ -655,6 +670,15 @@ class Sandbox:
             network=events,
             rewrites_checked=complete,
         )
+
+    async def recorder_gap(self) -> str:
+        """Stop the network recorder after the last snapshot and check its log as a whole."""
+        await self.docker("stop", "--time", "5", self.sink)
+        logs = await self.docker("logs", self.sink)
+        output = logs.stdout.decode("utf-8", "replace")
+        late, _, _ = parse_sink_log(output, self._seen.last_seq)
+        gap = sink_log_gap(output) or ("has attempts after the last snapshot" if late else "")
+        return f"The network record {gap}." if gap else ""
 
     async def _stat(self, paths: list[str]) -> dict[str, str] | None:
         """Size and mtime of paths inside the running server, in bounded batches.

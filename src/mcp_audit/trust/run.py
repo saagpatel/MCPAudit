@@ -136,7 +136,7 @@ async def observe_container(
                     rewrites_checked=record.rewrites_checked,
                 )
             )
-            observation.proof.setdefault("recording", "")
+            observation.proof.setdefault("recording", await sandbox.recorder_gap())
         except SandboxError as exc:
             observation.proof["recording"] = f"Shutdown was not recorded: {exc}"
         if not sandbox.ipv6:
