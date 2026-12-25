@@ -1596,6 +1596,8 @@ The report top level also includes:
     injection, was refused, failed or stopped incompletely at the provider,
     omitted a tool, or returned malformed output; no model findings were
     admitted),
+    `config_not_audited` (`list_discovered_servers` only: a client config that
+    could not be read, with its path and the reason, so its servers are missing),
     `option_ignored` (an option passed without the check that consumes it),
     `static_result` (a `serve` lookup tool ran without `connect=true`, so no
     server was started or contacted; the message names what live metadata the

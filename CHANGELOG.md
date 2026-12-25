@@ -85,7 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Discovery reports a client config behind a link that leads nowhere, one in a folder that
   may not be opened, and client folders that cannot be found out. Before, the servers
-  there were missing without a word, or the command stopped with a traceback.
+  there were missing without a word, or the command stopped with a traceback. The `serve`
+  tool `list_discovered_servers` lists such configs as `config_not_audited` warnings.
 - `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as
   they already do for two valid entries, so the shared pin is not overwritten.
 - `pin --config` with a missing or unusable file gives a message instead of a traceback.

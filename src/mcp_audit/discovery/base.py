@@ -70,6 +70,19 @@ def broken_link(path: Path) -> Path | None:
     return next((p for p in (path, *path.parents) if os.path.islink(p) and not os.path.exists(p)), None)
 
 
+def _unread_reason(path: Path) -> str | None:
+    """Why a config that was not found may still be one, or None if there is plainly nothing.
+
+    What is at ``path`` itself decides, not whether a link's target is there by now: a disk
+    can be plugged in between two looks, and the servers on it were still not read.
+    """
+    if os.path.islink(path):
+        return "it is a link whose target was not found"
+    if link := broken_link(path):
+        return f"a link on its path leads nowhere: {link}"
+    return "it appeared while the configs were being read" if present(path) else None
+
+
 class ConfigDiscoverer(ABC):
     """Base class for per-client MCP config discoverers."""
 
@@ -126,8 +139,10 @@ class ConfigDiscoverer(ABC):
                         parse_errors.append(exc)
                     else:
                         logger.warning("%s", exc)
-            elif parse_errors is not None and (link := broken_link(path)):
-                # Such as a link to a disk that is not plugged in: its servers are missing here.
-                reason = f"a link on its path leads nowhere: {link}"
-                parse_errors.append(ConfigParseError(str(path), self.client, reason))
+            elif unread := _unread_reason(path):
+                error = ConfigParseError(str(path), self.client, unread)
+                if parse_errors is not None:
+                    parse_errors.append(error)
+                else:
+                    logger.warning("%s", error)
         return results

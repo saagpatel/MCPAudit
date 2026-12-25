@@ -543,8 +543,15 @@ def _build_mcp_server() -> Any:
 
         Warnings are in structuredContent.warnings and a second text block alongside the list.
         """
-        servers = discover_all_configs(None)
-        report = (await run_scan(ScanOptions(skip_connect=True), servers=servers)).redacted()
+        parse_errors: list[ConfigParseError] = []
+        servers = discover_all_configs(None, parse_errors)
+        report = await run_scan(ScanOptions(skip_connect=True), servers=servers, parse_errors=parse_errors)
+        report.warnings.extend(
+            ScanWarning(code="config_not_audited", message=finding.summary, check="config_health")
+            for finding in report.config_health_findings
+            if finding.finding_type == "config_parse_failure"
+        )
+        report = report.redacted()
         return _list_payload(
             report,
             [
