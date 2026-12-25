@@ -13,7 +13,7 @@ from mcp_audit.models import (
     ClientType,
     ConfigHealthFinding,
 )
-from mcp_audit.redaction import hide_paths, paths_to_hide, report_path
+from mcp_audit.redaction import report_path
 from mcp_audit.report import error_console
 from mcp_audit.scan_translation import classify_scan_options
 from mcp_audit.taxonomy import config_health_rule_id, finding_url, render_finding_reference
@@ -413,8 +413,7 @@ def _render_config_health_findings(findings: list[ConfigHealthFinding]) -> None:
 
     console.print("[yellow]Config health warnings found.[/yellow]")
     for finding in findings:
-        summary = hide_paths(finding.summary, paths_to_hide(finding.config_paths))
-        console.print(terminal_safe(f"- {summary}"), style="yellow")
+        console.print(terminal_safe(f"- {finding.summary}"), style="yellow")
         console.print(terminal_safe(f"  How to fix: {finding.remediation}"))
         if finding.config_paths:
             console.print(
