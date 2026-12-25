@@ -58,12 +58,12 @@ class TargetError(ValueError):
     """A target or published value is refused. The message never repeats it: it could hold a secret."""
 
 
-class Malformed(Exception):
-    """An answer is not sound; the text never repeats it. Only `Resolver.resolve` catches this."""
+class Unusable(Exception):
+    """No sound answer came; the text never repeats it. Only `Resolver.resolve` catches this."""
 
 
 class FetchError(Exception):
-    """No answer came, or HTTP 404: the thing asked for is not there."""
+    """What the fetcher raises. Past `Resolver.fetch` it is always HTTP 404: not there."""
 
     def __init__(self, url: str, status: int | None, reason: str) -> None:
         super().__init__(f"{reason} ({url})")
@@ -172,7 +172,7 @@ class _AllowlistRedirects(urllib.request.HTTPRedirectHandler):
     ) -> urllib.request.Request | None:
         parts = urlsplit(newurl)
         if parts.scheme != "https" or parts.hostname not in self.hosts:
-            raise Malformed("An answer redirects to a host that is not allowed.")
+            raise Unusable("An answer redirects to a host that is not allowed.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -192,16 +192,14 @@ def https_fetcher(allowed_hosts: frozenset[str]) -> Fetcher:
                 raw = response.read(MAX_METADATA_BYTES + 1)
         except urllib.error.HTTPError as exc:
             raise FetchError(url, exc.code, f"HTTP {exc.code}") from None
-        except (http.client.HTTPException, OSError) as exc:
+        except (http.client.HTTPException, OSError, ValueError) as exc:
             raise FetchError(url, None, type(exc).__name__) from None
-        except ValueError:
-            raise Malformed("An answer redirects to a malformed address.") from None
         if len(raw) > MAX_METADATA_BYTES:
-            raise Malformed("An answer exceeded the metadata size cap.")
+            raise Unusable("An answer exceeded the metadata size cap.")
         try:
             return json.loads(raw.decode("utf-8"))
         except (ValueError, RecursionError):
-            raise Malformed("An answer was not JSON.") from None
+            raise Unusable("An answer was not JSON.") from None
 
     return fetch
 
@@ -367,10 +365,11 @@ class _Release(BaseModel):
     description: str | None = None
     summary: str | None = None
     project_urls: dict[str, str] | None = None
+    repository: str | dict[str, str] | None = None
 
 
 def _check(model: type[BaseModel], data: object, what: str) -> None:
-    """Raise Malformed, with where and why in our own words, unless all of the data fits."""
+    """Raise Unusable, with where and why in our own words, unless all of the data fits."""
     try:
         model.model_validate(data)
     except ValidationError as exc:
@@ -379,7 +378,7 @@ def _check(model: type[BaseModel], data: object, what: str) -> None:
         # The keys below a field of a release come from outside; the rest has only our field names.
         where = first["loc"][:1] if model is _Release else first["loc"]
         at = ".".join(map(str, where)) or "top level"
-        raise Malformed(f"{what} is malformed, so none of it is used ({at}: {reason.rstrip('.')}).") from None
+        raise Unusable(f"{what} is malformed, so none of it is used ({at}: {reason.rstrip('.')}).") from None
 
 
 class Resolver:
@@ -390,11 +389,11 @@ class Resolver:
                 value = fetch(url)
                 json.dumps(value, ensure_ascii=False).encode()
             except FetchError as exc:
-                if exc.status in {None, 404}:
+                if exc.status == 404:
                     raise
-                raise Malformed(f"A registry answered with HTTP {exc.status}.") from None
+                raise Unusable(f"A registry could not be reached or read ({exc.reason}).") from None
             except (RecursionError, UnicodeEncodeError):
-                raise Malformed("An answer was nested too deeply or not valid Unicode.") from None
+                raise Unusable("An answer was nested too deeply or not valid Unicode.") from None
             return value
 
         self.fetch: Fetcher = fetch_whole
@@ -405,9 +404,9 @@ class Resolver:
         resolution = Resolution(input=raw, kind=target.kind)
         try:
             self._resolve(resolution, target)
-        except Malformed as exc:
+        except Unusable as exc:
             # With nothing left to run or contact, the card is incomplete at best.
-            resolution.checks.append(Check(id="metadata.malformed", status="unknown", summary=str(exc)))
+            resolution.checks.append(Check(id="metadata.unusable", status="unknown", summary=str(exc)))
             resolution.package = resolution.remote = None
         return resolution
 
@@ -433,35 +432,20 @@ class Resolver:
         url = f"{self.registry_url}/v0.1/servers/{path}"
         try:
             payload = self.fetch(url)
-        except FetchError as exc:
-            if exc.status == 404:
-                resolution.registry_listed = False
-                resolution.checks.append(
-                    Check(
-                        id="registry.listed",
-                        status="warn" if claimed else "fail",
-                        summary=(
-                            f"The package claims registry name {name}, which the MCP Registry does not list."
-                            if claimed
-                            else f"{name} is not in the MCP Registry."
-                        ),
-                    )
-                )
-            else:
-                resolution.checks.append(
-                    Check(
-                        id="registry.listed",
-                        status="unknown",
-                        summary=f"Registry lookup failed: {exc.reason}.",
-                    )
-                )
+        except FetchError:
+            resolution.registry_listed = False
+            summary = f"{name} is not in the MCP Registry."
+            if claimed:
+                summary = f"The package claims registry name {name}, which the MCP Registry does not list."
+            status: CheckStatus = "warn" if claimed else "fail"
+            resolution.checks.append(Check(id="registry.listed", status=status, summary=summary))
             return None
         _check(_Answer, payload, "The registry's answer")
         server = payload["server"]
         if server["name"] != name:
-            raise Malformed(f"Asked the registry for {name}, but it answered for another name.")
+            raise Unusable(f"Asked the registry for {name}, but it answered for another name.")
         if version not in {None, "latest", server.get("version")}:
-            raise Malformed("The registry answered for another version than the one asked for.")
+            raise Unusable("The registry answered for another version than the one asked for.")
         resolution.registry_listed = True
         resolution.checks.append(
             Check(id="registry.listed", status="pass", summary=f"Listed in the MCP Registry as {name}.")
@@ -567,18 +551,17 @@ class Resolver:
         try:
             answer = self.fetch(url)
         except FetchError as exc:
-            status: CheckStatus = "fail" if exc.status == 404 else "unknown"
             summary = f"{kind} {name} {version or 'latest'}: {exc.reason}."
-            resolution.checks.append(Check(id="package.exists", status=status, summary=summary))
+            resolution.checks.append(Check(id="package.exists", status="fail", summary=summary))
             return None
         data = _dict(answer) if kind == "npm" else _dict(_dict(answer).get("info"))
         _check(_Release, data, "The package registry's answer")
         if not _same_package(kind, data["name"], name):
-            raise Malformed("The package registry answered for another package.")
+            raise Unusable("The package registry answered for another package.")
         if not is_exact_version(kind, data["version"]):
-            raise Malformed("The package registry's answer names no exact version.")
+            raise Unusable("The package registry's answer names no exact version.")
         if exact not in {None, data["version"]}:
-            raise Malformed("The package registry answered for another version, or spells it differently.")
+            raise Unusable("The package registry answered for another version, or spells it differently.")
         return data
 
     def _check_package(self, resolution: Resolution) -> None:
@@ -671,61 +654,47 @@ class Resolver:
                 search += f"&cursor={quote(cursor, safe='')}"
             try:
                 payload = self.fetch(search)
-            except FetchError as exc:
-                resolution.checks.append(
-                    Check(
-                        id="registry.listed",
-                        status="unknown",
-                        summary=f"Registry search failed: {exc.reason}.",
-                    )
-                )
-                return
+            except FetchError:
+                raise Unusable("The registry does not answer a search.") from None
             _check(_Page, payload, "The registry's search result")
             entries.extend(payload["servers"])
             cursor = _dict(payload.get("metadata")).get("nextCursor")
             if not cursor:
                 break
-        for entry in entries:
+        # In a fixed order: the registry's own order must not decide the result.
+        listing: list[dict[str, Any]] = []
+        unsure = bool(cursor)
+        for entry in sorted(entries, key=lambda entry: str(entry["server"]["name"])):
             server = entry["server"]
-            # Anyone can list any URL; only an entry whose verified namespace owns the
-            # host speaks for it, and such an entry has to be sound.
-            own = namespace_covers(server["name"], host)
-            if own:
-                _check(_Answer, entry, "The registry's entry for this host")
             remotes = [r for r in (_remote(raw) for raw in _list(server.get("remotes"))) if r is not None]
-            if not any(_normal_url(r.url) == wanted for r in remotes):
-                continue
-            if not own:
-                outsiders += 1
-                continue
-            resolution.registry_listed = True
-            resolution.checks.append(
-                Check(
-                    id="registry.listed",
-                    status="pass",
-                    summary=f"Registry entry {server.get('name')} lists this remote.",
-                )
-            )
-            _status_checks(resolution, entry, check_latest=False)
-            self._apply_server_json(resolution, server)
-            # Enrich with registry metadata, but always connect to the URL the user gave.
-            listed = next(r for r in remotes if _normal_url(r.url) == wanted)
-            resolution.remote = RemoteRef(type=listed.type, url=url)
-            return
-        resolution.registry_listed = False if not cursor else None
-        resolution.checks.append(
-            Check(
-                id="registry.listed",
-                status="warn" if outsiders else "unknown" if cursor else "info",
-                summary=(
-                    f"Registry entries outside the host's namespace list this remote: {outsiders}."
-                    if outsiders
-                    else f"Searched up to {SEARCH_PAGES} pages under {namespace} without finding this remote."
-                    if cursor
-                    else f"No registry entry under {namespace} lists this remote."
-                ),
-            )
-        )
+            listed = any(_normal_url(r.url) == wanted for r in remotes)
+            if not namespace_covers(server["name"], host):
+                # Anyone can list any URL; only an entry whose verified namespace owns the
+                # host speaks for it.
+                outsiders += listed
+            elif listed:
+                _check(_Answer, entry, "The registry's entry for this address")
+                listing.append(entry)
+            else:
+                try:
+                    _check(_Answer, entry, "")
+                except Unusable:
+                    unsure = True  # It could be about this address too.
+        status: CheckStatus = "info"
+        summary = f"No registry entry under {namespace} lists this remote"
+        if listing:
+            for found in listing:
+                _status_checks(resolution, found, check_latest=False)
+            self._apply_server_json(resolution, listing[0]["server"])
+            status, summary = "pass", f"Registry entry {resolution.server_name} lists this remote"
+        elif outsiders:
+            status = "warn"
+            summary = f"Registry entries outside the host's namespace list this remote: {outsiders}"
+        if unsure:
+            status = "warn" if status == "warn" else "unknown"
+            summary += ", but not every entry was read"
+        resolution.registry_listed = None if unsure else bool(listing)
+        resolution.checks.append(Check(id="registry.listed", status=status, summary=f"{summary}."))
 
 
 def namespace_covers(name: str, host: str) -> bool:

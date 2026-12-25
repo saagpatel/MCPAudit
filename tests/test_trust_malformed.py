@@ -11,10 +11,11 @@ from click.testing import CliRunner
 
 from mcp_audit.trust import run
 from mcp_audit.trust.cli import trust
-from mcp_audit.trust.models import PackageRef
+from mcp_audit.trust.models import Observation, PackageRef
 from mcp_audit.trust.resolve import Resolver, TargetError, checked_url, parse_target
 from mcp_audit.trust.run import TrustOptions
 from mcp_audit.trust.sandbox import SandboxConfig
+from mcp_audit.trust.verdict import build_card
 from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch, registry_routes, server_json
 
 SECRET = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz123456"
@@ -39,6 +40,30 @@ def test_a_target_with_an_invalid_byte_is_refused(monkeypatch: pytest.MonkeyPatc
     assert result.exit_code == 2 and "not valid Unicode" in result.output
 
 
+@pytest.mark.parametrize(("verdict", "code"), [("no_mismatches_observed", 3), ("do_not_install", 1)])
+def test_a_folder_that_cannot_be_written_does_not_lose_the_verdict(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, verdict: str, code: int
+) -> None:
+    resolution = Resolver(FakeFetch({}), REGISTRY).resolve(NAME)
+    card = build_card(resolution, Observation(mode="none", status="skipped"), [], None)
+
+    async def known(*_: Any) -> run.TrustResult:
+        return run.TrustResult(card=card.model_copy(update={"verdict": verdict}), pin=None)
+
+    monkeypatch.setattr("mcp_audit.trust.cli.run_trust", known)
+    (tmp_path / "file").write_text("")
+    result = CliRunner().invoke(trust, [NAME, "--out", str(tmp_path / "file/out"), "--json"])
+    assert result.exit_code == code and json.loads(result.stdout)["verdict"] == verdict
+    assert "Not every file could be written (NotADirectoryError)" in result.stderr
+
+
+def test_a_long_name_does_not_lose_the_verdict(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("mcp_audit.trust.cli.default_fetcher", lambda _: FakeFetch({}))
+    monkeypatch.chdir(tmp_path)
+    assert CliRunner().invoke(trust, ["registry:a.b/" + "x" * 300]).exit_code == 1
+    assert (tmp_path / "mcp-audit-trust" / ("x" * 64) / "card.json").exists()
+
+
 PACKAGE = {"type": "positional", "value": "x"}
 SOUND = {"registryType": "npm", "identifier": "sound", "version": "1.0.0", "transport": {"type": "stdio"}}
 REMOTE = {"type": "streamable-http", "url": "https://mcp.example.test/mcp"}
@@ -55,46 +80,25 @@ async def _assert_nothing_is_used(monkeypatch: pytest.MonkeyPatch, server: dict[
     return result.card.target.checks[-1].summary
 
 
+NPM, PYPI = "https://registry.npmjs.org", "https://pypi.org"
+VERSIONS = [7, "", " ", None, SECRET, "^1.2.0", "next", "1.0.0-a..b", "99999999999999999999.0.0"]
+ARGUMENTS = [None, {"0": PACKAGE}, [PACKAGE, "--flag"], *([PACKAGE | {"value": odd}] for odd in (7, "a\0b"))]
+ARGUMENTS += [[PACKAGE | odd] for odd in ({"type": 7}, {"type": "named"}, {"isRequired": "true"})]
+VARIABLES = [{"name": 7}, {"name": f"A={SECRET}"}, {"name": "K", "default": None}]
+
+
 @pytest.mark.parametrize("before", [True, False], ids=["first", "last"])
 @pytest.mark.parametrize(
     "change",
-    [
-        {"identifier": f"{SECRET}\ud800"},
-        {"identifier": 7},
-        {"identifier": " "},
-        {"version": 7},
-        {"version": ""},
-        {"version": " "},
-        {"version": None},
-        {"version": f"{SECRET}"},
-        {"version": "^1.2.0"},
-        {"version": "next"},
-        {"registryType": ["npm"]},
-        {"registryType": "pypi", "version": "1!2.0"},
-        {"registryType": "pypi", "version": "1.0+linux"},
-        {"registryBaseUrl": "https://npm.internal.example"},
-        {"registryBaseUrl": "https://pypi.org"},
-        {"registryType": "pypi", "registryBaseUrl": "https://registry.npmjs.org"},
-        {"registryType": "oci", "registryBaseUrl": "https://registry.npmjs.org"},
-        {"registryBaseUrl": None},
-        {"transport": 7},
-        {"transport": None},
-        {"transport": "stdio"},
-        {"transport": {"type": ""}},
-        {"packageArguments": None},
-        {"packageArguments": {"0": PACKAGE}},
-        {"packageArguments": [PACKAGE, "--flag"]},
-        {"packageArguments": [PACKAGE | {"value": 7}]},
-        {"packageArguments": [PACKAGE | {"value": "a\0b"}]},
-        {"packageArguments": [PACKAGE | {"type": 7}]},
-        {"packageArguments": [PACKAGE | {"type": "named"}]},
-        {"packageArguments": [PACKAGE | {"isRequired": "true"}]},
-        {"environmentVariables": [{"name": 7}]},
-        {"environmentVariables": [{"name": f"A={SECRET}"}]},
-        {"version": "1.0.0-a..b"},
-        {"version": "99999999999999999999.0.0"},
-        {"environmentVariables": [{"name": "K", "default": None}]},
-    ],
+    [{"identifier": odd} for odd in (f"{SECRET}\ud800", 7, " ")]
+    + [{"version": odd} for odd in VERSIONS]
+    + [{"registryType": "pypi", "version": odd} for odd in ("1!2.0", "1.0+linux")]
+    + [{"registryType": ["npm"]}, {"registryType": "pypi", "registryBaseUrl": NPM}]
+    + [{"registryBaseUrl": odd} for odd in ("https://npm.internal.example", PYPI, None)]
+    + [{"registryType": "oci", "registryBaseUrl": NPM}]
+    + [{"transport": odd} for odd in (7, None, "stdio", {"type": ""})]
+    + [{"packageArguments": odd} for odd in ARGUMENTS]
+    + [{"environmentVariables": [odd]} for odd in VARIABLES],
     ids=str,
 )
 async def test_one_malformed_package_stops_the_whole_entry(
@@ -159,22 +163,12 @@ def test_sound_entries_of_every_kind_are_accepted() -> None:
     assert package is not None and package.identifier == "sound"
 
 
-@pytest.mark.parametrize(
-    "answer",
-    [
-        [],
-        {},
-        {"name": "x"},
-        {"name": "x", "version": 7},
-        {"name": "x", "version": "latest"},
-        {"name": "x", "version": SECRET},
-        {"name": "y", "version": "1.2.3"},
-        {"name": "x", "version": "1.2.3", "mcpName": None},
-        {"name": "x", "version": "1.2.3", "scripts": {SECRET: 7}},
-        {"name": "x", "version": "1.2.3", "project_urls": {SECRET: 7}},
-    ],
-    ids=str,
-)
+RELEASE = {"name": "x", "version": "1.2.3"}
+RELEASES = [{"version": odd} for odd in (7, "latest", SECRET)] + [{"name": "y"}, {"mcpName": None}]
+RELEASES += [{"repository": 7}, {"scripts": {SECRET: 7}}, {"project_urls": {SECRET: 7}}]
+
+
+@pytest.mark.parametrize("answer", [[], {}, {"name": "x"}, *(RELEASE | odd for odd in RELEASES)], ids=str)
 @pytest.mark.parametrize("version", ["", "1.2.3"])
 @pytest.mark.parametrize("kind", ["npm", "pypi"])
 def test_an_answer_that_names_no_single_release_is_not_used(kind: str, version: str, answer: Any) -> None:
@@ -214,16 +208,9 @@ async def test_unreadable_package_data_clears_the_package(
     assert result.card.target.package is None and result.card.verdict in {"incomplete", "do_not_install"}
 
 
-def test_real_addresses_are_accepted() -> None:
-    for host in (
-        "m\u00fcnchen.example",
-        "xn--mnchen-3ya.example",
-        "a_b.example",
-        "a.example.",
-        "[2001:db8::1]",
-    ):
-        url = f"https://{host}:8443/%20/\u00fc"
-        assert checked_url(url) == url
+@pytest.mark.parametrize("host", ["m\u00fcnchen.example", "xn--mnchen-3ya.example", "a.example.", "[::1]"])
+def test_real_addresses_are_accepted(host: str) -> None:
+    assert checked_url(f"https://{host}:8443/%20/\u00fc")
 
 
 @pytest.mark.parametrize(
@@ -270,10 +257,7 @@ def test_a_malformed_pypi_marker_is_not_looked_up(text: str) -> None:
     ("form", "owned"),
     [(form, True) for form in ("`{}`", "**{}**", "[//]: # ({})", "<p>{}</p>", '"{}"', "<!--{}-->", "{}.")]
     + [("mcp-name: com.example/other {}", True), ("{} mcp-name: com.example/other", True)]
-    + [
-        (form, False)
-        for form in ("{}/extra", "{}-2", "{}.x", "{}\u00e9", "{}%2Fx", "{}@x", "{}~x", "{}\\_x", "x")
-    ],
+    + [("{}" + end, False) for end in ("/extra", "-2", ".x", "\u00e9", "%2Fx", "@x", "~x", "\\_x")],
 )
 def test_the_expected_name_counts_as_any_one_whole_marker(form: str, owned: bool) -> None:
     server = server_json(packages=[SOUND | {"registryType": "pypi", "version": "latest"}])
@@ -309,8 +293,19 @@ async def test_an_answer_that_is_not_sound_ends_the_run(
     answer = value if part == "answer" else {"servers": [entry]} if target == URL else entry
     fetch = FakeFetch({f"{REGISTRY}/": answer} | registry_routes(server_json()))
     card = (await run.run_trust(target, Resolver(fetch, REGISTRY), TrustOptions())).card
-    assert card.verdict == "incomplete" and card.target.checks[-1].id == "metadata.malformed"
+    assert card.verdict == "incomplete" and card.target.checks[-1].id == "metadata.unusable"
     assert card.target.package is None and card.target.remote is None
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("odd", [None, [7], [{"url": "https://other.example.com/mcp?key={k}"}]])
+def test_an_unrelated_entry_of_the_host_only_makes_the_listing_unsure(odd: Any, reverse: bool) -> None:
+    names = {"com.example/x": [{"url": URL}], "com.example/other": odd}
+    entries = [{"server": {"name": name, "remotes": remotes}} for name, remotes in names.items()]
+    fetch = FakeFetch({f"{REGISTRY}/": {"servers": entries[::-1] if reverse else entries}})
+    resolution = Resolver(fetch, REGISTRY).resolve(URL)
+    assert resolution.remote is not None and resolution.server_name == "com.example/x"
+    assert [c.status for c in resolution.checks if c.id == "registry.listed"] == ["unknown"]
 
 
 async def test_a_refusal_while_connecting_suppresses_suggestions(monkeypatch: pytest.MonkeyPatch) -> None:

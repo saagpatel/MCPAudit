@@ -218,7 +218,7 @@ def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, st
 
 def server_key(resolution: Resolution) -> str:
     base = resolution.server_name or (resolution.package.identifier if resolution.package else "") or "server"
-    key = _KEY.sub("-", base.rsplit("/", 1)[-1]).strip("-")
+    key = _KEY.sub("-", base.rsplit("/", 1)[-1])[:64].strip("-")  # Also a folder name.
     return key or "server"
 
 

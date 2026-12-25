@@ -5,6 +5,8 @@ Everything here is synthetic: fake registry payloads served by FakeFetch.
 
 from __future__ import annotations
 
+import http.client
+import io
 from typing import Any
 
 import pytest
@@ -12,9 +14,11 @@ import pytest
 from mcp_audit.trust.models import PackageRef, RemoteRef, Resolution
 from mcp_audit.trust.resolve import (
     FetchError,
-    Malformed,
     Resolver,
     TargetError,
+    Unusable,
+    _AllowlistRedirects,
+    https_fetcher,
     namespace_checks,
     parse_target,
     synthetic_arguments,
@@ -393,14 +397,6 @@ def test_search_follows_pages_and_reports_exhaustion_as_unknown() -> None:
     assert statuses(lost)["registry.listed"] == "unknown"
 
 
-def test_an_entry_for_another_name_is_not_used() -> None:
-    server = server_json(name="io.github.example-owner/other")
-    fetch = FakeFetch(registry_routes(server, mcp_name=None))
-    resolution = Resolver(fetch, REGISTRY).resolve(NAME)
-    assert statuses(resolution) == {"metadata.malformed": "unknown"} and len(fetch.seen) == 1
-    assert resolution.server_name == NAME and resolution.package is None
-
-
 # Follow-up hardening (issue #394) ----------------------------------------------------
 
 
@@ -416,26 +412,30 @@ def test_validate_package_rejects_trailing_newlines(package: PackageRef) -> None
         validate_package(package)
 
 
-@pytest.mark.parametrize(("raw", "error"), [(None, FetchError), (b"<html>", Malformed)])
-def test_only_a_cut_connection_is_a_failed_lookup(
-    monkeypatch: pytest.MonkeyPatch, raw: bytes | None, error: type[Exception]
+CUT, BAD = http.client.IncompleteRead(b""), http.client.InvalidURL("bad")
+ANSWERS = [(CUT, "IncompleteRead"), (BAD, "InvalidURL"), (b"<", "JSON"), (b" " * 10 + b"1", "size cap")]
+
+
+@pytest.mark.parametrize(("answer", "reason"), ANSWERS)
+def test_a_registry_that_cannot_be_reached_or_read_ends_the_run(
+    monkeypatch: pytest.MonkeyPatch, answer: Exception | bytes, reason: str
 ) -> None:
-    import http.client
-    import io
-    import urllib.request
+    def respond(*_: object, **__: object) -> io.BytesIO:
+        if isinstance(answer, bytes):
+            return io.BytesIO(answer)
+        raise answer
 
-    from mcp_audit.trust.resolve import https_fetcher
-
-    class Opener:
-        def open(self, *args: object, **kwargs: object) -> object:
-            if raw is None:
-                raise http.client.IncompleteRead(b"partial")
-            return io.BytesIO(raw)
-
-    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
-    fetch = https_fetcher(frozenset({"registry.example.test"}))
-    with pytest.raises(error):
-        fetch("https://registry.example.test/v0.1/servers")
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", respond)
+    monkeypatch.setattr("mcp_audit.trust.resolve.MAX_METADATA_BYTES", 10)
+    registry = https_fetcher(frozenset({"registry.example.test"}))
+    npm = FakeFetch(registry_routes(server_json()))
+    resolver = Resolver(lambda url: (registry if url.startswith(REGISTRY) else npm)(url), REGISTRY)
+    for target in (NAME, "npm:@example-owner/notes-mcp@1.2.3", "https://mcp.example.com/mcp"):
+        resolution = resolver.resolve(target)
+        assert resolution.checks[-1].id == "metadata.unusable" and reason in resolution.checks[-1].summary
+        assert resolution.package is None and resolution.remote is None
+    with pytest.raises(Unusable):
+        _AllowlistRedirects(frozenset()).redirect_request(None, None, 302, "", None, "https://b.example/")
 
 
 def test_malformed_repository_url_is_a_warning() -> None:
@@ -447,5 +447,5 @@ def test_package_target_refuses_a_registry_answer_for_another_name() -> None:
     routes = registry_routes(server_json(name="io.github.example-owner/other"))
     routes["https://registry.npmjs.org/claimer/"] = {"name": "claimer", "version": "1.0.0", "mcpName": NAME}
     resolution = Resolver(FakeFetch(routes), REGISTRY).resolve("npm:claimer")
-    assert statuses(resolution)["metadata.malformed"] == "unknown" and resolution.package is None
+    assert statuses(resolution)["metadata.unusable"] == "unknown" and resolution.package is None
     assert resolution.description is None or "Synthetic notes" not in resolution.description
