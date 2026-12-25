@@ -42,9 +42,18 @@ before. Report fields, exit codes and `schema_version` do not change.
 - A config entry with an unsupported `type` is now rejected and not audited.
   Policies that judge servers or their findings, such as `fail_on.severity`,
   `fail_on.injection`, `max_risk`, `deny.permissions` and `allow_servers`, no longer
-  see it and can pass where they failed before. Set `fail_on.config_health: high` to
-  fail on rejected entries. `fail_on.coverage: true` also catches them, but fails
-  every static run.
+  see it and can pass where they failed before. To fail on rejected entries, add this
+  to the policy:
+
+  ```yaml
+  fail_on:
+    config_health: high
+  ```
+
+  `coverage: true` under `fail_on` also catches them, but fails every static run.
+  Nest the keys as shown: a line such as `fail_on.config_health: high` is ignored
+  without a warning.
+
   Accepted values are `stdio`, `http`, `streamable-http` and `sse`, spelled exactly
   so; leaving `type` out still works. While a rejected entry is in a config,
   `check --connect --server` exits 1 and the `serve` tool `check_server` returns an
@@ -66,9 +75,10 @@ before. Report fields, exit codes and `schema_version` do not change.
   normal network access, then run in a second with all capabilities dropped and
   a network sinkhole that records DNS, TCP and UDP attempts without letting them
   out. Neither has host mounts or credentials.
-  Tools declared read-only, plus any `--safe-tool`, are exercised with synthetic
-  inputs. The command
-  writes a verdict card (terminal, `card.json`, `card.html`), suggested launch,
+  Tools declared read-only are eligible for calls with synthetic inputs, and
+  `--safe-tool` makes a tool without that hint eligible too. Safety checks and the
+  call budget can still leave an eligible tool uncalled; the card says which and why.
+  The command writes a verdict card (terminal, `card.json`, `card.html`), suggested launch,
   permission, egress and write lines, and a `pin.json` for later `--pin` drift
   checks. Remote servers are listed from outside only. See
   [docs/guides/trust-before-connect.md](docs/guides/trust-before-connect.md).
@@ -86,7 +96,8 @@ before. Report fields, exit codes and `schema_version` do not change.
   before removal, and anything left behind is named in a canary warning. Network requests by tools declaring `openWorldHint=false` are listed in a
   `For review:` canary warning rather than reported as a finding. If the sandbox
   cannot start, the server is not started, and `check` refuses the flag on
-  platforms without `sandbox-exec`.
+  platforms without `sandbox-exec`. The trap covers local stdio servers only: canary
+  calls to an HTTP or SSE server still run on that server, unobserved, with a warning.
 
 ### Changed
 

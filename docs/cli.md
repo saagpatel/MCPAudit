@@ -49,7 +49,8 @@ checks its `server.json` and namespace, runs packages in a throwaway container
 with a network sinkhole, and writes `card.json`, `card.html` and `pin.json` to
 `--out` (default `./mcp-audit-trust/<server>/`). `--json` prints the card,
 `--pin FILE` compares the tool surface with an earlier pin, and `--safe-tool NAME`
-adds a tool to the read-only exercise. Exit codes: 0 no mismatches observed,
+makes a tool without a read-only hint eligible for the exercise; the safety checks
+and the call budget still apply. Exit codes: 0 no mismatches observed,
 1 review or do not install, 3 incomplete or no container runtime. It reads no
 client configuration. See [Trust Before Connect](guides/trust-before-connect.md).
 

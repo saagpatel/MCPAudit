@@ -28,7 +28,9 @@ This applies to both the `version` input and an installed local `wheel`.
 Under `check`, the default includes discovered configurations with no
 connections. `config` selects only that file; `skip-connect: "false"` selects
 `--connect-all`, unless `args` explicitly selects `--connect` or `--connect-all`.
-Project connections still require `--connect-project-configs`. With the default
+With `--connect-all`, project servers still require `--connect-project-configs`;
+`--connect --server` connects to the server it names, a project server included.
+With the default
 `skip-connect: "true"`, connection flags in `args` fail instead of overriding
 the safety constraint.
 

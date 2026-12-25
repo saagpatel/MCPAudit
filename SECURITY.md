@@ -112,16 +112,16 @@ Understanding what MCPAudit does and does not do is important for evaluating its
 ### What MCPAudit does
 
 - Reads local MCP server configuration files (e.g., `claude_desktop_config.json`, Cursor/VS Code equivalents)
-- Bare `mcp-audit` and `check` review configs statically. Legacy `scan` never connects; it refuses connecting forms with exit 2. `check --connect` and `--connect-all` connect to workstation servers; discovered project configs also require `--connect-project-configs`
+- Bare `mcp-audit` and `check` review configs statically. Legacy `scan` never connects; it refuses connecting forms with exit 2. `check --connect --server CLIENT:SCOPE:NAME` connects to the one server you name, also when it comes from a project config: naming it is the permission. `check --connect-all` connects to workstation servers, and to project servers only with `--connect-project-configs`
 - For stdio servers, starts the configured server command with timeout guards; for HTTP/SSE servers, opens a client connection to the configured URL
 - Scores permission risk and flags potential prompt injection patterns in tool, prompt, and resource text
 - Detects schema drift across capability declarations with `mcp-audit pin` and `check --pin-check`
-- `mcp-audit trust` (experimental) looks a server up in the MCP Registry, npm or PyPI and runs third-party packages in throwaway containers without host mounts or credentials. The install container has normal network access; the run container has none, and its outbound requests end in a local sinkhole that records them. Only tools declared read-only, plus any you name with `--safe-tool`, are called, with synthetic inputs. Package install scripts are off unless you pass `--allow-install-scripts`, which lets package code run during the networked install. Remote servers are contacted from outside: their tools are listed, never called
+- `mcp-audit trust` (experimental) looks a server up in the MCP Registry, npm or PyPI and runs third-party packages in throwaway containers without host mounts or credentials. The install container has normal network access; the run container has none, and its outbound requests end in a local sinkhole that records them. Only tools declared read-only, plus any you name with `--safe-tool`, can be called, with synthetic inputs, and only if they pass the safety checks and fit the call budget. Package install scripts are off unless you pass `--allow-install-scripts`, which lets package code run during the networked install. Remote servers are contacted from outside: their tools are listed, never called
 - Supports `--skip-connect` for config-only review when you do not want MCPAudit to spawn or connect to audited servers
 
 ### What MCPAudit does not do
 
-- Ordinary connected scans enumerate metadata without calling audited tools; the opt-in bounded canary can exercise eligible tools, and `trust` calls tools declared read-only or named with `--safe-tool` inside its container
+- Ordinary connected scans enumerate metadata without calling audited tools; the opt-in bounded canary can exercise eligible tools, on HTTP and SSE servers too, and `trust` can call tools declared read-only or named with `--safe-tool` inside its container. `--canary-observe` confines and observes canary calls of local stdio servers only
 - MCPAudit does not exfiltrate config data
 - MCPAudit does not modify MCP configs during scans
 - `mcp-audit serve --install` is an explicit setup command that writes an MCPAudit server entry to detected Claude config files

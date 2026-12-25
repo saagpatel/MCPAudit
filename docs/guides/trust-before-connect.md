@@ -8,7 +8,7 @@
 >   never called, and their own file writes and outbound connections are
 >   unseen.
 > - File reads are not recorded; only writes, measured per phase.
-> - Only tools declared read-only (plus any `--safe-tool`) are called, with
+> - Only tools declared read-only (plus any `--safe-tool`) can be called, with
 >   synthetic inputs, in one short session; other tools and delayed behaviour
 >   are unobserved.
 > - Effects are attributed by timing, so background activity can land in a
@@ -70,7 +70,9 @@ inputs are the target you name and public registry metadata.
    calls only tools that declare `readOnlyHint: true` and pass the same
    keyword and injection vetoes the connected canary uses. Calls use
    synthetic inputs, and only required fields are filled. `--safe-tool NAME`
-   adds a tool to the list. Results are not stored.
+   waives only the `readOnlyHint` requirement for that tool; a destructive hint,
+   the vetoes, an unsuitable input schema and the call budget still apply.
+   Results are not stored.
 5. **Record.** After startup, after each call and after shutdown it records:
    - **File writes**, from `docker diff` against the freshly installed image.
    - **Network attempts**, from a sinkhole that owns the server's network
@@ -166,7 +168,7 @@ drifted surface never quietly becomes the next baseline.
 
 - File reads are not recorded. Writes to tmpfs mounts such as `/dev/shm` are
   not visible.
-- Only tools declared read-only (plus any `--safe-tool`) are called. Every
+- Only tools declared read-only (plus any `--safe-tool`) can be called. Every
   other tool's behaviour is unobserved.
 - Effects are attributed to the phase in which they appeared. Background
   activity can land in a neighbouring phase.
