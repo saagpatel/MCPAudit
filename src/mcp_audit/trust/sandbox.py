@@ -240,10 +240,11 @@ def diff_paths(output: str) -> set[str]:
 def parse_sink_log(
     output: str, after: int, opened: dict[int, NetworkEvent] | None = None
 ) -> tuple[list[NetworkEvent], int, dict[str, object] | None]:
-    """Return events with seq > after, the highest seq seen, and the ready/setup record.
+    """Return the events after line `after`, the last line taken, and the ready/setup record.
 
-    With the same `opened` in each call, a name that arrives late completes its earlier event.
-    What is not understood is left out here; sink_log_gap reports it.
+    Lines are taken only without a hole: what follows one waits until it is filled. With the same
+    `opened` in each call, a name that arrives late completes its earlier event, and a connection
+    that is already known is no new one. sink_log_gap reports what is left out here.
     """
     events: list[NetworkEvent] = []
     opened = {} if opened is None else opened
@@ -253,17 +254,17 @@ def parse_sink_log(
         try:
             record = json.loads(line)
         except (ValueError, RecursionError):
-            continue
-        if not isinstance(record, dict) or not isinstance(kind := record.get("kind"), str):
-            continue
+            break
+        if not isinstance(record, dict) or not isinstance(seq := record.get("seq"), int):
+            break
+        kind, conn = str(record.get("kind")), record.get("conn")
         if kind in {"ready", "setup_error"}:
             status = record
+        if seq <= after:
             continue
-        seq = record.get("seq")
-        if not isinstance(seq, int) or seq <= after or kind not in {"dns", "tcp", "tcp_detail", "udp"}:
-            continue
-        last = max(last, seq)
-        conn = record.get("conn")
+        if seq != last + 1:
+            break
+        last = seq
         if kind == "tcp_detail":
             # SNI and Host arrive after the connect record, which keeps its phase.
             if isinstance(conn, int) and conn in opened:
@@ -271,6 +272,8 @@ def parse_sink_log(
                 event.sni = _host(record.get("sni"))
                 event.http_method = _text(record.get("http_method"))
                 event.http_host = _host(record.get("http_host"))
+        known = kind == "tcp" and isinstance(conn, int) and conn in opened
+        if known or kind not in {"dns", "tcp", "udp"}:
             continue
         events.append(
             NetworkEvent(
@@ -878,7 +881,7 @@ class Sandbox:
             for path in (f"{HOME}/{place}" for place in (*HARMLESS, ".npm")):
                 if path not in current or current[path].change == "deleted" or path in folders:
                     continue
-                link, listed = await self._is_link(path), path not in self._seen.changes
+                link, listed = await self._is_link(path), self._seen.changes.get(path) in (None, "deleted")
                 before = self._seen.stats.get(path)
                 if link is None or (link and not listed and before is None):
                     # Reported as a write it would accuse the server, or a tool, of nothing seen.

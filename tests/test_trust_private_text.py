@@ -57,7 +57,7 @@ from mcp_audit.trust.sandbox import (
 from mcp_audit.trust.session import ExercisePlan, summarize_tool
 from mcp_audit.trust.shown import HIDDEN_ARGUMENTS, shown, shown_name, without_logs
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
-from tests.test_trust import PROOF, client_hello, dns_query, fake_sandbox, observation
+from tests.test_trust import PROOF, FakeDocker, client_hello, dns_query, fake_sandbox, observation
 from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch, registry_routes, server_json
 
 SECRET = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz123456"
@@ -682,6 +682,7 @@ async def test_only_a_whole_observation_gives_good_news(
     observation, _, _ = await run.observe_container(package, options)
     card = build_card(_resolved(), observation, [], None)
     assert (card.observation.missing == []) == (ending not in EARLY)
+    assert "No tool was called." not in card.observation.limits or not card.observation.missing
     if ending in ("snapshot 2", "exit after the calls", "log after a failed stop"):
         # What can be older is not taken for the shutdown, and what came late is shown.
         assert observation.phases[-1].name == "the rest of the run"
@@ -1034,7 +1035,7 @@ async def test_a_failed_check_blames_no_tool(monkeypatch: pytest.MonkeyPatch) ->
     assert [record.rewrites_checked for record in records] == [True, False, False]
 
 
-@pytest.mark.parametrize("unread", ["link", "log", "recorder", "diff", "line"])
+@pytest.mark.parametrize("unread", ["link", "log", "recorder", "diff", "line", "hole", "twice"])
 async def test_what_cannot_be_read_drops_nothing_that_was_seen(
     monkeypatch: pytest.MonkeyPatch, unread: str
 ) -> None:
@@ -1045,13 +1046,13 @@ async def test_what_cannot_be_read_drops_nothing_that_was_seen(
     answers = {
         "diff": [(int(unread == "diff"), f"A /scratch/.cache\n{cut}A /var/tmp/report\n")],
         "exec": [(1, "")],
-        "logs": [(int(unread == "log"), "\n".join(SINK_LOG[:3]))],
+        "logs": [(int(unread == "log"), "\n".join(SINK_LOG[: 3 : 2 if unread == "hole" else 1]))],
         "inspect": [(0, "false" if unread == "recorder" else "true")],
     }
     sandbox = fake_sandbox(monkeypatch, answers)
     try:
         record = await sandbox.snapshot()
-        assert unread == "link"
+        assert unread in ("link", "hole", "twice")
     except Unrecorded as exc:
         record = exc.record
     phase = Phase(name="shutdown")
@@ -1060,7 +1061,7 @@ async def test_what_cannot_be_read_drops_nothing_that_was_seen(
     rules = {found.rule for found in card.mismatches}
     assert ("TBC-WRITE-OUTSIDE-HOME" in rules, "TBC-UNPROMPTED-NET" in rules) == (
         unread not in ("diff", "line"),
-        unread != "log",
+        unread not in ("log", "hole"),
     )
     assert card.observation.missing == record.gaps != []
     # What was not read is still open for the next snapshot.
@@ -1068,6 +1069,11 @@ async def test_what_cannot_be_read_drops_nothing_that_was_seen(
         unread in ("diff", "line"),
         unread == "log",
     )
+    again = [SINK_LOG[1].replace('"seq": 2', '"seq": 4')] if unread == "twice" else SINK_LOG[3:]
+    answers |= {"stop": [(0, "")], "logs": [(0, "\n".join([*SINK_LOG[:3], *again]))]}
+    monkeypatch.setattr(sandbox, "docker", FakeDocker(answers))
+    _, late = await sandbox.recorder_gap()
+    assert [event.ip for event in late] == (["192.0.2.1"] if unread in ("log", "hole") else [])
 
 
 def test_a_server_that_tidies_up_keeps_its_good_card() -> None:

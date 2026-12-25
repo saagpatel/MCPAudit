@@ -298,8 +298,6 @@ def settle(observation: Observation) -> None:
         missing.append(f"These calls got no usable answer: {', '.join(silent)}.")
     elif calls and all(phase.is_error for phase in calls):
         missing.append("Every call returned an error.")
-    elif not calls and observation.mode == "container" and observation.tools_listed:
-        observation.limits.append("No tool was called.")
     # A rewrite during shutdown is never seen; the limits say so.
     unchecked = [p.name for p in observation.phases if not p.rewrites_checked and p.name != "shutdown"]
     if unchecked:
@@ -308,6 +306,8 @@ def settle(observation: Observation) -> None:
     if over := [phase.name for phase in observation.phases if phase.file_changes_truncated]:
         missing.append(f"More files changed than can be recorded during: {', '.join(over)}.")
     missing[:] = dict.fromkeys(missing)  # Each reason once.
+    if not calls and not missing and observation.mode == "container":
+        observation.limits.append("No tool was called.")
     if missing:
         observation.network_policy = None  # It says that the recorder worked.
         observation.status = "partial" if observation.status == "complete" else observation.status
