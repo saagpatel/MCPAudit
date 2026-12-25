@@ -306,7 +306,7 @@ def _build_mcp_server() -> Any:
         """
         report = await _scan(
             ScanOptions(skip_connect=not connect, trifecta_check=True),
-            static_note="Trifecta findings use configuration evidence only, without live metadata.",
+            static_note="Trifecta findings require live tool or resource metadata.",
         )
         report = report.redacted()
         all_findings = []

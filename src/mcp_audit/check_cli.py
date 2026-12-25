@@ -155,7 +155,8 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
             is_flag=True,
             help="macOS, stdio: run canary calls in a write- and network-blocking sandbox and "
             "check read-only hints against what the tools did (MCP055). Confirming repeats "
-            "count against --canary-calls.",
+            "count against --canary-calls; one extra call may be made to confirm an effect "
+            "first seen on the last one.",
         ),
         click.option(
             "--timeout",

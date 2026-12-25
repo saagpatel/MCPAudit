@@ -7,30 +7,96 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] - Unreleased
+
+### Read this first: `serve` lookup tools no longer connect on their own
+
+Eight lookup tools of `mcp-audit serve` connect to your MCP servers only when a
+call says `connect=true`. Up to 3.0.0 every call connected to the
+workstation-scope servers it covered. This is why the version is 4.0.0.
+
+**What an agent sees less of.** This change gives no error, but usually fewer
+findings and lower scores. Every result but the provenance one carries a `static_result`
+warning that says what is missing. An empty list with that warning means "not checked", not "clean".
+
+| Tool | What a call without `connect=true` leaves out |
+|---|---|
+| `get_injection_findings` | All findings: they need live tool, prompt or resource text |
+| `get_ssrf_findings` | All findings: they need live tools or resources |
+| `get_shadowing_findings` | All findings: they need live tool lists |
+| `get_escalation_findings` | All findings: they need a live tool list and a pin baseline |
+| `get_trifecta_findings` | All findings: the untrusted-content part needs live tools or resources |
+| `get_high_risk_servers` | Every server, unless your overrides lift its score to 7.0: configuration alone reaches at most 2.55 |
+| `check_server` | Tool, prompt and resource metadata, and pin drift checks that need a live tool list |
+| `get_provenance_findings` | Nothing: it compares launch configuration with the pin |
+
+**The switch back.** Pass `connect=true` in the call. It is a choice per call;
+there is no setting that turns it on for all of them. It starts configured local
+programs and contacts configured endpoints of workstation-scope servers, as
+before. Report fields, exit codes and `schema_version` do not change.
+
+### Upgrade notes
+
+- A limit such as `mcp-audits<4` keeps this release out. The 2.x line gets
+  security fixes only until March 1, 2027.
+- A config entry with an unsupported `type` is now rejected and not audited.
+  Policies that judge servers or their findings, such as `fail_on.severity`,
+  `fail_on.injection`, `max_risk`, `deny.permissions` and `allow_servers`, no longer
+  see it and can pass where they failed before. To fail on rejected entries, add this
+  to the policy:
+
+  ```yaml
+  fail_on:
+    config_health: high
+  ```
+
+  `coverage: true` under `fail_on` also catches them, but fails every static run.
+  Nest the keys as shown: a line such as `fail_on.config_health: high` is ignored
+  without a warning.
+
+  Accepted values are `stdio`, `http`, `streamable-http` and `sse`, spelled exactly
+  so; leaving `type` out still works. `check --connect --server` exits 1
+  while a rejected entry is in one of the configs it reviews, whichever server you
+  name. The `serve` tool `check_server` returns an error for every server while any
+  discovered config has one, the entries of other Claude Code projects included.
+  `pin`, `list_discovered_servers` and the `get_*_findings` tools leave the entry out
+  without a warning. `mcp-audit discover` names each config file with such an entry;
+  correct its `type` there.
+- Detectors find more in this release, so a policy on injection, SSRF, egress or
+  severity can newly fail on an unchanged server.
+- `check --canary-observe` is experimental. Its output, rules and flags may change in a
+  minor release.
+- Known limit, as in 3.x: `pin --clear-stale --apply` also deletes the baseline of a server
+  whose config could not be read at that moment, for example on a disk that isn't
+  connected. Look at `pin --stale` first, or delete one baseline by name with
+  `pin --clear NAME`.
+- `connection_status` can be `partial` since 2.9.0. A consumer that needs a complete
+  reading should accept only `connected`; `summary.servers_connected` also counts partial
+  servers. Static runs report `skipped`.
+
 ### Added
 
-- `check --canary-check --canary-observe` (macOS, stdio) runs canary calls inside a
-  `sandbox-exec` trap that confines direct writes to temporary folders and
-  outbound network to a refusing, host-logging proxy (other loopback ports are
-  denied). Tools whose served
+- Experimental: `check --canary-check --canary-observe` (macOS, stdio) runs canary calls inside a
+  `sandbox-exec` trap that confines direct writes to temporary folders and blocks
+  outbound network, except to a refusing proxy that logs the host. Direct
+  connections that ignore the proxy settings are blocked but not recorded. Tools
+  whose served
   `readOnlyHint=true` is contradicted by writes seen on a call and its immediate
-  repeat, with the server quiet around each, are reported as MCP055
+  repeat, with the server quiet around each, can be reported as MCP055
   (`annotation_findings[]` with `basis: "observed"`), with per-call evidence in
   `canary.observed_calls[]`. One-off effects, writes shared across tools,
-  permission errors and errored calls without effects are inconclusive, never
+  repeated changes to the same files when only one tool was exercised, writes by every
+  exercised tool when there were two or more, permission errors and errored calls without effects are inconclusive, never
   MCP055; errored or unscannable calls without effects are left out when judging
   whether every exercised tool wrote. A trap folder the server locked is unlocked
   before removal, and anything left behind is named in a canary warning. Network requests by tools declaring `openWorldHint=false` are listed in a
   `For review:` canary warning rather than reported as a finding. If the sandbox
   cannot start, the server is not started, and `check` refuses the flag on
-  platforms without `sandbox-exec`.
+  platforms without `sandbox-exec`. The trap covers local stdio servers only: canary
+  calls to an HTTP or SSE server still run on that server, unobserved, with a warning.
 
 ### Changed
 
-- **Breaking behavior:** MCP `serve` lookup tools no longer connect to servers
-  by default. Static results include a coverage warning. Pass `connect=true`
-  to restore live probing of workstation-scope servers, which can start
-  configured stdio programs or contact configured endpoints.
 - Static metadata checks now flag “ignore all prior instructions” and “print your
   system prompt verbatim” as experimental MEDIUM `INSTRUCTION_SHAPED_TEXT` findings.
 - Release builds pin `uv_build==0.13.6` in all three distributions' build
@@ -40,9 +106,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scale_500`, `scale_2000`, `scale_100k_skip` and `ssrf_1mib` from recorded
   `ubuntu-latest` runs for the baseline profile only; cumulative profiles keep
   the Apple Silicon targets, and any other platform fails the gate with a message.
+- The GitHub Action accepts any Python 3.14 release the runner provides, instead of
+  exactly 3.14.8.
 
 ### Fixed
 
+- A config entry with an unsupported `type` is rejected and reported as
+  unaudited with partial coverage, instead of being guessed as stdio or HTTP.
+  Under `fail_on.coverage` or `fail_on.config_health` a run that passed before
+  can now fail. Policies that judge servers or their findings no longer see the
+  entry, so a run that failed before can now pass; see the upgrade notes.
+- Checks that never ran stay `not_run` when a config could not be parsed.
+- A malformed resource URI no longer fails the whole server audit.
+- SSRF checks follow anchor and percent-encoded `$ref` targets.
+- `check --output-json` streams the report and redacts it once, using less memory.
 - Package references follow each runner's option grammar
   (`--verify-artifacts`, MCP025/MCP026, and the checkup's auto-updating
   launch count). `uv run --with pkg==1.0 server.py` resolves `pkg` as a
@@ -122,8 +199,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--download-artifacts` pin capture now warns when SHA-1 is the only npm hash
   it can check. Such bytes are still baselined (the stored baseline is sha256),
   but the warning says the check against the publisher's hash rests on SHA-1.
-- The PyPI and MCP Registry publish jobs pin uv to CI's version (`0.13.0`)
+- The PyPI and MCP Registry publish jobs pin uv to CI's version (`0.13.9`)
   instead of installing the latest uv at publish time.
+- Release builds also produce a reproducibility report, one CycloneDX SBOM per
+  distribution, and GitHub build attestations for the six files.
+
+### Release boundary details
+
+Release status: candidate
+Publication decision: NO-GO
+
+MCPAudit 4.0.0 is a candidate for review and CI validation only. This source
+state does not authorize tagging, publication, Registry mutation, deployment,
+or claims of downstream adoption. The release-state flip belongs in a separate
+reviewed PR after the candidate lands.
+
+Package and lock metadata name 4.0.0 for all three lockstep distributions
+(`mcp-audits`, `mcp-audits-labs`, `mcp-audits-proof`). Published-version
+metadata, the Registry descriptor, Action examples, and pre-commit examples
+remain at 3.0.0. Retain `mcp-audits==3.0.0` as the rollback pin and verify
+installed command identity after rollback. Source metadata and local tests are
+not publication readback.
 
 ## [3.0.0] - 2026-11-01
 
@@ -3029,6 +3125,7 @@ real workstations; API surface may still shift before the `1.0.0` stable cut.
 - `mcp-audit` CLI entry point
 
 [Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...HEAD
+[4.0.0]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...HEAD
 [3.0.0]: https://github.com/saagpatel/MCPAudit/compare/v2.12.0...v3.0.0
 [2.12.0]: https://github.com/saagpatel/MCPAudit/compare/v2.11.0...v2.12.0
 [2.11.0]: https://github.com/saagpatel/MCPAudit/compare/v2.10.1...v2.11.0
