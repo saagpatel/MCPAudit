@@ -1419,14 +1419,34 @@ _COLON = re.compile(":|%3a", re.IGNORECASE)
 _WINDOWS_ANCHOR = re.compile(r"[A-Za-z]:(?=[\\/])|\\\\")
 
 
+_ADDRESS = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+://")
+_WINDOWS = os.name == "nt"
+
+
+def _without_login(redacted: str) -> str:
+    """Hide all before the last @ that ``redact_text`` left, or everything if the @ was in a secret.
+
+    Each caller redacts the original first: a login that is cut out can take the name
+    of a secret with it, and the rest of that secret would then be shown.
+    """
+    _, at, after = redacted.rpartition("@")
+    return f"{_REDACTED}@{after}" if at else _REDACTED
+
+
 def one_line_path(path: str | Path) -> str:
     """A path argument for one message line, without what can be a login before its last @."""
     text = str(path)
-    login = _COLON.search(os.path.splitdrive(text.rpartition("@")[0])[1])
-    if "@" in text and (login or not os.path.lexists(text)):
+    drive = 2 if _WINDOWS and text[:1].isalpha() and text[1:2] == ":" else 0
+    if "@" in text and (_COLON.search(text.rpartition("@")[0], drive) or not os.path.lexists(text)):
         scheme = "https://" if text.startswith("https:/") else ""
-        text = f"{scheme}{_REDACTED}@{text.rpartition('@')[2]}"
+        text = scheme + _without_login(redact_text(_restore_slashes(text)))
     return one_line(text)
+
+
+def _has_login(part: str) -> bool:
+    before = part.rpartition("@")[0]
+    colon = _COLON.search(before)
+    return colon is not None and colon[0] != before
 
 
 def report_path(path: str | Path) -> str:
@@ -1436,23 +1456,29 @@ def report_path(path: str | Path) -> str:
     """
     text = str(path)
     windows = _WINDOWS_ANCHOR.match(text)
-    anchor = windows[0] if windows else ""
-    parts = re.split(r"([\\/])" if windows else "(/)", text[len(anchor) :])
-    for index, part in enumerate(parts):
-        before, _, after = part.rpartition("@")
-        colon = _COLON.search(before)
-        if colon and colon[0] != before:
-            parts[index] = f"{_REDACTED}@{after}"
-    return anchor + "".join(parts)
+    anchor = windows.end() if windows else 0
+    separators = r"([\\/])" if windows or _WINDOWS else "(/)"
+    parts = re.split(separators, text[anchor:])
+    if not any(map(_has_login, parts)):
+        return text
+    redacted = redact_text(text)
+    if redacted[:anchor] != text[:anchor]:
+        return _REDACTED
+    shown = re.split(separators, redacted[anchor:])
+    same = True  # a secret can reach over the folders after it, so compare only up to the first one
+    for index, part in enumerate(shown):
+        original = parts[index] if same and index < len(parts) else part
+        if _has_login(original) or _has_login(part):
+            shown[index] = _without_login(part)
+        same = same and part == original
+    return text[:anchor] + "".join(shown)
 
 
 def report_project(key: str) -> str:
-    """A project key for a report. One that is no absolute path can be a mistyped address with a login."""
-    if not key.startswith("/") and not _WINDOWS_ANCHOR.match(key) and ":/" not in key:
-        before, _, after = key.rpartition("@")
-        if ":" in before:
-            key = f"{_REDACTED}@{after}"
-    return report_path(key)
+    """A project key for a report. One that is no path and no address can be a mistyped login."""
+    if key.startswith("/") or _WINDOWS_ANCHOR.match(key) or _ADDRESS.match(key):
+        return report_path(key)
+    return _without_login(redact_text(key)) if _COLON.search(key.rpartition("@")[0]) else key
 
 
 def one_line_error(exc: Exception, *paths: Path | None) -> str:

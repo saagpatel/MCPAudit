@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import ntpath
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from click.testing import CliRunner
 
+from mcp_audit import redaction
 from mcp_audit.cli import main
 from mcp_audit.server import _build_mcp_server
 
@@ -41,6 +43,7 @@ OUTPUTS = [
         ("me:made-up'password@host", False),
         ("me%3Amade-up'password@host", False),
         ("login:@host", False),
+        ("token=abc:def@made-up-password", False),
         ("a@b", True),
         ("10:30/a@b", True),
         ("build:debug/packages/@scope", True),
@@ -56,9 +59,11 @@ def test_only_a_login_is_left_out_of_a_shown_config_path(
 
     seen: list[int] = []
     place = tmp_path / folder
+    shown_folder = folder if exact else "<redacted>@host"
     others = {f"/{'d/' * 600}{folder}": SERVER, f"C:\\work\\{folder}": SERVER}
     if not exact:
-        others["me:made/up-password@host"] = SERVER  # no path, so rather a mistyped address
+        keys = ["me%3Amade/up-password@host", "me:made/up-password@host/work:/dir"]  # mistyped addresses
+        others |= dict.fromkeys([*keys, "https://host/x?key=abc:def@made-up-password"], SERVER)
     (place / ".vscode").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(place))
     monkeypatch.chdir(place)
@@ -80,12 +85,16 @@ def test_only_a_login_is_left_out_of_a_shown_config_path(
     text = "".join(shown).replace("\n", "")
     # The change lines of watch follow the stricter rule for messages.
     assert ("<redacted>@" in text) <= (not exact or command.startswith("watch"))
-    if "--config" not in command or "{place}" in command:
+    # The old scan command never prints a value with a token.
+    if "--config" not in command or ("{place}" in command and "token" not in folder):
         name = ".mcp.json" if "{place}" in command else ".vscode/mcp.json"
-        assert f"{tmp_path}/{folder if exact else '<redacted>@host'}/{name}" in text
+        # The general redaction hides a token up to the end of the path.
+        assert f"{tmp_path}/" + ("<redacted>" if "token" in folder else f"{shown_folder}/{name}") in text
     if command == "serve":
-        windows = "C:\\work\\" + (folder if exact else "<redacted>@host")
-        assert windows in [audit["server"]["project_path"] for audit in json.loads(text)["audits"]]
+        windows = "C:\\work\\" + shown_folder
+        assert "token" in folder or windows in [
+            audit["server"]["project_path"] for audit in json.loads(text)["audits"]
+        ]
     refused = CliRunner().invoke(main, ["check", "--include-discovered", "--output-json", ".mcp.json"])
     assert refused.exit_code == 2 and json.loads((place / ".mcp.json").read_text()) == SERVER
 
@@ -108,3 +117,20 @@ def test_a_project_key_changes_nothing_else_in_a_report(
         return json.dumps({k: v for k, v in found.items() if not k.startswith("scan_")})
 
     assert report(key, 300) == report("/harmless", 300)
+
+
+@pytest.mark.parametrize(
+    "path,shown",
+    [
+        (r"\\server\user%3Apw@host\c.json", r"\\server\<redacted>@host\c.json"),
+        (r"work%3Adebug\packages\@scope\c.json", r"work%3Adebug\packages\@scope\c.json"),
+    ],
+)
+def test_windows_paths_follow_the_windows_rules(
+    monkeypatch: pytest.MonkeyPatch, path: str, shown: str
+) -> None:
+    monkeypatch.setattr(redaction, "_WINDOWS", True)
+    monkeypatch.setattr("os.path.lexists", lambda _: True)
+    monkeypatch.setattr("os.path.splitdrive", ntpath.splitdrive)
+    assert redaction.report_path(path) == shown
+    assert "pw" not in redaction.one_line_path(path)

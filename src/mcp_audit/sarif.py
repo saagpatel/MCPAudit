@@ -7,6 +7,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from mcp_audit.analyzer import PermissionAnalyzer
 from mcp_audit.coverage import missing_checks
@@ -194,7 +195,8 @@ def _artifact_uri(config_path: str | None) -> str:
     path = Path(config_path)
     if not path.is_absolute():
         path = path.resolve()
-    return Path(report_path(path)).as_uri()  # the working directory can hold a login too
+    shown = report_path(path)  # the working directory can hold a login too
+    return Path(shown).as_uri() if Path(shown).is_absolute() else f"file:///{quote(shown)}"
 
 
 def _config_health_rule_id(finding_type: str) -> str:
