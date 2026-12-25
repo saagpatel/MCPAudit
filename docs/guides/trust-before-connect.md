@@ -8,8 +8,9 @@
 >   never called, and their own file writes and outbound connections are
 >   unseen.
 > - File reads are not recorded; only writes, measured per phase.
-> - Only tools declared read-only are called, with synthetic inputs, in one
->   short session; other tools and delayed behaviour are unobserved.
+> - Only tools declared read-only (plus any `--safe-tool`) can be called, with
+>   synthetic inputs, in one short session; other tools and delayed behaviour
+>   are unobserved.
 > - Effects are attributed by timing, so background activity can land in a
 >   neighbouring phase.
 > - The sandbox has been exercised on colima (Ubuntu 24.04 kernel). Other
@@ -56,7 +57,7 @@ inputs are the target you name and public registry metadata.
    the only step that does. With `--allow-install-scripts`, untrusted install
    code runs there with that access.
 3. **Run.** The server runs in a second container:
-   - no host mounts, no credentials, no host environment
+   - no host mounts, no credentials, no host environment, no proxy settings
    - all Linux capabilities dropped, `no-new-privileges`, and a non-root user
      (`10001`)
    - memory, CPU and process limits
@@ -69,7 +70,9 @@ inputs are the target you name and public registry metadata.
    calls only tools that declare `readOnlyHint: true` and pass the same
    keyword and injection vetoes the connected canary uses. Calls use
    synthetic inputs, and only required fields are filled. `--safe-tool NAME`
-   adds a tool to the list. Results are not stored.
+   waives only the `readOnlyHint` requirement for that tool; a destructive hint,
+   the vetoes, an unsuitable input schema and the call budget still apply.
+   Results are not stored.
 5. **Record.** After startup, after each call and after shutdown it records:
    - **File writes**, from `docker diff` against the freshly installed image.
    - **Network attempts**, from a sinkhole that owns the server's network
@@ -93,11 +96,21 @@ cards say so.
 
 ## Requirements
 
-You need a Docker-compatible runtime with Linux containers, such as Docker
-Desktop, colima or OrbStack. MCPAudit uses the `docker` CLI and respects
+To check a package you need a Docker-compatible runtime with Linux containers, such
+as Docker Desktop, colima or OrbStack. A remote `https://` server is only listed from
+outside and needs no container runtime. MCPAudit uses the `docker` CLI and respects
 `DOCKER_CONTEXT` and `DOCKER_HOST`. Use `--runtime` for another compatible
 CLI. If no runtime is reachable, nothing is installed or started and the
 command exits with code 3.
+
+Behind a proxy the package install can fail. The Docker client normally copies the
+`proxies` of its `config.json`, password included, into every container. MCPAudit
+sets those variables to empty in each container it starts and in the sinkhole image
+build, so no proxy settings are passed on and there is no option to allow them.
+
+For a URL, `trust` also searches the public MCP Registry for the last two parts of its
+host name, to see who claims it. A private host's domain is looked up there too, but
+never the path of the URL.
 
 ## Verdicts and exit codes
 
@@ -121,8 +134,9 @@ command exits with code 3.
 | `TBC-LOCAL-CLAIM-NET` | medium | Its description reads as local or offline, but network attempts were seen. |
 | `TBC-DRIFT` | medium / low | The tool surface differs from the pin passed with `--pin`. |
 | `TBC-TRANSIENT-WRITE` | low | A read-only tool created and removed temporary entries (such as lock files) in a directory during its call. |
-| `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They were not run, so their effects are unobserved. |
-| `TBC-STARTUP-WRITE` | info | Files created in its home directory at startup. |
+| `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They run only with `--allow-install-scripts`, and their effects are not recorded. |
+| `TBC-STARTUP-WRITE` | info | Files created in its home directory at startup or shutdown. |
+| `TBC-PIN-OTHER-SERVER` | info | The `--pin` file belongs to another server; drift was not compared. This does not change the exit code. |
 
 ## Output
 
@@ -165,7 +179,7 @@ drifted surface never quietly becomes the next baseline.
 
 - File reads are not recorded. Writes to tmpfs mounts such as `/dev/shm` are
   not visible.
-- Only tools declared read-only (plus any `--safe-tool`) are called. Every
+- Only tools declared read-only (plus any `--safe-tool`) can be called. Every
   other tool's behaviour is unobserved.
 - Effects are attributed to the phase in which they appeared. Background
   activity can land in a neighbouring phase.

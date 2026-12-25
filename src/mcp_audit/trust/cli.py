@@ -41,7 +41,13 @@ EXIT_CODES = {"no_mismatches_observed": 0, "review": 1, "do_not_install": 1, "in
     type=click.Path(dir_okay=False, exists=True, path_type=Path),
     help="Earlier pin.json to compare the tool surface against (drift).",
 )
-@click.option("--safe-tool", "safe_tools", multiple=True, help="Also exercise this tool. Repeatable.")
+@click.option(
+    "--safe-tool",
+    "safe_tools",
+    multiple=True,
+    help="Allow calls to this tool without a read-only hint; safety checks and the call budget "
+    "still apply. Repeatable.",
+)
 @click.option("--max-calls", default=10, show_default=True, type=click.IntRange(0, 50))
 @click.option("--call-timeout", default=20.0, show_default=True, type=click.FloatRange(1, 300))
 @click.option(
@@ -72,20 +78,23 @@ def trust(
     """Check an MCP server before installing it (experimental).
 
     Experimental: output, rules and flags may change. Known limits: file reads
-    are not recorded; only tools declared read-only are called, with synthetic
-    inputs; one short session is observed; remote servers are only listed
-    from outside, so their own writes and egress are unseen. A clean card is
+    are not recorded; only tools declared read-only (plus any --safe-tool) can be
+    called, with synthetic inputs; one short session is observed; remote servers
+    are only listed from outside, so their own writes and egress are unseen. A clean card is
     evidence, not a guarantee. See docs/guides/trust-before-connect.md.
 
     TARGET is an MCP Registry name (io.github.owner/name), npm:PACKAGE[@VERSION],
     pypi:PACKAGE[==VERSION], or an https:// remote URL. Packages are installed
-    and run in a throwaway container with no host mounts, no credentials and
-    no real network; remote servers are only listed from outside. Writes a
-    verdict card (terminal, JSON, HTML) and a pin of tool names and
-    descriptions for later drift checks.
+    in one throwaway container with normal network access, then run in a second
+    one with no real network. Neither has host mounts or credentials.
+    Proxy settings are not passed on, so an install behind a proxy can fail. With
+    --allow-install-scripts, package code runs during the networked install.
+    Remote servers are only listed from outside. Writes a verdict card
+    (terminal, JSON, HTML) and a pin of tool names and descriptions for later
+    drift checks.
 
     Exit codes: 0 no mismatches observed, 1 review or do not install,
-    3 incomplete or no container runtime.
+    3 incomplete, or no container runtime for a package (remote URLs need none).
     """
     try:
         parse_target(target)

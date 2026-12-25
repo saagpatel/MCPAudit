@@ -83,6 +83,17 @@ python -I -S -c "$4" "$2"
 """
 
 
+# The runtime client copies the proxies of its own config.json, user name and password
+# included, into every container and build that does not set these variables itself.
+PROXY_NAMES = tuple(
+    name
+    for upper in ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY")
+    for name in (upper, upper.lower())
+)
+_NO_PROXY_ENV = tuple(arg for name in PROXY_NAMES for arg in ("--env", f"{name}="))
+_NO_PROXY_BUILD_ARGS = tuple(arg for name in PROXY_NAMES for arg in ("--build-arg", f"{name}="))
+
+
 class RuntimeUnavailable(RuntimeError):
     """No reachable container runtime; nothing was started."""
 
@@ -366,6 +377,7 @@ class Sandbox:
             "2g",
             "--cpus",
             "2",
+            *_NO_PROXY_ENV,
             # Inputs travel as positional arguments, not environment variables:
             # docker commit would carry env into the run image, telling the
             # server under review that it is being audited.
@@ -428,7 +440,9 @@ class Sandbox:
         context, tag = sink_context(source, self.config.sink_base_image)
         exists = await self.docker("image", "inspect", tag, check=False)
         if exists.returncode != 0:
-            await self.docker("build", "--quiet", "--tag", tag, "-", input=context, timeout=300)
+            await self.docker(
+                "build", "--quiet", *_NO_PROXY_BUILD_ARGS, "--tag", tag, "-", input=context, timeout=300
+            )
         await self.docker(
             "run",
             "--detach",
@@ -450,6 +464,7 @@ class Sandbox:
             "128m",
             "--pids-limit",
             "64",
+            *_NO_PROXY_ENV,
             tag,
         )
         with anyio.move_on_after(20):
@@ -491,6 +506,7 @@ class Sandbox:
             self.config.cpus,
             "--pids-limit",
             str(self.config.pids_limit),
+            *_NO_PROXY_ENV,
             "--env",
             f"HOME={HOME}",
         ]
@@ -606,6 +622,7 @@ class Sandbox:
         for start in range(0, len(paths), STAT_BATCH):
             result = await self.docker(
                 "exec",
+                *_NO_PROXY_ENV,
                 "--user",
                 SERVER_USER,
                 self.server,
