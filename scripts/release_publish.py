@@ -25,7 +25,7 @@ from scripts import verify_release as release
 JsonFetch = Callable[[str], object]
 
 # PyPI's JSON API can trail an upload by a minute or more; the workflow readback waits this long.
-READBACK_ATTEMPTS = 13
+READBACK_ATTEMPTS = 31
 READBACK_DELAY_SECONDS = 10.0
 
 
@@ -228,6 +228,11 @@ def _not_yet_visible(raw: object, hashes: dict[str, str], *, distribution: str, 
     return True
 
 
+def _may_pass(exc: OSError) -> bool:
+    """A network failure, or PyPI saying that it is busy or broken. A refusal is final."""
+    return not isinstance(exc, urllib.error.HTTPError) or exc.code == 429 or exc.code >= 500
+
+
 def readback(
     version: str,
     through: str | None,
@@ -241,12 +246,16 @@ def readback(
     responses: dict[str, object] = {}
     for item in release._published_prefix(through):
         hashes = {name: files[name] for name in release.distribution_names(version, item.name)}
-        raw = pypi_response(item.name, version, fetch=fetch)
-        for _ in range(attempts - 1):
-            if not _not_yet_visible(raw, hashes, distribution=item.name, version=version):
-                break
+        for left in reversed(range(attempts)):
+            try:
+                raw = pypi_response(item.name, version, fetch=fetch)
+            except OSError as exc:
+                if not left or not _may_pass(exc):
+                    raise
+            else:
+                if not left or not _not_yet_visible(raw, hashes, distribution=item.name, version=version):
+                    break
             sleep(delay)
-            raw = pypi_response(item.name, version, fetch=fetch)
         release.verify_pypi(raw, version=version, hashes=hashes, distribution=item.name)
         responses[item.name] = raw
     return responses

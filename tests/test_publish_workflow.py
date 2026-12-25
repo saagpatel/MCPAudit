@@ -708,6 +708,48 @@ def test_readback_fails_fast_on_wrong_content_and_after_bounded_wait(
     assert (len(requested), sleeps) == (3, [1.0, 1.0])
 
 
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://pypi.org", code, "made up", email.message.Message(), None)
+
+
+@pytest.mark.parametrize(
+    ("failure", "attempts", "tries"),
+    [
+        (_http_error(503), 4, 3),
+        (_http_error(429), 4, 3),
+        (urllib.error.URLError("connection lost"), 4, 3),
+        (TimeoutError("timed out"), 4, 3),
+        (_http_error(503), 2, 2),
+        (_http_error(403), 4, 1),
+    ],
+    ids=["503", "429", "no-network", "timeout", "never-recovers", "refused"],
+)
+def test_readback_outlasts_a_passing_failure_but_not_a_refusal(
+    candidate: tuple[Path, dict[str, str], str], failure: OSError, attempts: int, tries: int
+) -> None:
+    """The files are uploaded by then: stopping on a hiccup would leave a partial release."""
+    _, files, _ = candidate
+    requested: list[str] = []
+
+    def fetch(url: str) -> object:
+        requested.append(url)
+        if len(requested) < 3:
+            raise failure
+        return response(TRAIN[0].name, files)
+
+    def read() -> dict[str, object]:
+        return publish.readback(
+            VERSION, TRAIN[0].name, files, fetch=fetch, attempts=attempts, sleep=lambda _: None
+        )
+
+    if tries == 3:
+        assert read() == {TRAIN[0].name: response(TRAIN[0].name, files)}
+    else:
+        with pytest.raises(type(failure)):
+            read()
+    assert len(requested) == tries
+
+
 def test_only_an_otherwise_valid_partial_release_counts_as_lag(
     candidate: tuple[Path, dict[str, str], str],
 ) -> None:
@@ -735,7 +777,7 @@ def test_only_an_otherwise_valid_partial_release_counts_as_lag(
 
 
 def test_workflow_readback_wait_is_bounded() -> None:
-    assert 60 <= (publish.READBACK_ATTEMPTS - 1) * publish.READBACK_DELAY_SECONDS <= 180
+    assert 60 <= (publish.READBACK_ATTEMPTS - 1) * publish.READBACK_DELAY_SECONDS <= 300
     source = Path("scripts/release_publish.py").read_text(encoding="utf-8")
     assert "attempts=READBACK_ATTEMPTS" in source
     assert "delay=READBACK_DELAY_SECONDS" in source
