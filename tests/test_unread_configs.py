@@ -104,6 +104,8 @@ def test_discover_reports_lost_places(home: Path, monkeypatch: pytest.MonkeyPatc
 
 LOSE = {
     "home": "import os, pwd; os.environ.pop('HOME'); pwd.getpwuid = {}.__getitem__",
+    "home, empty": "import os; os.environ['HOME'] = ''",
+    "home, relative": "import os; os.environ['HOME'] = '.'",
     "working": "import os; os.mkdir('gone'); os.chdir('gone'); os.rmdir(os.getcwd())",
 }
 FORMS = "check|check --include-discovered --scan-compatible-sources|checkup|inspect|watch".split("|")
@@ -118,7 +120,7 @@ def test_nothing_is_read_or_written_without_both_places(home: Path, place: str, 
     option = "--json" if command == "watch" else "--output-json"
     args = [sys.executable, "-c", code, *command.split(), option, str(config)]
     result = subprocess.run(args, cwd=home, capture_output=True, text=True)
-    assert result.returncode == 1 and result.stderr.startswith(f"Error: The {place} directory")
+    assert result.returncode == 1 and result.stderr.startswith(f"Error: The {place.split(',')[0]} directory")
     assert result.stderr.count("\n") == 1 and not result.stdout and config.read_bytes() == before
     args[2:] = [code, "skills", "scan", "--help"]
     assert subprocess.run(args, cwd=home, capture_output=True).returncode == 0

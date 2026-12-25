@@ -59,7 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a discovered config, a server map that is `null`, a Cursor or VS Code file with only
   comments and an empty VS Code `settings.json` count as no servers.
 - `check`, `checkup`, `inspect` and `watch` say in one sentence what is missing if the home
-  or the working directory cannot be worked out, and exit 1.
+  or the working directory cannot be worked out, and exit 1. An empty `HOME` meant `/`.
 - `check --project` run from the home directory reads `~/.vscode/mcp.json` too.
 - `pin` and `pin --refresh` start only the servers they are about to pin. A name that is
   refused, ambiguous or already pinned (with `--config-only`), or a pin that may not be

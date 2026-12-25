@@ -31,7 +31,7 @@ _NEED_BOTH_PLACES = {"check", "checkup", "inspect", "scan", "watch"}
 
 def _lost_place() -> str | None:
     """What to say if the home or the working directory cannot be worked out."""
-    if os.path.expanduser("~") == "~":
+    if os.environ.get("HOME") == "" or not os.path.isabs(os.path.expanduser("~")):  # "" becomes "/"
         return "The home directory cannot be worked out. Set HOME to your home directory and run this again."
     try:
         os.getcwd()
