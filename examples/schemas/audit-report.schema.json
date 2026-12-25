@@ -1236,18 +1236,11 @@
       "type": "object"
     },
     "MergedServer": {
-      "description": "A logical server and every source that names it.",
+      "description": "A server name and every source that has it. Two servers can share one name.",
       "properties": {
         "name": {
           "title": "Name",
           "type": "string"
-        },
-        "aliases": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Aliases",
-          "type": "array"
         },
         "sources": {
           "items": {
@@ -2945,7 +2938,7 @@
       "type": "string"
     },
     "SourceRef": {
-      "description": "One place a server was seen.",
+      "description": "One place a server name was seen.",
       "properties": {
         "kind": {
           "title": "Kind",
@@ -2998,6 +2991,11 @@
           ],
           "default": null,
           "title": "Host Managed"
+        },
+        "count": {
+          "default": 1,
+          "title": "Count",
+          "type": "integer"
         }
       },
       "required": [

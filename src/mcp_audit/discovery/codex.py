@@ -8,10 +8,12 @@ kept; environment and header values are never stored.
 
 from __future__ import annotations
 
+import os
 import tomllib
 from pathlib import Path
 from typing import Any
 
+from mcp_audit.discovery._config import record_issue
 from mcp_audit.discovery._entry import parse_server_map
 from mcp_audit.discovery.base import ConfigDiscoverer, ConfigParseError
 from mcp_audit.models import ClientType, ServerConfig
@@ -32,6 +34,18 @@ def profile_name(path: Path) -> str | None:
     return None
 
 
+_ENV_NAME_FIELDS = ("bearer_token_env_var", "env_http_headers", "env_vars", "http_headers_helper_env_vars")
+
+
+def _env_names(value: object) -> list[object]:
+    """Names in one name, a list of names or ``{name = "X"}`` tables, or a header-to-name table."""
+    if isinstance(value, dict):
+        return list(value.values())
+    if isinstance(value, list):
+        return [item.get("name") if isinstance(item, dict) else item for item in value]
+    return [value]
+
+
 def parse_codex_text(
     text: str, path: Path, parse_errors: list[ConfigParseError] | None = None
 ) -> list[ServerConfig]:
@@ -47,30 +61,45 @@ def parse_codex_text(
     if not isinstance(table, dict):
         raise ConfigParseError(str(path), ClientType.CODEX, "mcp_servers is not a table")
     entries: dict[str, Any] = {}
-    enabled: dict[str, bool] = {}
-    bearer_env: dict[str, str] = {}
+    updates: dict[str, dict[str, Any]] = {}
+    env_names: dict[str, list[str]] = {}
+    profile = profile_name(path)
     for name, raw in table.items():
         if not isinstance(raw, dict):
             entries[name] = raw  # reported as malformed by parse_server_map
             continue
         entry = {key: raw[key] for key in ("command", "args", "env", "url") if key in raw}
-        if "http_headers" in raw:
-            entry["headers"] = raw["http_headers"]
+        headers = [raw[key] for key in ("http_headers", "env_http_headers") if key in raw]
+        if headers:
+            # Only the header names are kept. A value that is not a table is reported by parse_server_map.
+            odd = [item for item in headers if not isinstance(item, dict)]
+            entry["headers"] = odd[0] if odd else {key: None for item in headers for key in item}
         entries[name] = entry
-        if isinstance(raw.get("enabled"), bool):
-            enabled[name] = raw["enabled"]
-        if isinstance(raw.get("bearer_token_env_var"), str):
-            bearer_env[name] = raw["bearer_token_env_var"]
-    profile = profile_name(path)
+        fields = {key: _env_names(raw[key]) for key in _ENV_NAME_FIELDS if key in raw}
+        env_names[name] = [item for found in fields.values() for item in found if isinstance(item, str)]
+        bad = [key for key, found in fields.items() if not all(isinstance(item, str) for item in found)]
+        updates[name] = {"profile": profile} if profile else {}
+        if "enabled" in raw:
+            # A switch that cannot be read counts as off, so nothing starts on a guess.
+            updates[name]["enabled"] = raw["enabled"] is True
+            if not isinstance(raw["enabled"], bool):
+                bad.append("enabled (treated as off)")
+        if bad:
+            record_issue(
+                ConfigParseError(
+                    str(path),
+                    ClientType.CODEX,
+                    f"unexpected value type for {', '.join(bad)}",
+                    finding_type="malformed_server_entry",
+                    server_name=name,
+                ),
+                parse_errors,
+            )
     servers = parse_server_map(entries, str(path), ClientType.CODEX, parse_errors, map_pointer="/mcp_servers")
     out: list[ServerConfig] = []
     for server in servers:
-        update: dict[str, Any] = {"profile": profile} if profile else {}
-        if server.name in enabled:
-            update["enabled"] = enabled[server.name]
-        if server.name in bearer_env and bearer_env[server.name] not in server.env_keys:
-            update["env_keys"] = [*server.env_keys, bearer_env[server.name]]
-        out.append(server.model_copy(update=update))
+        env_keys = list(dict.fromkeys([*server.env_keys, *env_names[server.name]]))
+        out.append(server.model_copy(update={**updates[server.name], "env_keys": env_keys}))
     return out
 
 
@@ -81,18 +110,19 @@ class CodexDiscoverer(ConfigDiscoverer):
         home = codex_home()
         profiles: list[Path] = []
         try:
-            profiles = sorted(home.glob(f"*{_PROFILE_SUFFIX}"))[:MAX_PROFILE_FILES]
-        except OSError:
-            profiles = []
-        return [home / "config.toml", *profiles]
+            profiles = sorted(home / name for name in os.listdir(home) if profile_name(Path(name)))
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            reason = f"folder cannot be listed, profile files not read: {type(exc).__name__}"
+            self.skipped.append(ConfigParseError(str(home), ClientType.CODEX, reason))
+        if (extra := len(profiles) - MAX_PROFILE_FILES) > 0:
+            reason = f"{extra} profile files over the {MAX_PROFILE_FILES} limit not read"
+            self.skipped.append(ConfigParseError(str(home), ClientType.CODEX, reason))
+        return [home / "config.toml", *profiles[:MAX_PROFILE_FILES]]
 
     def parse(self, path: Path, parse_errors: list[ConfigParseError] | None = None) -> list[ServerConfig]:
         from mcp_audit.review_discovery import _read_bounded
 
-        try:
-            text = _read_bounded(path, explicit=False, structure=False)
-        except (OSError, ValueError) as exc:
-            raise ConfigParseError(
-                str(path), ClientType.CODEX, f"unreadable config: {type(exc).__name__}"
-            ) from exc
-        return parse_codex_text(text, path, parse_errors)
+        # Read errors go to review_sources, which reports each one.
+        return parse_codex_text(_read_bounded(path, explicit=False, structure=False), path, parse_errors)

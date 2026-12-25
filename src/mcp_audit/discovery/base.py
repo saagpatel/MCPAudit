@@ -52,6 +52,10 @@ class ConfigParseError(Exception):
 class ConfigDiscoverer(ABC):
     """Base class for per-client MCP config discoverers."""
 
+    def __init__(self) -> None:
+        # Sources ``config_paths`` found but does not return, each with its reason.
+        self.skipped: list[ConfigParseError] = []
+
     @abstractmethod
     def config_paths(self) -> list[Path]:
         """Return candidate config file paths for this client."""

@@ -15,7 +15,7 @@ from pydantic import (
     model_validator,
 )
 
-from mcp_audit.source_models import MergedServer
+from mcp_audit.source_models import UNNAMED, MergedServer
 
 if TYPE_CHECKING:
     from mcp_audit.taxonomy import FindingMetadata
@@ -1554,7 +1554,7 @@ class AuditReport(BaseModel):
     coverage: dict[str, CheckCoverage] = Field(default_factory=dict)
     review_summary: ReviewSummary | None = None
     suppressed: list[SuppressedFinding] = Field(default_factory=list)
-    source_inventory: list[MergedServer] = Field(default_factory=list)  # one entry per server, all sources
+    source_inventory: list[MergedServer] = Field(default_factory=list)  # one entry per server name
 
     def ensure_review_summary(self) -> ReviewSummary:
         """Freeze once at first presentation/export, after scan and policy evaluation."""
@@ -1603,9 +1603,7 @@ class AuditReport(BaseModel):
         if identifiers:
             names = {audit.server.name for audit in self.audits if audit.server.name}
             names.update(f.server_name for f in self.config_health_findings if f.server_name)
-            for entry in self.source_inventory:
-                names.add(entry.name)
-                names.update(entry.aliases)
+            names.update(entry.name for entry in self.source_inventory if entry.name != UNNAMED)
             width = max(2, len(str(len(names))))  # Keep alias ordering stable across repeated redaction.
             aliases = {name: f"server-{index:0{width}d}" for index, name in enumerate(sorted(names), start=1)}
             data = redact_identifiers(data, hostname=self.hostname, name_aliases=aliases)

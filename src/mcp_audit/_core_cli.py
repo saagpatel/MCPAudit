@@ -7,6 +7,7 @@ from pathlib import Path
 import click
 from rich.console import Console
 
+from mcp_audit.client_filter import scan_client
 from mcp_audit.confighealth import config_health_findings
 from mcp_audit.discovery import ConfigParseError, discover_all_configs
 from mcp_audit.models import (
@@ -47,12 +48,9 @@ def discover(client_filter: str | None, verbose: bool) -> None:
     clients: list[ClientType] | None = None
     if client_filter:
         try:
-            clients = [ClientType(client_filter)]
-        except ValueError:
-            valid = ", ".join(c.value for c in ClientType)
-            error_console.print(
-                terminal_safe(f"Unknown client '{client_filter}'. Valid values: {valid}"), style="red"
-            )
+            clients = [scan_client(client_filter)]
+        except ValueError as exc:
+            error_console.print(terminal_safe(str(exc)), style="red")
             raise SystemExit(1) from None
 
     parse_errors: list[ConfigParseError] = []

@@ -2693,7 +2693,8 @@ Servers from Codex, Claude Desktop extensions, `claude mcp list` and the process
 table add fields that old reports lack and that are left out when empty:
 `source_inventory` on the report, `profile` and `enabled` on a server, and
 `always_on`, `profile`, `enabled` and `merged` in `inspect --json`. `ClientType`
-gains `codex` and `claude_extension`. All are additive; see [Sources](SOURCES.md).
+gains `codex` and `claude_extension`. The fields are additive, but the servers of the new
+sources also count for policy results; see [Sources](SOURCES.md).
 
 ## CI Examples
 

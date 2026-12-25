@@ -1,17 +1,17 @@
 """Sightings: servers seen by `claude mcp list` or in the process table.
 
-A sighting is a fact to list, never a launch config. It has no command, no
-argument list and no URL field, it is not a ``ServerConfig``, and nothing here
-imports the connector. Every command line is redacted before a sighting is
-built, so no later output (console, JSON, HTML, SARIF or an error) can carry
-a secret from it. Failures carry fixed text, never the output that failed.
+A sighting is a fact to list, never a launch config. It holds a name, where it
+was seen and, for a process, whether a known client started it. Command lines
+can hold secrets in any shape, and ps prints them without quotes, so no part of
+one is kept except the package or server name found at a known position. A
+line whose name is not certain is counted, never quoted. Failures carry fixed
+text, never the output that failed.
 """
 
 from __future__ import annotations
 
+import os
 import re
-import shlex
-import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -20,20 +20,15 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from mcp_audit.redaction import redact_argv, redact_text, redact_url
-from mcp_audit.source_identity import LAUNCHERS, PACKAGE_RUNNERS, SHIMS, signature
-from mcp_audit.terminal_text import strip_controls
+from mcp_audit.redaction import redact_text
+from mcp_audit.source_models import UNNAMED
 
-Origin = Literal["claude_cli", "process"]
 Runner = Callable[[], "tuple[int, str]"]
+Transport = Literal["stdio", "http", "sse", "ws", "unknown"]
 
-MAX_OUTPUT_BYTES = 8 * 1024 * 1024
-MAX_LINES = 50_000
+MAX_OUTPUT_CHARS = 8 * 1024 * 1024
 MAX_SIGHTINGS = 500
-MAX_LAUNCH_CHARS = 240
-MAX_LINE_CHARS = 16_384  # a longer line is skipped whole, never cut: a cut could split a secret
 _TIMEOUT_SECONDS = 30
-_REDACTED_NAME = "<redacted>"
 
 
 class Sighting(BaseModel):
@@ -42,12 +37,9 @@ class Sighting(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str
-    origin: Origin
-    transport: Literal["stdio", "http", "sse", "unknown"] = "unknown"
-    launch: str  # redacted and shortened display text
-    match_key: str  # from redacted values; used only to group sightings
-    host_managed: bool | None = None  # process only: started by a known MCP host
-    parent: str | None = None  # process only: redacted parent command
+    origin: Literal["claude_cli", "process"]
+    transport: Transport = "unknown"
+    host_managed: bool | None = None  # process only: started by a known MCP client; None if not known
 
 
 @dataclass
@@ -56,312 +48,249 @@ class SightingResult:
     errors: list[str] = field(default_factory=list)
 
 
-def _clean(text: str) -> str:
-    return redact_text(strip_controls(text))
-
-
-def _short(text: str) -> str:
-    return text if len(text) <= MAX_LAUNCH_CHARS else text[: MAX_LAUNCH_CHARS - 3] + "..."
-
-
-GENERIC_TOKENS = LAUNCHERS | SHIMS | PACKAGE_RUNNERS | {"run", "unknown", "exec", "start", "serve"}
-
-
-def _key(argv: list[str], name: str) -> str:
-    """Group key from the redacted launch; a bare launcher word would merge unrelated servers."""
-    key = signature(argv[0], argv[1:], None)
-    return f"name:{name}" if key.removeprefix("cmd:") in GENERIC_TOKENS else key
-
-
-def _split(command_line: str) -> list[str]:
-    try:
-        return shlex.split(command_line)
-    except ValueError:
-        return command_line.split()
-
-
-def _redacted_argv(command_line: str) -> list[str]:
-    return [str(token) for token in redact_argv([strip_controls(t) for t in _split(command_line)])]
-
-
 # ---------------------------------------------------------------- claude mcp list
 
-_NAME_LINE = re.compile(r"^(?P<name>\S.*?):\s+(?P<rest>\S.*)$")
-_STATUS_TAIL = re.compile(r"\s+-\s+.*$")
-_TRANSPORT_HINT = re.compile(r"\((HTTP|SSE|STDIO)\)", re.IGNORECASE)
-_URL = re.compile(r"https?://\S+")
+_ENTRY = re.compile(r"(?P<name>[\w@][\w .@:/()&'+-]{0,119}?):\s+")
+# The last "- ✓ Connected", "- ! Needs authentication" or "- - Not configured" on the line.
+_STATUS = re.compile(r".*(\s-\s+(?:[^\w\x00-\x7f]|!|-\s)\s*\S.*)")
+_HINT = re.compile(r"\((HTTP|SSE|STDIO|WS)\)\s*$", re.IGNORECASE)
+_HEADERS = ("Checking MCP server health", "No MCP servers configured")
+_NOTICE = re.compile(r"(?:warning|error|note|notice|info|tip):", re.IGNORECASE)
+_SCHEMES: dict[str, Transport] = {"http": "http", "https": "http", "ws": "ws", "wss": "ws"}
 
 
-def parse_claude_mcp_list(text: str) -> list[Sighting]:
-    out: list[Sighting] = []
-    for line in text.splitlines()[:MAX_LINES]:
-        if len(line) > MAX_LINE_CHARS:
+def _transport(target: str) -> Transport:
+    hint = _HINT.search(target)
+    if hint:
+        kinds: dict[str, Transport] = {"http": "http", "sse": "sse", "stdio": "stdio", "ws": "ws"}
+        return kinds[hint.group(1).lower()]
+    scheme = re.match(r"(\w+)://", target)
+    if scheme:
+        return _SCHEMES.get(scheme.group(1).lower(), "unknown")
+    return "stdio" if target.strip() else "unknown"
+
+
+def parse_claude_mcp_list(text: str) -> tuple[list[Sighting], int]:
+    """The servers listed as ``name: target - status``, and the number of lines not understood."""
+    if not text.strip():
+        raise ValueError("no output")
+    found: list[Sighting] = []
+    unread = 0
+    inside = False  # an argument can hold a line break; its next line must not pass for a server
+    for line in (raw.strip() for raw in text.split("\n")):
+        if not line:
             continue
-        match = _NAME_LINE.match(line.strip())
-        if match is None:
+        if line.startswith(_HEADERS):
+            inside = False
             continue
-        name, rest = match["name"].strip(), match["rest"].strip()
-        hint = _TRANSPORT_HINT.search(rest)
-        rest = _TRANSPORT_HINT.sub("", _STATUS_TAIL.sub("", rest)).strip()
-        if not rest:
-            # Listed but with nothing to launch (for example a plugin server that is not configured).
-            clean = _clean(name)
-            out.append(
-                Sighting(
-                    name=clean,
-                    origin="claude_cli",
-                    transport="http" if hint and hint.group(1).lower() == "http" else "unknown",
-                    launch="(no launch shown)",
-                    match_key=f"name:{clean}",
-                )
-            )
+        entry, status = _ENTRY.match(line), _STATUS.fullmatch(line)
+        if entry and status and not inside:
+            target = line[entry.end() : max(status.start(1), entry.end())]
+            name = redact_text(entry["name"])
+            found.append(Sighting(name=name, origin="claude_cli", transport=_transport(target)))
             continue
-        url = _URL.search(rest)
-        if url:
-            safe_url = redact_url(strip_controls(url.group(0)))
-            kind: Literal["http", "sse"] = "sse" if "sse" in safe_url.lower() else "http"
-            if hint and hint.group(1).lower() == "sse":
-                kind = "sse"
-            key = signature(None, [], safe_url if safe_url != "<redacted>" else None)
-            out.append(
-                Sighting(
-                    name=_clean(name),
-                    origin="claude_cli",
-                    transport=kind,
-                    launch=_short(safe_url),
-                    match_key=key,
-                )
-            )
-            continue
-        argv = _redacted_argv(rest)
-        if not argv:
-            continue
-        out.append(
-            Sighting(
-                name=_clean(name),
-                origin="claude_cli",
-                transport="http" if hint and hint.group(1).lower() == "http" else "stdio",
-                launch=_short(" ".join(argv)),
-                match_key=_key(argv, _clean(name)),
-            )
-        )
-    return out[:MAX_SIGHTINGS]
+        unread += 1
+        inside = not status and not _NOTICE.match(line) and (inside or entry is not None)
+    return found, unread
 
 
-def _run_claude_mcp_list() -> tuple[int, str]:
-    exe = shutil.which("claude")
-    if not exe:
-        return (127, "")
-    try:
-        # An empty folder nobody has trusted: Claude Code then does not start
-        # user, plugin or managed stdio servers while listing them.
-        with tempfile.TemporaryDirectory(prefix="mcp-audit-list-") as empty:
-            proc = subprocess.run(
-                [exe, "mcp", "list"],
-                cwd=empty,
-                capture_output=True,
-                text=True,
-                timeout=_TIMEOUT_SECONDS,
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
-    except (OSError, subprocess.SubprocessError):
-        return (1, "")
-    return (proc.returncode, (proc.stdout or "")[:MAX_OUTPUT_BYTES])
-
-
-# ---------------------------------------------------------------- process table
-
-_MARKERS = (
-    "mcp-server",
-    "mcp_server",
-    "start-mcp-server",
-    "modelcontextprotocol",
-    "context7-mcp",
-    "server-github",
-    "/mcp-server.js",
-    "mcp_config",
-    "-mcp ",
-    "-mcp.js",
-)
-_SELF_EXCLUDE = ("mcp-audit", "mcp_audit", "mcpaudit")
-_HOST_PARENT_MARKERS = (
-    "claude",
-    "codex",
-    "/disclaimer",
-    "cursor",
-    "windsurf",
-    "code helper",
-    "node_modules/.bin",
-    "npm exec",
-    "npx ",
-    "mcp-server",
-    "modelcontextprotocol",
-    "hermes",
-)
-_LAUNCHER_BASENAMES = {
-    "uv",
-    "uvx",
-    "npx",
-    "npm",
-    "pnpm",
-    "bunx",
-    "yarn",
-    "sh",
-    "bash",
-    "zsh",
-    "env",
-    "login",
-    "exec",
-}
-_PATH_NOISE = {
-    "app",
-    "dist",
-    "src",
-    "build",
-    "lib",
-    "out",
-    "bin",
-    "node_modules",
-    ".venv",
-    "venv",
-    "contents",
-    "helpers",
-    "mcp_server",
-    "mcp-server",
-    "mcpserver",
-    "server",
-    "macos",
-    "darwin",
-}
-_PID_ROW = re.compile(r"^\s*(\d+)\s+(\d+)\s+(.*)$")
-_SCRIPT = re.compile(r"(\S+mcp[-_]server\S*\.(?:js|mjs|ts|py))")
-_RUN_PKG = re.compile(r"\b(?:npx|uvx|bunx)\s+(?:(?:-y|--yes)\s+)*(@?[\w./-]+)")
-_UV_RUN = re.compile(r"\brun\s+(@?[\w./-]+)\s*$")
-_MODULE = re.compile(r"-m\s+([\w.]+)")
-_DIRECTORY = re.compile(r"--directory\s+(/.+?)(?:\s+(?:run|python[\d.]*|node|--)\b|$)")
-_BIN_MCP = re.compile(r"(?:^|/)([\w.-]+-mcp(?:-server)?)\b")
-
-
-def _looks_like_mcp(line: str) -> bool:
-    low = line.lower()
-    return not any(s in low for s in _SELF_EXCLUDE) and any(m in low for m in _MARKERS)
-
-
-def _project_from_path(path: str, *, drop_last: bool) -> str | None:
-    parts = [p for p in path.split("/") if p]
-    if drop_last:
-        parts = parts[:-1]
-    for part in reversed(parts):
-        if part.lower() not in _PATH_NOISE:
-            return part
-    return parts[-1] if parts else None
-
-
-def extract_identity(line: str) -> str | None:
-    """A confident server name from a (redacted) process command line, or None."""
-    m = _SCRIPT.search(line)
-    if m and (name := _project_from_path(m.group(1), drop_last=True)):
-        return name.lower()
-    m = _BIN_MCP.search(line.split(" --", 1)[0])
-    if m:
-        return m.group(1).lower()
-    m = _RUN_PKG.search(line) or _UV_RUN.search(line)
-    if m:
-        pkg = m.group(1)
-        return pkg.split("/")[-1].lower() if "/" in pkg and not pkg.startswith("@") else pkg.lower()
-    m = _MODULE.search(line)
-    if m:
-        return m.group(1).lower()
-    m = _DIRECTORY.search(line)
-    if m and (name := _project_from_path(m.group(1).strip(), drop_last=False)):
-        return name.lower()
-    return None
-
-
-def _owner(ppid: str, pid_cmd: dict[str, str], pid_ppid: dict[str, str]) -> tuple[str, str]:
-    """Climb past launcher shims (`uv run`, `npx`, a shell) to the process that owns the server."""
-    cur, seen = ppid, set[str]()
-    for _ in range(10):
-        if not cur or cur in seen:
-            break
-        seen.add(cur)
-        cmd = pid_cmd.get(cur, "")
-        if cur == "1":
-            return cur, cmd
-        base = cmd.split()[0].rsplit("/", 1)[-1].lower() if cmd.split() else ""
-        if base in _LAUNCHER_BASENAMES or "disclaimer" in cmd.lower():
-            nxt = pid_ppid.get(cur)
-            if not nxt:
-                return cur, cmd
-            cur = nxt
-            continue
-        return cur, cmd
-    return cur, pid_cmd.get(cur, "")
-
-
-def parse_ps_output(text: str) -> list[Sighting]:
-    rows: list[tuple[str, str, str]] = []
-    pid_cmd: dict[str, str] = {}
-    pid_ppid: dict[str, str] = {}
-    for line in text.splitlines()[:MAX_LINES]:
-        m = _PID_ROW.match(line) if len(line) <= MAX_LINE_CHARS else None
-        if m and m.group(3).strip():
-            pid, ppid, cmd = m.group(1), m.group(2), m.group(3).strip()
-            pid_cmd[pid], pid_ppid[pid] = cmd, ppid
-            rows.append((pid, ppid, cmd))
-    if not rows:
-        raise ValueError("process listing had no rows")
-    out: list[Sighting] = []
-    seen: set[str] = set()
-    for _pid, ppid, raw in rows:
-        if not _looks_like_mcp(raw):  # cheap test on text that is never kept
-            continue
-        # Redact first: everything after this works on the redacted line only.
-        argv = _redacted_argv(raw)
-        line = " ".join(argv)
-        if not _looks_like_mcp(line):
-            continue
-        name = extract_identity(line)
-        if not name or name in seen:
-            continue
-        seen.add(name)
-        owner_pid, parent_raw = _owner(ppid, pid_cmd, pid_ppid)
-        parent = _short(" ".join(_redacted_argv(parent_raw)))[:80] if parent_raw else ""
-        managed = (
-            False
-            if owner_pid == "1"
-            else bool(parent) and any(marker in parent.lower() for marker in _HOST_PARENT_MARKERS)
-        )
-        out.append(
-            Sighting(
-                name=_clean(name),
-                origin="process",
-                transport="stdio",
-                launch=_short(line),
-                match_key=_key(argv, name),
-                host_managed=managed,
-                parent=parent or None,
-            )
-        )
-        if len(out) >= MAX_SIGHTINGS:
-            break
-    return out
-
-
-def _run_ps() -> tuple[int, str]:
+def _run(argv: list[str], cwd: str | None = None) -> tuple[int, str]:
+    """Exit status and output. Bytes that are not UTF-8 are replaced: any process can hold some."""
     try:
         proc = subprocess.run(
-            ["ps", "-axww", "-o", "pid=,ppid=,command="],
+            argv,
+            cwd=cwd,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_TIMEOUT_SECONDS,
             stdin=subprocess.DEVNULL,
             check=False,
         )
+    except FileNotFoundError:
+        return (127, "")
     except (OSError, subprocess.SubprocessError):
         return (1, "")
-    return (proc.returncode, (proc.stdout or "")[:MAX_OUTPUT_BYTES])
+    return (proc.returncode, proc.stdout or "")
+
+
+def _run_claude_mcp_list() -> tuple[int, str]:
+    # This command checks health, so it may start and contact servers of Claude
+    # Code. That is why it runs only when asked for. The empty folder only keeps
+    # the current project's own .mcp.json out of it.
+    with tempfile.TemporaryDirectory(prefix="mcp-audit-list-") as empty:
+        return _run(["claude", "mcp", "list"], cwd=empty)
+
+
+# ---------------------------------------------------------------- process table
+
+_PID_ROW = re.compile(r"\s*(\d+)\s+(\d+)\s+(\S.*)")
+_WORD = re.compile(r"(?!-)[\w./@+~-]+")
+_PACKAGE = re.compile(r"(?:@[\w.-]+/)?\w[\w.-]*(?=$|@|==|\[)")
+_PYTHON = re.compile(r"python[\d.]*")
+_SHELLS = {"sh", "bash", "zsh", "dash"}
+_PACKAGE_RUNNERS: dict[str, list[str]] = {
+    "npx": [],
+    "bunx": [],
+    "pnpx": [],
+    "uvx": [],
+    "npm": ["exec"],
+    "pnpm": ["dlx"],
+    "yarn": ["dlx"],
+    "pipx": ["run"],
+    "uv": ["tool", "run"],
+}
+# Flags that take no value. Any other flag ends the search: ps shows no quotes, so
+# where a flag's value stops cannot be known.
+_RUNNER_FLAGS = {"-y", "--yes", "-q", "--quiet", "--"}
+_PYTHON_FLAGS = {"-u", "-I", "-B", "-E", "-s"}
+_NODE_FLAGS = {"--no-warnings", "--enable-source-maps"}
+_SCRIPT_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".py", ".sh")
+_GENERIC = {"", ".", "..", "app", "bin", ".bin", "build", "cli", "contents", "darwin", "dist", "helpers"}
+_GENERIC |= {"index", "lib", "macos", "main", "__main__", "mcp", "mcp-server", "mcp_server", "mcpserver"}
+_GENERIC |= {"out", "run", "server", "src", "start", ".venv", "venv"}
+_GENERIC |= {"opt", "usr", "local", "users", "home", "root", "tmp", "var", "private"}
+_HOST = re.compile(
+    r"(?:\S*/)?(?:claude|codex|cursor|windsurf)(?:\s|$)"
+    r"|(?:/[^\s/]+)*/(?:claude|codex|cursor|windsurf|visual studio code)\.app/",
+    re.IGNORECASE,
+)
+
+
+def _mentions_mcp(text: str) -> bool:
+    low = text.lower()
+    return "mcp" in low or "modelcontextprotocol" in low
+
+
+def _package_name(word: str) -> str | None:
+    match = _PACKAGE.match(word)
+    return match.group(0) if match and _mentions_mcp(match.group(0)) else None
+
+
+def _script_name(path: str) -> str | None:
+    """The package, script or project folder a script path names. Generic names are passed over."""
+    parts = path.split("/")
+    if "node_modules" in parts[:-1]:
+        inside = parts[len(parts) - parts[::-1].index("node_modules") :]
+        if inside[0] != ".bin":
+            return _package_name("/".join(inside[: 2 if inside[0].startswith("@") else 1]))
+    stem = parts[-1]
+    for suffix in _SCRIPT_SUFFIXES:
+        stem = stem.removesuffix(suffix)
+    installed = parts[-2:-1] in (["bin"], [".bin"])
+    if stem == parts[-1] and not installed:
+        return None  # not a script: a folder name with a space in it ends here
+    if stem.lower() not in _GENERIC and _mentions_mcp(stem):
+        return stem
+    if installed:
+        return None  # some other tool, such as a test runner, inside a project
+    for index in range(len(parts) - 2, -1, -1):
+        if parts[index].lower() not in _GENERIC:
+            # A person's home folder says who they are, not which server this is.
+            own_home = parts[max(index - 1, 0)] in ("Users", "home")
+            return None if own_home or not _mentions_mcp("/".join(parts[index:])) else parts[index]
+    return None
+
+
+def process_name(command: str) -> str | None:
+    """The server name in a command line as ps prints it, or None when it is not certain."""
+    words = command.split(None, 16)[:16]
+    for _ in range(4):  # a shell can start a runner that starts a script
+        if not words or not _WORD.fullmatch(words[0]):
+            return None
+        program = words[0].rsplit("/", 1)[-1]
+        base, rest = program.lower(), words[1:]
+        prefix = _PACKAGE_RUNNERS.get(base)
+        if prefix is not None and rest[: len(prefix)] == prefix:
+            rest = _after_flags(rest[len(prefix) :], _RUNNER_FLAGS)
+            if rest and rest[0] in ("--from", "--package", "-p"):
+                rest = rest[1:]
+            return _package_name(rest[0]) if rest else None
+        if base == "uv" and rest[:1] == ["run"]:
+            words = rest[1:]
+        elif base == "uv" and rest[:1] == ["--directory"] and rest[2:3] == ["run"]:
+            words = rest[3:]
+        elif base in _SHELLS and rest[:1] == ["-c"]:
+            words = rest[1:]
+        elif _PYTHON.fullmatch(base) and (rest := _after_flags(rest, _PYTHON_FLAGS))[:1] == ["-m"]:
+            module = rest[1] if len(rest) > 1 else ""
+            return module if re.fullmatch(r"\w[\w.]*", module) and _mentions_mcp(module) else None
+        elif base in _SHELLS or base in ("node", "bun", "deno") or _PYTHON.fullmatch(base):
+            rest = _after_flags(rest, _NODE_FLAGS) if base == "node" else rest
+            return _script_name(rest[0]) if rest and _WORD.fullmatch(rest[0]) else None
+        elif base.endswith(_SCRIPT_SUFFIXES):
+            return _script_name(words[0])
+        else:
+            return program if _mentions_mcp(program) else None
+    return None
+
+
+def _after_flags(words: list[str], flags: set[str]) -> list[str]:
+    while words and words[0] in flags:
+        words = words[1:]
+    return words
+
+
+def _is_launcher(command: str) -> bool:
+    base = command.split(None, 1)[0].rsplit("/", 1)[-1].lower()
+    return base in _SHELLS or base in _PACKAGE_RUNNERS
+
+
+def _host_managed(pid: str, table: dict[str, tuple[str, str]]) -> bool | None:
+    """Climb past `uv run`, `npx` or a shell to the process that started the server."""
+    for _ in range(10):
+        parent = table[pid][0]
+        if parent in ("0", "1"):
+            return False
+        if parent not in table:
+            return None
+        if _HOST.match(table[parent][1]):
+            return True
+        if not _is_launcher(table[parent][1]):
+            return False
+        pid = parent
+    return None
+
+
+def _own_pids(table: dict[str, tuple[str, str]]) -> set[str]:
+    """This process, and the `uv run mcp-audit` or shell line that started it."""
+    pid, own = str(os.getpid()), {str(os.getpid())}
+    while pid in table:
+        pid = table[pid][0]
+        command = table[pid][1] if pid in table and pid not in own else ""
+        if not command or not _is_launcher(command) or not re.search(r"mcp[-_]audit", command):
+            break
+        own.add(pid)
+    return own
+
+
+def parse_ps_output(text: str) -> tuple[list[Sighting], int]:
+    """One sighting for each process that mentions MCP, and the number of rows not understood."""
+    table: dict[str, tuple[str, str]] = {}
+    unread = 0
+    for line in text.split("\n"):
+        row = _PID_ROW.fullmatch(line)
+        if row and row.group(1) not in table:
+            table[row.group(1)] = (row.group(2), row.group(3))
+        elif line.strip():
+            unread += 1
+    if not table:
+        raise ValueError("process listing had no rows")
+    own = _own_pids(table)
+    found = [
+        Sighting(
+            name=redact_text(process_name(command) or UNNAMED),
+            origin="process",
+            host_managed=_host_managed(pid, table),
+        )
+        for pid, (_parent, command) in table.items()
+        if pid not in own and _mentions_mcp(command)
+    ]
+    return found, unread
+
+
+def _run_ps() -> tuple[int, str]:
+    return _run(["ps", "-axww", "-o", "pid=,ppid=,command="])
 
 
 def collect_sightings(
@@ -371,20 +300,29 @@ def collect_sightings(
     claude_runner: Runner | None = None,
     ps_runner: Runner | None = None,
 ) -> SightingResult:
-    """Run only the sources asked for. Errors are fixed text, never program output."""
+    """Run only the sources asked for. Errors are fixed text and counts, never program output."""
     result = SightingResult()
-    if from_claude_cli:
-        code, text = (claude_runner or _run_claude_mcp_list)()
-        if code != 0:
-            result.errors.append(f"claude mcp list unavailable (exit status {code}); no sightings from it")
-        else:
-            result.sightings.extend(parse_claude_mcp_list(text))
+    # The process table comes first, so servers that `claude mcp list` starts are not in it.
+    sources: list[tuple[str, Runner, Callable[[str], tuple[list[Sighting], int]]]] = []
     if running:
-        code, text = (ps_runner or _run_ps)()
+        sources.append(("process listing", ps_runner or _run_ps, parse_ps_output))
+    if from_claude_cli:
+        sources.append(("claude mcp list", claude_runner or _run_claude_mcp_list, parse_claude_mcp_list))
+    for label, runner, parse in sources:
+        code, text = runner()
         try:
             if code != 0:
                 raise ValueError
-            result.sightings.extend(parse_ps_output(text))
+            found, unread = parse(text[:MAX_OUTPUT_CHARS])
         except ValueError:
-            result.errors.append(f"process listing unavailable (exit status {code}); no sightings from it")
+            result.errors.append(f"{label} unavailable (exit status {code}); no servers listed from it")
+            continue
+        result.sightings.extend(found[:MAX_SIGHTINGS])
+        if len(text) > MAX_OUTPUT_CHARS:
+            result.errors.append(f"{label}: output over {MAX_OUTPUT_CHARS} characters; the rest was not read")
+        if len(found) > MAX_SIGHTINGS:
+            extra = len(found) - MAX_SIGHTINGS
+            result.errors.append(f"{label}: {extra} servers over the {MAX_SIGHTINGS} limit are not listed")
+        if unread:
+            result.errors.append(f"{label}: {unread} lines not understood; servers on them are not listed")
     return result

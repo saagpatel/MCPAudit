@@ -18,12 +18,12 @@ from rich.console import Console
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.checkup import generate_card, load_previous, sticker
 from mcp_audit.engine import ScanOptions, run_scan
-from mcp_audit.models import ClientType, ScanWarning, ServerConfig
+from mcp_audit.models import ClientType, ScanWarning
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
 from mcp_audit.report import ReportGenerator
 from mcp_audit.review_discovery import review_sources, server_identity
 from mcp_audit.sightings import SightingResult, collect_sightings
-from mcp_audit.source_merge import describe_source, merge_sources
+from mcp_audit.source_merge import describe_source, merge_sources, running_message
 from mcp_audit.source_models import MergedServer
 from mcp_audit.terminal_summary import summary_console
 from mcp_audit.terminal_text import strip_controls, terminal_safe
@@ -100,13 +100,14 @@ def _source_options(command: Callable[P, T]) -> Callable[P, T]:
         click.option(
             "--from-claude-cli",
             is_flag=True,
-            help="Also list servers from `claude mcp list` (runs that program in an empty folder). "
-            "List only: never connected.",
+            help="Also list servers from `claude mcp list`. Runs that program, which may start and "
+            "contact servers of Claude Code. What it finds is listed only.",
         ),
         click.option(
             "--running",
             is_flag=True,
-            help="Also list MCP servers found in the process table (runs ps). List only: never connected.",
+            help="Also list running processes that mention MCP (runs ps). Prints a name or a count, never "
+            "a command line. List only: never connected.",
         ),
         click.option("--details", is_flag=True, help="Show full findings and source coverage."),
     ):
@@ -192,7 +193,8 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
         click.option(
             "--connect-sources",
             is_flag=True,
-            help="Also connect to Codex and Claude extension servers with --connect-all.",
+            help="With --connect-all, also connect to Codex servers and to those extension servers whose "
+            "manifest holds no ${...} placeholder (most hold one).",
         ),
         click.option("--skip-connect", is_flag=True, hidden=True),
         click.option("--config-only", is_flag=True, hidden=True),
@@ -209,19 +211,14 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
     return command
 
 
-def _merged_view(
-    sources_servers: list[ServerConfig], sightings: SightingResult, show: bool
-) -> list[MergedServer]:
-    """One entry per server across every source. Sightings enter here and nowhere else."""
-    return merge_sources(sources_servers, sightings.sightings) if show else []
-
-
 def _print_merged(out: Console, merged: list[MergedServer], sightings: SightingResult) -> None:
     for error in sightings.errors:
         out.print(terminal_safe(f"Warning: {error}"))
     if not merged:
         return
-    out.print("Servers by source (each server once; seen servers are listed only, never connected):")
+    out.print(
+        "Servers by source (one line per name; one name can be two servers; seen servers are only listed):"
+    )
     for entry in merged:
         places = ", ".join(describe_source(ref) for ref in entry.sources)
         flag = "  [running, not configured]" if entry.running_not_configured else ""
@@ -358,6 +355,13 @@ def check(
     connecting = connect or connect_all
     if connect_project_configs and not connecting:
         raise click.UsageError("--connect-project-configs requires --connect or --connect-all.")
+    if connect_sources and not connecting:
+        raise click.UsageError("--connect-sources requires --connect or --connect-all.")
+    if connect and (from_claude_cli or running):
+        raise click.UsageError(
+            "--connect reviews one server; --from-claude-cli and --running list every server. Run "
+            "mcp-audit inspect with them instead."
+        )
     if skip_connect and connecting:
         raise click.UsageError("--skip-connect cannot be combined with --connect or --connect-all.")
     if scan_compatible_sources and (
@@ -511,17 +515,13 @@ def check(
                 exit_code=2,
             ) from None
         servers = sources.servers
-        merged = _merged_view(
-            sources.servers,
-            sightings,
-            not scan_compatible_sources
-            and (config is None or include_discovered or from_claude_cli or running),
-        )
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
-            if len(selected) != 1 or sources.errors:
+            # Another client's broken file says nothing about the selected server.
+            if len(selected) != 1 or any(error.client == selected[0].client for error in sources.errors):
                 raise ValueError(
-                    "Selection must match exactly one server with no config diagnostics. Use inspect."
+                    "Selection must match exactly one server with no config diagnostics for its client. "
+                    "Use inspect."
                 )
             servers = selected
             out.print(terminal_safe(f"Connecting to {server_id} from {servers[0].config_path}."))
@@ -532,6 +532,11 @@ def check(
                 "Configured code may execute and access the network. "
                 "Auditor read-only intent is not a sandbox."
             )
+        # Sightings enter this list and nowhere else. After --connect it holds the selected server only.
+        listed = not scan_compatible_sources and (
+            config is None or include_discovered or from_claude_cli or running
+        )
+        merged = merge_sources(servers, sightings.sightings) if listed else []
         scan_options = ScanOptions(
             skip_connect=not connecting,
             timeout=timeout,
@@ -589,12 +594,16 @@ def check(
         report = anyio.run(operation)
         report.warnings.extend(sources.warnings)
         report.source_inventory = merged
+        for error in sightings.errors:
+            report.warnings.append(
+                ScanWarning(code="seen_servers_incomplete", message=error, check="config_health")
+            )
         for entry in merged:
             if entry.running_not_configured:
                 report.warnings.append(
                     ScanWarning(
                         code="running_not_configured",
-                        message=f"Server '{entry.name}' is running but no settings file names it.",
+                        message=running_message(entry),
                         check="config_health",
                         servers=[entry.name],
                     )
@@ -769,9 +778,8 @@ def inspect(
     try:
         sources = review_sources(config, include_discovered, project, clients)
         sightings = collect_sightings(from_claude_cli=from_claude_cli, running=running)
-        merged = _merged_view(
-            sources.servers, sightings, config is None or include_discovered or from_claude_cli or running
-        )
+        listed = config is None or include_discovered or from_claude_cli or running
+        merged = merge_sources(sources.servers, sightings.sightings) if listed else []
     except (OSError, ValueError) as exc:
         raise _recovery_error(
             strip_controls(str(exc)),
