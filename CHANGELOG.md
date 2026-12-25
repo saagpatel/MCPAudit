@@ -31,8 +31,8 @@ warning that says what is missing. An empty list with that warning means "not ch
 | `get_provenance_findings` | Nothing: it compares launch configuration with the pin |
 
 **The switch back.** Pass `connect=true` in the call. It is a choice per call;
-there is no setting that turns it on for all of them. It starts configured local
-programs and contacts configured endpoints of workstation-scope servers, as
+there is no setting that turns it on for all of them. It can start configured local
+programs or contact configured endpoints of workstation-scope servers, as
 before. Report fields, exit codes and `schema_version` do not change.
 
 ### Upgrade notes
