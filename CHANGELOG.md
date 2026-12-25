@@ -190,8 +190,8 @@ before. Report fields, exit codes and `schema_version` do not change.
   checkout dirty. Release builds stay serial.
 - The publish workflow's PyPI readback waits up to five minutes for a just-uploaded
   release to appear in PyPI's JSON API. Only a missing release, a correct subset
-  of its files, or a passing network or server failure is retried; any other
-  mismatch still fails at once.
+  of its files, or a passing failure (no network, a broken-off or unreadable
+  answer, 429, 5xx) is retried; any other mismatch still fails at once.
 
 ### Security
 

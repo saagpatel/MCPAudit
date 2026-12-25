@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import email.message
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -24,9 +25,11 @@ from scripts import verify_release as release
 
 JsonFetch = Callable[[str], object]
 
-# PyPI's JSON API can trail an upload by a minute or more; the workflow readback waits this long.
-READBACK_ATTEMPTS = 31
+# PyPI's JSON API can trail an upload by a minute or more. For each distribution, the workflow
+# readback starts no new request later than this after its first one.
+READBACK_BUDGET_SECONDS = 300.0
 READBACK_DELAY_SECONDS = 10.0
+REQUEST_TIMEOUT_SECONDS = 30
 
 
 def fetch_json(url: str) -> object:
@@ -34,7 +37,7 @@ def fetch_json(url: str) -> object:
     if url.startswith("https://api.github.com/"):
         headers["Authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
     request = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
         return json.load(response)
 
 
@@ -228,8 +231,12 @@ def _not_yet_visible(raw: object, hashes: dict[str, str], *, distribution: str, 
     return True
 
 
-def _may_pass(exc: OSError) -> bool:
-    """A network failure, or PyPI saying that it is busy or broken. A refusal is final."""
+# No connection, one that broke off inside the answer, or an answer that is not JSON.
+READ_FAILURES = (OSError, http.client.HTTPException, json.JSONDecodeError)
+
+
+def _may_pass(exc: Exception) -> bool:
+    """PyPI refusing a request is final; being busy, broken or out of reach is not."""
     return not isinstance(exc, urllib.error.HTTPError) or exc.code == 429 or exc.code >= 500
 
 
@@ -239,21 +246,25 @@ def readback(
     files: dict[str, str],
     *,
     fetch: JsonFetch = fetch_json,
-    attempts: int = 1,
-    delay: float = 0.0,
+    budget: float = 0.0,
+    delay: float = 1.0,
     sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, object]:
     responses: dict[str, object] = {}
     for item in release._published_prefix(through):
         hashes = {name: files[name] for name in release.distribution_names(version, item.name)}
-        for left in reversed(range(attempts)):
+        deadline = clock() + budget
+        while True:
             try:
                 raw = pypi_response(item.name, version, fetch=fetch)
-            except OSError as exc:
-                if not left or not _may_pass(exc):
+            except READ_FAILURES as exc:
+                if clock() + delay > deadline or not _may_pass(exc):
                     raise
             else:
-                if not left or not _not_yet_visible(raw, hashes, distribution=item.name, version=version):
+                if clock() + delay > deadline or not _not_yet_visible(
+                    raw, hashes, distribution=item.name, version=version
+                ):
                     break
             sleep(delay)
         release.verify_pypi(raw, version=version, hashes=hashes, distribution=item.name)
@@ -355,13 +366,13 @@ def main() -> int:
                     args.version,
                     args.through,
                     files,
-                    attempts=READBACK_ATTEMPTS,
+                    budget=READBACK_BUDGET_SECONDS,
                     delay=READBACK_DELAY_SECONDS,
                 )
                 args.response_json.write_text(json.dumps(responses))
             else:
                 rehearse(args.candidate, args.destination, args.version, files)
-    except (OSError, ValueError, KeyError, release.VerificationError) as exc:
+    except (*READ_FAILURES, ValueError, KeyError, release.VerificationError) as exc:
         print(f"publication preparation failed: {exc}", file=sys.stderr)
         return 1
     return 0
