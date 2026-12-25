@@ -91,6 +91,9 @@ def test_dead_links_and_extra_configs_refuse_too(home: Path, action: list[str]) 
     assert "leads nowhere" in err and ".mcp.json: invalid" in err and "made-up-password" not in err
     extra = home / "extra.json"
     assert "not found" in _refused(home, *action, "--config", str(extra))
+    (place / "no-map.json").write_text("{}")
+    err = _refused(home, *action, "--config", str(place / "no-map.json"))
+    assert err.count("no-map.json") == 1 and "no server map" in err and "made-up-password" not in err
     extra.write_text('{"token": "made-up-password"')
     _config(home, "{broken")
     err = _refused(home, *action, "--config", str(extra))
@@ -133,7 +136,10 @@ def test_an_empty_config_option_is_not_no_option(home: Path) -> None:
 
 @pytest.mark.parametrize(
     ("other", "same"),
-    [({"type": "stdio", "args": []}, True), ({"env": {"K": "2"}}, False), ({"command": "y"}, False)],
+    [
+        ({"type": "stdio", "args": [], "headers": {}, "x": "", "y": None}, True),
+        *[(other, False) for other in ({"env": {"K": "2"}}, {"command": "y"}, {"x": False}, {"x": 0})],
+    ],
 )
 def test_two_maps_of_one_file(home: Path, other: dict[str, object], same: bool) -> None:
     (home / ".vscode").mkdir()
