@@ -61,8 +61,8 @@ before. Report fields, exit codes and `schema_version` do not change.
   discovered config has one, the entries of other Claude Code projects included.
   `pin`, `list_discovered_servers` and the `get_*_findings` tools leave the entry out
   without a warning. `mcp-audit discover` names each discovered config file with such an
-  entry, and `mcp-audit check` each one it reviews, a file given with `--config`
-  included. Correct the entry's `type` there.
+  entry, and `mcp-audit check --details` each one it reviews, a file given with
+  `--config` included. Correct the entry's `type` there.
 - Detectors find more in this release, so a policy on injection, SSRF, egress or
   severity can newly fail on an unchanged server.
 - `check --canary-observe` is experimental. Its output, rules and flags may change in a
@@ -222,9 +222,11 @@ Release metadata for all three distributions, the Registry descriptor, Action
 examples, pre-commit example, and `docs/release-state.json` identify 4.0.0.
 Until publication completes, those source references are proposed release
 identities rather than proof that any public artifact or Registry entry exists.
-Retain `mcp-audits==3.0.0` as the rollback pin and verify installed command
-identity after rollback. If labs or Proof were installed, uninstall them before
-installing the pin.
+To go back to 3.0.0, install `mcp-audits==3.0.0` and check the installed command
+with `mcp-audit --version`. If labs is in the same environment, install
+`mcp-audits[labs]==3.0.0` instead: each version of labs needs the core of its own
+version. `mcp-audits-proof` does not depend on the core. Leave it as it is, or
+install `mcp-audits-proof==3.0.0` where you installed it.
 
 ## [3.0.0] - 2026-11-01
 
