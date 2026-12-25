@@ -10,8 +10,10 @@ from typing import Any
 import anyio
 import pytest
 from click.testing import CliRunner
+from mcp.client.stdio import StdioServerParameters
+from mcp.types import Tool as SdkTool
 
-from mcp_audit.models import ToolAnnotations, ToolInfo
+from mcp_audit.models import ProtocolObservation, ToolAnnotations, ToolInfo
 from mcp_audit.trust import run, session
 from mcp_audit.trust.cli import trust
 from mcp_audit.trust.models import (
@@ -74,7 +76,8 @@ def _run(monkeypatch: pytest.MonkeyPatch, target: str, answer: Any, charset: str
 
 def test_every_target_has_one_folder_of_its_own(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
-    url, page = "https://mcp.example.com/a", {"servers": []}
+    url = "https://mcp.example.com/a"
+    page: dict[str, Any] = {"servers": []}
     entry = {"server": {"name": "com.example/x", "remotes": [{"url": url}]}}
     folders: list[set[str]] = []
     for target, answer in (
@@ -177,7 +180,7 @@ async def test_a_hang_keeps_the_tools_and_a_repeated_name_drops_them(
         async def __aexit__(self, *_: object) -> None: ...
 
         async def list_tools(self, cursor: str | None) -> Any:
-            tools = [session.SdkTool(name=name, input_schema={}) for name in names]
+            tools = [SdkTool(name=name, input_schema={}) for name in names]
             return SimpleNamespace(tools=tools, next_cursor=None)
 
         async def list_prompts(self, cursor: str | None) -> Any:
@@ -187,13 +190,13 @@ async def test_a_hang_keeps_the_tools_and_a_repeated_name_drops_them(
         return PhaseRecord([], 0, [], True)
 
     monkeypatch.setattr(session, "Client", Server)
-    monkeypatch.setattr(session, "observe_session", lambda _: session.ProtocolObservation())
+    monkeypatch.setattr(session, "observe_session", lambda _: ProtocolObservation())
     observation, plan = Observation(mode="outside", status="failed"), ExercisePlan(startup_timeout=0.05)
     if remote:
         url = "http://127.0.0.1:9/mcp"
         tools = await session.observe_remote(url, plan, observation, public_only=False)
     else:
-        params = session.StdioServerParameters(command="unused")
+        params = StdioServerParameters(command="unused")
         tools = await session.observe_stdio(params, snapshot, plan, observation)
     twice = len(names) == 2
     assert len(tools) == len(observation.tools) == (0 if twice else 1)
