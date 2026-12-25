@@ -57,8 +57,9 @@ class Resolution(BaseModel):
 
     input: str
     kind: TargetKind
-    # From the checked target alone: the same in every run, whatever a registry answers.
+    # Both from the checked target alone: the same in every run, whatever a registry answers.
     target_sha256: str = ""
+    client_key: str = "server"
     server_name: str | None = None
     registry_listed: bool | None = None
     registry_status: str | None = None
@@ -94,7 +95,7 @@ class NetworkEvent(BaseModel):
 
     def label(self) -> str:
         if self.kind == "dns":
-            return f"DNS lookup {self.host}"
+            return f"DNS lookup {self.host or 'unknown'}"
         if self.kind == "udp":
             return "UDP datagram (destination not recorded)"
         host = self.sni or self.http_host or self.host or self.ip or "unknown"
@@ -139,6 +140,8 @@ class Observation(BaseModel):
     server_info: dict[str, str] | None = None
     tools: list[ToolSummary] = Field(default_factory=list)
     tools_listed: bool = False
+    # The address was refused, before connecting or later. What was seen until then stays as evidence.
+    refused: bool = False
     prompts: list[str] = Field(default_factory=list)
     resources: int | None = None
     phases: list[Phase] = Field(default_factory=list)
@@ -176,6 +179,8 @@ class VerdictCard(BaseModel):
     verdict: Verdict
     headline: str
     suggestions: list[Suggestion] = Field(default_factory=list)
+    # The surface_sha256 of the pin that this run made, if any.
+    pin_surface_sha256: str | None = None
 
     model_config = {"populate_by_name": True}
 
@@ -186,6 +191,7 @@ class PinnedTool(BaseModel):
     description: str | None = None
     description_sha256: str
     input_schema_sha256: str
+    other_sha256: str
     annotations: dict[str, bool | None] = Field(default_factory=dict)
 
 

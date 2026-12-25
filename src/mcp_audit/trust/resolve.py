@@ -125,6 +125,17 @@ def parse_target(raw: str) -> Target:
     return Target(kind, name, version or None)
 
 
+def target_digest(target: Target) -> str:
+    return sha256(f"{target.kind} {canonical_name(target)}".encode()).hexdigest()
+
+
+def target_key(target: Target) -> str:
+    """The one name of a target: for its folder, its client entry and its permissions."""
+    name = (urlsplit(target.name).hostname or "") if target.kind == "url" else canonical_name(target)
+    short = re.sub(r"[^A-Za-z0-9_-]+", "-", shown(name).rsplit("/", 1)[-1]).strip("-")[:64].rstrip("-")
+    return f"{short or 'server'}-{target_digest(target)[:16]}"
+
+
 def canonical_name(target: Target) -> str:
     """One spelling per target. The version is left out: another one is what drift is about."""
     if target.kind == "url":
@@ -409,10 +420,10 @@ class Resolver:
 
     def resolve(self, raw: str) -> Resolution:
         target = parse_target(raw)
-        digest = sha256(f"{target.kind} {canonical_name(target)}".encode()).hexdigest()
         # A name such as password-store before "==" would read as the label of a credential.
         typed = raw.replace("==", "@") if target.kind == "pypi" else raw
-        resolution = Resolution(input=typed, kind=target.kind, target_sha256=digest)
+        resolution = Resolution(input=typed, kind=target.kind, target_sha256=target_digest(target))
+        resolution.client_key = target_key(target)
         try:
             self._resolve(resolution, target)
         except Unusable as exc:
@@ -755,10 +766,10 @@ def _markers(kind: str, data: dict[str, Any]) -> set[str]:
 
 
 def _normal_url(url: str) -> str | None:
-    """Endpoint identity: scheme, credentials, host, port, exact path and query all count.
+    """Endpoint identity: scheme, host, port, exact path and query all count.
 
-    Returns None for URLs that cannot be parsed (bad port, broken IPv6 literal), which
-    then never match.
+    Returns None for URLs with credentials, which no target has, and for URLs that cannot
+    be parsed (bad port, broken IPv6 literal). Both then never match.
     """
     try:
         parts = urlsplit(url)
@@ -766,11 +777,12 @@ def _normal_url(url: str) -> str | None:
         host = (parts.hostname or "").lower()
     except ValueError:
         return None
+    if parts.username or parts.password:
+        return None
     if port is None:
         port = 443 if parts.scheme == "https" else 80
-    userinfo = f"{parts.username or ''}:{parts.password or ''}@" if parts.username or parts.password else ""
     query = f"?{parts.query}" if parts.query else ""
-    return f"{parts.scheme}://{userinfo}{host}:{port}{parts.path or '/'}{query}"
+    return f"{parts.scheme}://{host}:{port}{parts.path or '/'}{query}"
 
 
 def _package(data: dict[str, Any]) -> PackageRef:

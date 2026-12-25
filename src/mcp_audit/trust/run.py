@@ -186,7 +186,7 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
                 resolution.remote.url, options.plan, observation, public_only=resolution.kind != "url"
             )
         else:
-            observation.status, observation.error = "skipped", refusal
+            observation.status, observation.error, observation.refused = "skipped", refusal, True
     else:
         reason = (
             f"{package.registry_type} package with {package.transport} transport "
@@ -196,6 +196,9 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
         )
         observation = Observation(mode="none", status="skipped", error=reason)
     # An empty listing still pins: a server that drops every tool is drift too.
-    pin = build_pin(resolution, observation, tools) if observation.tools_listed else None
+    sound = observation.tools_listed and not observation.refused
+    pin = build_pin(resolution, observation, tools) if sound else None
     drift = compare_pin(options.previous_pin, pin) if options.previous_pin and pin else []
-    return TrustResult(card=build_card(resolution, observation, drift, command), pin=pin)
+    card = build_card(resolution, observation, drift, command)
+    card.pin_surface_sha256 = pin.surface_sha256 if pin else None
+    return TrustResult(card=card, pin=pin)
