@@ -11,12 +11,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`pin` exits 1 while a client config cannot be read in full**, connects to no server and
   changes no pin. This covers `pin`, `--server`, `--refresh`, `--stale` and `--clear-stale`,
-  with and without `--apply`. In 4.0.0 they went on with the configs they could read.
-  The message names each config to repair: broken JSON (with its line), an empty file, a
-  key repeated in a server map or on the way to one, a folder that may not be opened, a
-  link that leads nowhere. `--clear`, `--status` and the key commands still work.
+  with and without `--apply`. In 4.0.0 they went on with the configs they could read. The
+  message names each config and what is wrong: broken JSON (with its line), an empty file,
+  a key repeated in or on the way to a server map, a locked folder, a dead link.
+  `--clear`, `--status` and the key commands still work.
 - **`check` can newly exit 2 under `fail_on.config_health`**: a config behind a link that
   leads nowhere is now a finding.
+
+### Changed
+
+- `watch` and `check` refuse more report destinations, with exit code 2: a place where a
+  selected client looks for its config even if no file is there yet, a new file whose name
+  differs from a protected one only in case, and, in `watch`, the missing target of a linked
+  client config and any destination while a client folder may not be opened. Two new reports
+  whose names differ only in case are refused too. `check` looks a second time right before it
+  writes, so it can now exit 2 after the scan.
+- `watch --config FILE` exits 1 if that file is missing at the start. Before, it exited 0
+  when there was no other config to watch. If the only client config is a link whose target
+  is missing, `watch` now waits for the target instead of exiting 0.
+- Once it runs, `watch` no longer ends when a config, a report file or a report destination
+  cannot be used. It says so in one line, leaves that report out and tries again at the next
+  config change. A script that waits for `watch` to exit needs another signal.
 
 ### Fixed
 
@@ -31,6 +46,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `check`, `checkup`, `inspect` and `watch` say in one sentence what is missing if the home
   or the working directory cannot be worked out, and exit 1.
 - `check --project` run from the home directory reads `~/.vscode/mcp.json` too.
+- `watch` notices configs that are replaced, removed, added or restored while it runs.
+- `watch` writes the JSON and the SARIF report independently and names each one that failed.
+- An unusable override file, a server command such as `~unknown-user/x` and a server name with
+  half a character give a message or a finding instead of a traceback.
+- Error and written-file messages of `check`, `inspect` and `watch` no longer show a login in a
+  `--config` or report path that names no existing file. Neither do the change lines of `watch`
+  or config pointers into a Claude Code project. An existing config can still appear by its full
+  name.
+- `check --html` and `--card` leave an existing report intact if the new one cannot be encoded.
+- Servers of the same name in one config keep separate review actions and `watch` change lines.
+- A client folder that is a link to itself or to a place below a file no longer stops reports.
 
 ## [4.0.0] - 2026-12-25
 

@@ -26,6 +26,18 @@ def test_policy_actions_preserve_same_name_servers_in_distinct_configs() -> None
         assert len(policy_actions) == 2
 
 
+def test_same_name_twice_in_one_config_keeps_separate_actions() -> None:
+    report = AuditReport.model_validate_json(
+        Path("tests/fixtures/reports/policy_failure_report.json").read_text()
+    )
+    first = report.audits[0]
+    second = first.model_copy(deep=True)
+    first.server.config_pointer = "/mcpServers/twice"
+    second.server.config_pointer = "/servers/twice"
+    report.audits, report.policy_result, report.config_health_findings = [first, second], None, []
+    assert len({action.owner for action in actions(report)}) == 2
+
+
 def test_policy_actions_retain_disallowed_servers_rules_and_tools() -> None:
     report = AuditReport.model_validate_json(
         Path("tests/fixtures/reports/policy_failure_report.json").read_text()

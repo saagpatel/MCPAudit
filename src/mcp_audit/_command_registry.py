@@ -36,9 +36,7 @@ def _lost_place() -> str | None:
     try:
         os.getcwd()
     except OSError:
-        return (
-            "The working directory cannot be read or no longer exists. Change to another and run this again."
-        )
+        return "The working directory cannot be read or is gone. Change to another one and run this again."
     return None
 
 

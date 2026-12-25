@@ -704,8 +704,7 @@ def _read_configs(
         try:
             servers.extend(_parse_extra_config(Path(extra_config), errors))
         except ValueError as exc:
-            named = str(Path(extra_config)) in str(exc)
-            problems.append(str(exc) if named else f"{extra_config}: {exc}")
+            problems.append(str(exc))
     problems += [
         f"{error.path}: {error.reason}"
         for error in errors

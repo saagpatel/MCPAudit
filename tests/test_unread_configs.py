@@ -179,15 +179,11 @@ def test_a_late_target_was_not_read(home: Path, monkeypatch: pytest.MonkeyPatch,
     assert names == ["kept"] and error.path == str(home / ".cursor" / "mcp.json")
 
 
-@pytest.mark.parametrize("there", ["linked folder", "file instead of a folder"])
-def test_a_config_that_is_plainly_missing_is_no_problem(home: Path, there: str) -> None:
-    if there == "linked folder":
-        (home / "dotfiles").mkdir()
-        (home / ".cursor").symlink_to(home / "dotfiles")
-    else:
-        (home / ".cursor").write_text("")
-    assert _discover() == (["kept"], [])
-    assert not review_sources(include_discovered=True, scan_compatible=True).errors
+def test_a_config_that_is_plainly_missing_is_no_problem(home: Path) -> None:
+    (home / "dotfiles").mkdir()
+    (home / ".cursor").symlink_to(home / "dotfiles")
+    (home / ".vscode").write_text("a file instead of a folder")
+    assert _everywhere() == (["kept"], [])
 
 
 def test_no_servers_is_never_said_of_a_text_in_which_the_parser_reads_one(home: Path) -> None:
