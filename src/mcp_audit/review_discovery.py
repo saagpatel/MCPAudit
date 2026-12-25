@@ -230,7 +230,8 @@ def review_sources(
                     ScanWarning(
                         code="codex_config_not_read",
                         message=f"{reason}: {layer}. It can add, change or switch off "
-                        "Codex servers, so none of them is started.",
+                        "Codex servers, so none of them is started. To go on, move that file away, or "
+                        "check the server through a small --config file.",
                         check="config_health",
                     )
                 )
@@ -295,7 +296,8 @@ def review_sources(
             ScanWarning(
                 code="codex_config_not_read",
                 message=f"{path} sets project_root_markers, so Codex can use project files that are not "
-                "looked for here. They can switch off Codex servers, so none of them is started.",
+                "looked for here. They can switch off Codex servers, so none of them is started. To go "
+                "on, remove that setting, or check the server through a small --config file.",
                 check="config_health",
             )
         )
