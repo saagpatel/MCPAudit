@@ -1247,6 +1247,7 @@ def _render_pin_clear_stale(
     assert isinstance(store, PS)
     discovered_names = _configured_pin_server_names(extra_config, config_only)
     stale = store.stale_baselines(discovered_names)
+    _refuse_unread_pin_file(store)
     removed_names = [status.server_name for status in stale] if apply_clear else []
 
     backup: Path | None = None

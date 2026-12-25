@@ -1349,7 +1349,7 @@ class PinStore:
             return dict(raw) if isinstance(raw, dict) else {}
         except Exception as exc:
             if strict:
-                raise PinFileError(str(self._path), f"{type(exc).__name__}: {exc}") from exc
+                raise PinFileError(str(self._path), _describe_parse_error(exc)) from exc
             self._read_error = _describe_parse_error(exc)
             logger.warning(
                 "Failed to parse pin file %s (%s) — treating as empty for reading; "

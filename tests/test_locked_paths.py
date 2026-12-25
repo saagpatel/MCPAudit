@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -64,12 +65,23 @@ def test_pin_names_the_config_it_could_not_read(locked: Path) -> None:
     assert "Pinned 1 tool(s) for 'a'" in _run("pin", "--pin-file", pins).stdout
 
 
-def test_discover_and_watch_go_on(locked: Path) -> None:
+def test_discover_names_it(locked: Path) -> None:
     _config(locked.parent)
     result = _run("discover")
     assert result.exit_code == 0 and "PermissionError" in result.output
-    assert locked.parent / ".claude.json" in watcher._get_watch_paths()
-    assert locked / "extra.json" in watcher._get_watch_paths([], locked / "extra.json")
+
+
+def test_watch_starts_on_the_configs_it_can_open(locked: Path) -> None:
+    _config(locked.parent)
+    paths = watcher._get_watch_paths(None, locked / "extra.json")
+    assert paths == [locked.parent / ".claude.json"]
+    watchfiles = pytest.importorskip("watchfiles")
+    stop = threading.Event()
+    stop.set()
+    # The real watcher raises for a path it cannot open.
+    assert list(watchfiles.watch(*paths, stop_event=stop, rust_timeout=50)) == []
+    with pytest.raises((FileNotFoundError, PermissionError)):
+        list(watchfiles.watch(locked / "mcp.json", stop_event=stop, rust_timeout=50))
 
 
 def test_a_server_command_in_a_locked_folder_does_not_stop_the_others(locked: Path) -> None:
@@ -86,7 +98,18 @@ def test_a_launch_text_that_is_no_path_is_no_artifact(text: str) -> None:
     assert resolve_artifact_paths(server) == []
 
 
-@pytest.mark.parametrize("action", [["--status"], ["--status", "--json"], ["--stale"], ["--stale", "--json"]])
+@pytest.mark.parametrize(
+    "action",
+    [
+        ["--status"],
+        ["--status", "--json"],
+        ["--stale"],
+        ["--stale", "--json"],
+        ["--clear-stale"],
+        ["--clear-stale", "--json"],
+        ["--clear-stale", "--apply"],
+    ],
+)
 def test_an_unreadable_pin_file_does_not_look_empty(locked: Path, action: list[str]) -> None:
     result = _run("pin", "--status", "--pin-file", str(locked / "pins.yaml"))
     assert result.exit_code == 1 and result.stdout == ""
@@ -97,6 +120,18 @@ def test_an_unreadable_pin_file_does_not_look_empty(locked: Path, action: list[s
     result = _run("pin", *action, "--pin-file", str(damaged))
     assert result.exit_code == 1 and result.stdout == "" and "damaged.yaml could not be read" in result.stderr
     assert _run("pin", *action, "--pin-file", str(locked.parent / "none-yet.yaml")).exit_code == 0
+
+
+@pytest.mark.parametrize("action", [[], ["--clear", "a"], ["--status"], ["--clear-stale", "--apply"]])
+def test_a_damaged_pin_file_does_not_show_its_text(locked: Path, action: list[str]) -> None:
+    locked.chmod(0o700)
+    _config(locked.parent)
+    damaged = locked.parent / "damaged.yaml"
+    damaged.write_text("servers:\n  a: {token: made-up-secret-value\n")
+    result = _run("pin", *action, "--pin-file", str(damaged))
+    assert result.exit_code == 1 and "made-up-secret-value" not in result.output
+    assert "damaged.yaml" in result.stderr and "line" in result.stderr
+    assert "made-up-secret-value" in damaged.read_text()
 
 
 @pytest.mark.parametrize("action", [[], ["--refresh", "a"]])

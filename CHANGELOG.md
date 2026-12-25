@@ -144,13 +144,16 @@ before. Report fields, exit codes and `schema_version` do not change.
   `--clear-stale --apply` copies the pin file first, and its JSON has a new
   `backup_file`. `--clear-stale` with `--config-only` is refused.
 - `discover` and `pin` name a config in a folder that may not be opened, as `check`
-  already did. Before, `discover`, `pin` and `watch` stopped with a traceback on Python
-  3.11 to 3.13 and passed over it without a word on 3.14.
+  already did, and `watch` goes on with the others. Before, all three stopped with a
+  traceback on Python 3.11 to 3.13; on 3.14 they passed over it without a word.
 - `pin` names every config it could not read. It still pins the servers of the others.
 - On Python 3.11 to 3.13 a very long launch argument stopped `pin` with a traceback, and
   a server command in a folder that may not be opened stopped `check` and `discover`.
-- `pin --status` and `pin --stale` stop with exit code 1 and name the error when the pin
-  file cannot be read or is damaged. Before, it looked as if nothing was pinned.
+- `pin --status`, `pin --stale` and `pin --clear-stale` stop with exit code 1 and name the
+  error when the pin file cannot be read or is damaged. Before, it looked as if nothing
+  was pinned.
+- An error about a damaged pin file gives the kind of error and its place, no longer the
+  text of the damaged line, which could hold a secret.
 - `pin --config` with a missing or unusable file gives a message instead of a traceback.
 - `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as
   they already do for two valid entries, so the shared pin is not overwritten.
