@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- A server defined twice in one VS Code file (under `mcpServers`, `servers` or
+  `mcp.servers`) now counts twice, so `check_server` and `pin` call its name ambiguous.
+  Remove one of the two.
+- `scan` and `check` report a config-health finding for a client config behind a link that
+  leads nowhere. A policy with `fail_on: config_health` can fail because of it.
+
 ### Added
 
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
@@ -58,6 +66,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A client config behind a link that leads nowhere, also when the link is a parent folder,
+  is reported as not read, and so is one in a folder that may not be opened. Before, its
+  servers were missing without a word, or discovery stopped with a traceback. Library
+  discovery, `discover`, `scan` and `check` with `--include-discovered` agree on this.
+- The `serve` tool `list_discovered_servers` names unread configs, rejected entries and
+  repeated keys in `config_not_audited` warnings.
 - Package references follow each runner's option grammar
   (`--verify-artifacts`, MCP025/MCP026, and the checkup's auto-updating
   launch count). `uv run --with pkg==1.0 server.py` resolves `pkg` as a

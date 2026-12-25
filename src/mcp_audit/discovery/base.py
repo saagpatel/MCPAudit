@@ -4,6 +4,7 @@ import logging
 import os
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import ClassVar
 
 from mcp_audit.models import ClientType, ServerConfig
 from mcp_audit.terminal_text import TerminalSafeLogFilter
@@ -49,8 +50,43 @@ class ConfigParseError(Exception):
         super().__init__(f"could not parse {client.value} config {path}: {reason}")
 
 
+def present(path: Path) -> bool:
+    """Whether something is there. A location that may not be looked at counts as present.
+
+    ``Path.exists()`` raises for it up to Python 3.13 and says False from 3.14 on.
+    Reading it then records why it cannot be read.
+    """
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def _broken_link(path: Path) -> Path | None:
+    """The link on the way to a missing path that leads nowhere, such as one to a disk not plugged in."""
+    return next((p for p in (path, *path.parents) if os.path.islink(p) and not os.path.exists(p)), None)
+
+
+def unread_reason(path: Path) -> str | None:
+    """Why a config that was not found may still be one, or None if there is plainly nothing.
+
+    What is at ``path`` itself decides, not whether a link's target is there by now: a disk
+    can be plugged in between two looks, and the servers on it were still not read.
+    """
+    if os.path.islink(path):
+        return "it is a link whose target was not found"
+    if link := _broken_link(path):
+        return f"a link on its path leads nowhere: {link}"
+    return "it appeared while the configs were being read" if present(path) else None
+
+
 class ConfigDiscoverer(ABC):
     """Base class for per-client MCP config discoverers."""
+
+    client: ClassVar[ClientType]
 
     @abstractmethod
     def config_paths(self) -> list[Path]:
@@ -84,11 +120,16 @@ class ConfigDiscoverer(ABC):
             # Path.cwd() raises OSError when the working directory was deleted;
             # Path.home() raises RuntimeError when no home resolves. Neither
             # may take down the other clients' discovery.
-            logger.warning("%s: cannot resolve config paths (%s) — skipping", type(self).__name__, exc)
+            if parse_errors is None:
+                logger.warning("%s: cannot resolve config paths (%s) — skipping", type(self).__name__, exc)
+            else:
+                where = f"({self.client.value} config locations)"
+                reason = f"they cannot be resolved: {type(exc).__name__}"
+                parse_errors.append(ConfigParseError(where, self.client, reason))
             return []
         results: list[ServerConfig] = []
         for path in paths:
-            if path.exists():
+            if present(path):
                 if config_paths is not None:
                     config_paths.append(path)
                 try:
@@ -98,4 +139,10 @@ class ConfigDiscoverer(ABC):
                         parse_errors.append(exc)
                     else:
                         logger.warning("%s", exc)
+            elif unread := unread_reason(path):
+                error = ConfigParseError(str(path), self.client, unread)
+                if parse_errors is not None:
+                    parse_errors.append(error)
+                else:
+                    logger.warning("%s", error)
         return results

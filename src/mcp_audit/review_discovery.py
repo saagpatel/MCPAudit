@@ -10,7 +10,7 @@ from pathlib import Path
 from mcp_audit.discovery import _DISCOVERERS
 from mcp_audit.discovery._config import decode_config
 from mcp_audit.discovery._entry import parse_server_map
-from mcp_audit.discovery.base import ConfigParseError
+from mcp_audit.discovery.base import ConfigParseError, unread_reason
 from mcp_audit.discovery.claude_code import parse_mapping
 from mcp_audit.models import ClientType, ScanWarning, ServerConfig
 
@@ -178,7 +178,7 @@ def review_sources(
     of review's project-bounded one: every Claude Code project scope (so one
     malformed project entry loses the whole file, as in scan), no Cursor
     project file, an empty result for a present file without a server map, and
-    scan's server-level dedup by (name, client, config path, project path).
+    scan's server-level dedup by (name, client, config path, project path, place in the file).
     The reproduction is subject to check's source limits: a candidate over the
     size, nesting-depth or server cap, or reached through a symlink, is still
     skipped with a diagnostic where scan would have read it.
@@ -207,7 +207,7 @@ def review_sources(
         ):
             candidates.append((cursor_project, ClientType.CURSOR, False))
     seen: set[Path] = set()
-    seen_servers: set[tuple[str, str, str, str | None]] = set()
+    seen_servers: set[tuple[str | None, ...]] = set()
     for path, client, explicit in candidates:
         identity = path.absolute()
         if identity in seen:
@@ -223,15 +223,19 @@ def review_sources(
             if scan_compatible:
                 kept: list[ServerConfig] = []
                 for server in servers:
-                    key = (server.name, server.client.value, server.config_path, server.project_path)
+                    where = (server.config_path, server.project_path, server.config_pointer)
+                    key = (server.name, server.client.value, *where)
                     if key not in seen_servers:
                         seen_servers.add(key)
                         kept.append(server)
                 servers = kept
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             if explicit:
                 raise ValueError(f"Config file not found: {path}") from None
-            sources.paths.append((str(path), "absent"))
+            unread = unread_reason(path)
+            if unread:
+                sources.errors.append(ConfigParseError(str(path), client, unread))
+            sources.paths.append((str(path), f"skipped: {unread}" if unread else "absent"))
         except (OSError, UnicodeError, ValueError, ConfigParseError) as exc:
             # The selector uses scan's wording so the finding text matches.
             unreadable = "unreadable config file" if scan_compatible else "unreadable config"

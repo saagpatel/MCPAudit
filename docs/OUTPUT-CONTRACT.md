@@ -1596,6 +1596,9 @@ The report top level also includes:
     injection, was refused, failed or stopped incompletely at the provider,
     omitted a tool, or returned malformed output; no model findings were
     admitted),
+    `config_not_audited` (`list_discovered_servers` only: a client config that
+    could not be read, an entry that was rejected, or a repeated key, so servers
+    are missing from the list),
     `option_ignored` (an option passed without the check that consumes it),
     `static_result` (a `serve` lookup tool ran without `connect=true`, so no
     server was started or contacted; the message names what live metadata the
@@ -1681,8 +1684,8 @@ supported throughout 3.x because notices print it; see the
 [static scan migration guide](guides/scan-migration.md). Subject to the source
 limits above, it preserves every Claude Code project scope, excludes Cursor's
 project file, includes cwd `.mcp.json` and `.vscode/mcp.json`, and deduplicates
-servers by `(name, client, config path, project path)`. A malformed Claude Code
-sibling project loses the whole file. A file with no server map is accepted
+servers by `(name, client, config path, project path, place in the file)`. A
+malformed Claude Code sibling project loses the whole file. A file with no server map is accepted
 empty, avoiding a new config-health finding or policy failure. For VS Code,
 entry diagnostics from earlier maps are collected before a malformed `mcp`
 section discards the file, matching library discovery, and an unreadable
