@@ -57,6 +57,8 @@ def test_only_a_login_is_left_out_of_a_shown_config_path(
     seen: list[int] = []
     place = tmp_path / folder
     others = {f"/{'d/' * 600}{folder}": SERVER, f"C:\\work\\{folder}": SERVER}
+    if not exact:
+        others["me:made/up-password@host"] = SERVER  # no path, so rather a mistyped address
     (place / ".vscode").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(place))
     monkeypatch.chdir(place)

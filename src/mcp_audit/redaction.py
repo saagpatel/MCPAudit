@@ -1446,6 +1446,15 @@ def report_path(path: str | Path) -> str:
     return anchor + "".join(parts)
 
 
+def report_project(key: str) -> str:
+    """A project key for a report. One that is no absolute path can be a mistyped address with a login."""
+    if not key.startswith("/") and not _WINDOWS_ANCHOR.match(key) and ":/" not in key:
+        before, _, after = key.rpartition("@")
+        if ":" in before:
+            key = f"{_REDACTED}@{after}"
+    return report_path(key)
+
+
 def one_line_error(exc: Exception, *paths: Path | None) -> str:
     """The text of an exception for one message line; its own path and ``paths`` lose a login."""
     text = str(exc)
@@ -1801,8 +1810,10 @@ def redact_model(model: BaseModel, *, _typed: bool = False) -> dict[str, object]
                         data[key] = redact_url(item)
                     elif key == "config_pointer":
                         data[key] = _redact_config_pointer(item)
-                    elif is_config and key in ("config_path", "project_path"):
+                    elif is_config and key == "config_path":
                         data[key] = redact_text(report_path(item))
+                    elif is_config and key == "project_path":
+                        data[key] = redact_text(report_project(item))
                     else:
                         data[key] = cached(item) if len(item) <= 1024 else _redact_text(item)
                     continue
@@ -1868,7 +1879,7 @@ def _redact_config_pointer(pointer: str) -> str:
     """Redact credentials inside each JSON Pointer token, which ``~1`` escaping hides."""
     if pointer.startswith("/projects/"):
         head, project, *rest = pointer[1:].split("/")
-        project = report_path(project.replace("~1", "/").replace("~0", "~"))
+        project = report_project(project.replace("~1", "/").replace("~0", "~"))
         pointer = "/" + "/".join((head, project.replace("~", "~0").replace("/", "~1"), *rest))
     if "~" not in pointer and _argv_safe_ascii(pointer):
         # With no escaped delimiters, every token is a safe ASCII substring.

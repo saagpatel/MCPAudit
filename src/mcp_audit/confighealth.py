@@ -20,7 +20,7 @@ from mcp_audit.models import (
     ServerConfig,
     TransportType,
 )
-from mcp_audit.redaction import redact_text, redact_url, report_path
+from mcp_audit.redaction import redact_text, redact_url, report_path, report_project
 
 _CREDENTIAL_HEAVY_THRESHOLD = 3
 _REMOTE_URL = re.compile(r"https?://", re.IGNORECASE)
@@ -37,7 +37,7 @@ def duplicate_server_config_counts(servers: list[ServerConfig]) -> dict[str, int
 def _conflicting_scope_server_names(servers: list[ServerConfig]) -> dict[str, list[str]]:
     scopes_by_name: dict[str, set[str]] = {}
     for server in servers:
-        scope = "global" if server.project_path is None else f"project:{report_path(server.project_path)}"
+        scope = "global" if server.project_path is None else f"project:{report_project(server.project_path)}"
         scopes_by_name.setdefault(server.name, set()).add(scope)
     return {
         name: sorted(scopes)
