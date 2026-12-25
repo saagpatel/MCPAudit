@@ -57,9 +57,9 @@ def hosts(events: list[NetworkEvent]) -> list[str]:
             continue
         if event.kind == "dns" and event.host in connected:
             continue
-        host = event.sni or event.http_host or event.host or event.ip
-        if host:
-            seen[f"{host}:{event.port}" if event.kind == "tcp" and event.port else f"{host} (lookup)"] = None
+        # An attempt without a usable name is still an attempt.
+        host = event.sni or event.http_host or event.host or event.ip or "unknown"
+        seen[f"{host}:{event.port or 0}" if event.kind == "tcp" else f"{host} (lookup)"] = None
     return list(seen)
 
 
@@ -551,8 +551,6 @@ def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
                 summary="The --pin file is for another target; drift was not compared.",
             )
         ]
-    if previous.surface_sha256 == current.surface_sha256:
-        return []
     before = {t.name_sha256: t for t in previous.tools}
     after = {t.name_sha256: t for t in current.tools}
     found: list[Mismatch] = []

@@ -39,7 +39,7 @@ from mcp_audit.trust.models import (
     VerdictCard,
 )
 from mcp_audit.trust.render import html, terminal
-from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE, Resolver
+from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE, Resolver, parse_target, target_digest
 from mcp_audit.trust.run import TrustOptions, TrustResult, run_trust
 from mcp_audit.trust.sandbox import (
     PhaseRecord,
@@ -401,6 +401,7 @@ case "$1" in
       "{{{{.HostConfig.NetworkMode}}}}") [ "{fail}" = "open sink" ] && echo bridge || echo none; exit 0;;
     esac
     m='[]'; c='["ALL"]null'; n=container:{sink}; p=false; l=none; u=10001:10001
+    r='1073741824 1000000000 256'
     case "{fail}" in unreadable) exit 9;;
       mount) m='[{{"Type":"bind","Source":"{private}"}}]';;
       named) m='[{{"Type":"volume","Name":"shared"}}]';;
@@ -411,8 +412,9 @@ case "$1" in
       privileged) p=true;;
       user) u=0;;
       log) l=json-file;;
+      limits) r='0 0 null';;
     esac
-    printf '%s\\n' "$m" "$c" "$n" "$p" "$l" "$u" '["no-new-privileges"]';;
+    printf '%s\\n' "$m" "$c" "$n" "$r" "$p" "$l" "$u" '["no-new-privileges"]';;
   logs) cat "{log}.sink";;
   image) [ "{fail}" = image ] && exit 1; echo "{private}@sha256:{digest}";;
   "{fail}") exit 9;;
@@ -424,8 +426,8 @@ exit 0
 VOLUME = "0123456789abcdef" * 4
 IDS = {"server": "5" * 64, "sink": "6" * 64}
 SINK_LOG = [
-    '{"seq": 1, "kind": "ready"}',
-    '{"seq": 2, "kind": "tcp_detail", "conn": 1}',
+    '{"seq": 1, "kind": "ready", "ipv6": true}',
+    '{"seq": 2, "kind": "tcp_detail", "conn": 1, "bytes": 0, "http_method": "GET", "http_host": null}',
     '{"seq": 3, "kind": "end", "waiting": false, "count": 3, '
     '"dropped": {"InErrors": 0, "ListenDrops": 0, "ListenOverflows": 0, "Udp6InErrors": 0}}',
 ]
@@ -575,19 +577,21 @@ LOGS = {
     "log without a count": [*SINK_LOG[:2], SINK_LOG[2].split('"dropped"')[0] + '"dropped": null}'],
     "log with a queue": [*SINK_LOG[:2], SINK_LOG[2].replace("false", "true")],
     "log with a lost attempt": [SINK_LOG[0], '{"seq": 2, "kind": "lost"}', SINK_LOG[2]],
-    "log with a late attempt": [SINK_LOG[0], '{"seq": 2, "kind": "udp"}', SINK_LOG[2]],
+    "log with a late attempt": [SINK_LOG[0], '{"seq": 2, "kind": "udp", "bytes": 1}', SINK_LOG[2]],
 }
 EARLY += [*LOGS, "declared volume", "volume left", "unknown volumes", "not stopped", "no start"]
 EARLY += ["named volume", "added capability", "privileged", "another user", "runtime log", "unconfirmed end"]
 STOPPED = ["host mount", "open network", "unreadable isolation", "not stopped", *EARLY[-6:-1]]
+STOPPED += ["declared volume"]
+EARLY += ["other limits"]
 FAIL = {"install failed": "--name", "clean-up failed": "rm", "host mount": "mount", "open network": "bridge"}
 FAIL |= {"unreadable isolation": "unreadable"} | dict.fromkeys(EARLY[10:12], "exited")
 FAIL |= {"exit before the list": "exited", "declared volume": "declared", "volume left": "volume"}
 FAIL |= {"unknown volumes": "ps", "not stopped": "kill", "no start": "created"}
 FAIL |= {"named volume": "named", "added capability": "capability", "privileged": "privileged"}
-FAIL |= {"another user": "user", "runtime log": "log", "unconfirmed end": "stop"}
+FAIL |= {"another user": "user", "runtime log": "log", "unconfirmed end": "stop", "other limits": "limits"}
 REASON = {"exit after the calls": "ended by itself", "exit, nothing to call": "ended by itself"}
-REASON |= dict.fromkeys(EARLY[12:14], "Every call returned an error") | {"host mount": "Host mounts:"}
+REASON |= dict.fromkeys(EARLY[12:14], "Every call returned an error") | {"host mount": "has a mount"}
 REASON |= {"open network": "Network: the runtime reports", "unreadable isolation": "could not be read back"}
 REASON |= {"log with a gap": "misses a line", "log with a broken line": "has an unreadable line"}
 REASON |= {"log with a lost attempt": "lost an attempt"}
@@ -600,10 +604,17 @@ REASON |= {
     "exit before the list": "ended by itself with code 3",
     "no start": "not be started (exit code 127)",
 }
-REASON |= {"declared volume": "volumes of its own, and writes into them are not recorded"}
+REASON |= {
+    "declared volume": "An image can bring volumes of its own, and writes into them cannot be recorded"
+}
 REASON |= {"volume left": f"can be left: volume {VOLUME}. All", "unknown volumes": "volumes of these"}
 REASON |= {"not stopped": "did not confirm that the server was stopped", "another user": "User: the"}
-REASON |= {"named volume": "Host mounts:", "added capability": "Capabilities:", "privileged": "Privileged:"}
+REASON |= {
+    "other limits": "other memory, CPU or process limits",
+    "named volume": "has a mount",
+    "added capability": "Capabilities:",
+    "privileged": "Privileged:",
+}
 REASON |= {"runtime log": "Runtime log:", "unconfirmed end": "did not confirm that the server had ended"}
 REASON |= {"exit at the first call": "no usable answer: a, b"}
 
@@ -708,7 +719,7 @@ def test_the_recorder_ends_its_log_so_that_it_can_be_checked(
         f"agent.PROC = {str(tmp_path)!r}\n"
         f"agent.MAX_RECORDS, agent.DNS_PORT, agent.TCP_PORT, agent.UDP_PORT = {limit}, 0, 0, 0\n"
         "agent.setup_network, wait = lambda: False, agent.signal.sigwait\n"
-        "udp = {'kind': 'udp'}\n"
+        "udp = {'kind': 'udp', 'bytes': 1}\n"
         "late = agent.threading.Timer(0.3, lambda: agent.emit(udp))\n"
         "agent.signal.sigwait = lambda asked: [agent.emit(udp), agent.emit(udp), wait(asked), late.start()]\n"
         "raise SystemExit(agent.main())"
@@ -725,6 +736,33 @@ def test_the_recorder_ends_its_log_so_that_it_can_be_checked(
     assert agent.returncode == 0 and '"kind": "end"' in output
     assert output.count('"udp"') == min(limit - 1, 3)  # Also what a thread still had in hand.
     assert sink_log_gap(output).startswith(reason) and bool(sink_log_gap(output)) == bool(reason)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '"kind": "icmp"',
+        '"kind": ["udp"]',
+        '"kind": "udp"',
+        '"kind": "udp", "bytes": -1',
+        '"kind": "udp", "bytes": true',
+        '"kind": "udp", "bytes": 1, "more": 1',
+        '"kind": "dns", "name": null, "qtype": 1',
+        '"kind": "tcp", "conn": 1, "dst_ip": "192.0.2.1"',
+        '"kind": "setup_error", "error": "OSError"',
+    ],
+)
+def test_a_line_that_is_not_understood_is_a_gap(line: str) -> None:
+    output = "\n".join([SINK_LOG[0], f'{{"seq": 2, {line}}}', SINK_LOG[2]])
+    assert sink_log_gap(output) == "has a line that is not understood"
+    assert sink_log_gap("\n".join(SINK_LOG)) == ""
+    parse_sink_log(output, 0)
+
+
+@pytest.mark.parametrize("count", ['"5"', "null", "[]", "1.5", "true"])
+def test_a_malformed_counter_is_a_gap(count: str) -> None:
+    end = SINK_LOG[2].replace('"ListenDrops": 0', f'"ListenDrops": {count}')
+    assert "could not be read" in sink_log_gap("\n".join([*SINK_LOG[:2], end]))
 
 
 @pytest.mark.parametrize("packet", [b"", b"hello", b"\0" * 12])
@@ -783,7 +821,7 @@ async def test_isolation_facts_are_our_own_words(tmp_path: Path, home: str) -> N
     async with Sandbox(_client(tmp_path, home, "mount")) as sandbox:
         sandbox.sink_id = IDS["sink"]
         facts, doubts = await sandbox.attest()
-    assert doubts.startswith("Host mounts: the runtime reports something else than was asked for. The server")
+    assert doubts.startswith("The container has a mount.") and "The server was stopped" in doubts
     assert facts[0] == "Capabilities: all dropped, none added." and home not in str(facts)
 
 
@@ -986,6 +1024,87 @@ def test_the_pin_that_is_read_is_never_written(
     result = CliRunner().invoke(trust, [NAME, "--out", str(tmp_path), "--pin", str(pin)])
     assert result.exit_code == 2 and "aliases an input" in " ".join(result.output.replace("│", " ").split())
     assert pin.read_text() == text
+
+
+def _writes(monkeypatch: pytest.MonkeyPatch, during: Any = lambda: None) -> None:
+    async def finished(*_: Any) -> TrustResult:
+        during()
+        card = build_card(_resolved(), _observed(), [], None)
+        return TrustResult(card=card, pin=_pin(_resolved(), "t"))
+
+    monkeypatch.setattr("mcp_audit.trust.cli.run_trust", finished)
+
+
+def test_a_link_that_appears_during_the_run_leaves_the_baseline_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    pin, out = tmp_path / "baseline", tmp_path / "out"
+    out.mkdir()
+    text = _pin(_resolved(), "other").model_dump_json(by_alias=True)
+    pin.write_text(text)
+    _writes(monkeypatch, lambda: (out / "pin.json").hardlink_to(pin))
+    result = CliRunner().invoke(trust, [NAME, "--out", str(out), "--pin", str(pin)])
+    assert result.exit_code == 0 and pin.read_text() == text == (out / "pin.json").read_text()
+    assert json.loads((out / "pin.new.json").read_text())["tools"][0]["name"] == "t"
+
+
+def test_nothing_is_written_through_a_link(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    other, out = tmp_path / "other", tmp_path / "out"
+    out.mkdir()
+    other.write_text("theirs")
+    (out / "card.json").symlink_to(other)
+    (out / "card.html").symlink_to(out / "card.json")
+    (out / "pin.json").hardlink_to(other)
+    _writes(monkeypatch)
+    assert CliRunner().invoke(trust, [NAME, "--out", str(out)]).exit_code == 0
+    assert other.read_text() == "theirs" and {file.name for file in out.iterdir()} == {
+        "card.json",
+        "card.html",
+        "pin.json",
+    }
+    assert json.loads((out / "card.json").read_text()) and "<html" in (out / "card.html").read_text()
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("place", ["--out", "mcp-audit-trust", "target"])
+def test_an_output_folder_that_is_a_link_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, place: str, late: bool
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "theirs").mkdir()
+    base = tmp_path / "mcp-audit-trust"
+    name = f"server-{target_digest(parse_target('a.b/server'))[:16]}"
+    link = {"--out": tmp_path / "out", "mcp-audit-trust": base, "target": base / name}[place]
+
+    def plant() -> None:
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(tmp_path / "theirs")
+
+    started: list[int] = []
+
+    def during() -> None:
+        started.append(1)
+        if late:
+            plant()
+
+    _writes(monkeypatch, during)
+    if not late:
+        plant()
+    result = CliRunner().invoke(trust, ["a.b/server", *(["--out", "out"] if place == "--out" else [])])
+    assert result.exit_code == 2 and "is a link" in " ".join(result.output.replace("│", " ").split())
+    assert list((tmp_path / "theirs").iterdir()) == [] and len(started) == late
+
+
+def test_a_folder_below_a_linked_one_is_fine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    _writes(monkeypatch)
+    assert CliRunner().invoke(trust, [NAME, "--out", str(tmp_path / "link/out")]).exit_code == 0
+
+
+def test_an_edited_pin_is_compared_tool_by_tool() -> None:
+    mine, other = _pin(_resolved(), "t"), _pin(_resolved(), "u")
+    assert len(compare_pin(other.model_copy(update={"surface_sha256": mine.surface_sha256}), mine)) == 2
 
 
 def test_every_hint_of_a_tool_is_compared() -> None:

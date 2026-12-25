@@ -119,8 +119,8 @@ class SandboxConfig:
     sink_base_image: str = DEFAULT_SINK_BASE_IMAGE
     allow_install_scripts: bool = False
     install_timeout: float = 600.0
-    memory: str = "1g"
-    cpus: str = "1"
+    memory: int = 1 << 30
+    cpus: int = 1
     pids_limit: int = 256
 
 
@@ -138,6 +138,7 @@ class _Seen:
     changes: dict[str, str] = field(default_factory=dict)
     stats: dict[str, str] = field(default_factory=dict)
     last_seq: int = 0
+    opened: dict[int, NetworkEvent] = field(default_factory=dict)
 
 
 @dataclass
@@ -174,6 +175,11 @@ _ISOLATION = {
         "all dropped, none added",
     ),
     "Network": ("{{.HostConfig.NetworkMode}}", None, "namespace of the sinkhole (no route out)"),
+    "Limits": (
+        "{{json .HostConfig.Memory}} {{json .HostConfig.NanoCpus}} {{json .HostConfig.PidsLimit}}",
+        None,
+        "memory, CPU and processes as asked for",
+    ),
     "Privileged": ("{{json .HostConfig.Privileged}}", {"false"}, "no"),
     "Runtime log": ("{{.HostConfig.LogConfig.Type}}", {"none"}, "none"),
     "User": ("{{.Config.User}}", {SERVER_USER}, SERVER_USER),
@@ -217,20 +223,25 @@ def diff_paths(output: str) -> set[str]:
     }
 
 
-def parse_sink_log(output: str, after: int) -> tuple[list[NetworkEvent], int, dict[str, object] | None]:
-    """Return events with seq > after, the highest seq seen, and the ready/setup record."""
+def parse_sink_log(
+    output: str, after: int, opened: dict[int, NetworkEvent] | None = None
+) -> tuple[list[NetworkEvent], int, dict[str, object] | None]:
+    """Return events with seq > after, the highest seq seen, and the ready/setup record.
+
+    With the same `opened` in each call, a name that arrives late completes its earlier event.
+    What is not understood is left out here; sink_log_gap reports it.
+    """
     events: list[NetworkEvent] = []
-    opened: dict[int, NetworkEvent] = {}
+    opened = {} if opened is None else opened
     last = after
     status: dict[str, object] | None = None
     for line in output.splitlines():
         try:
             record = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
-        if not isinstance(record, dict):
+        if not isinstance(record, dict) or not isinstance(kind := record.get("kind"), str):
             continue
-        kind = record.get("kind")
         if kind in {"ready", "setup_error"}:
             status = record
             continue
@@ -240,8 +251,7 @@ def parse_sink_log(output: str, after: int) -> tuple[list[NetworkEvent], int, di
         last = max(last, seq)
         conn = record.get("conn")
         if kind == "tcp_detail":
-            # SNI and Host arrive after the connect record; enrich it when it is in
-            # this batch. A later batch keeps the connect already attributed.
+            # SNI and Host arrive after the connect record, which keeps its phase.
             if isinstance(conn, int) and conn in opened:
                 event = opened[conn]
                 event.sni = _host(record.get("sni"))
@@ -250,7 +260,7 @@ def parse_sink_log(output: str, after: int) -> tuple[list[NetworkEvent], int, di
             continue
         events.append(
             NetworkEvent(
-                kind=kind,
+                kind=kind,  # type: ignore[arg-type]
                 host=_host(record.get("name")),
                 ip=_host(record.get("dst_ip")),
                 port=record.get("dst_port") if isinstance(record.get("dst_port"), int) else None,
@@ -263,6 +273,33 @@ def parse_sink_log(output: str, after: int) -> tuple[list[NetworkEvent], int, di
         if kind == "tcp" and isinstance(conn, int):
             opened[conn] = events[-1]
     return events, last, status
+
+
+# The recorder's own records: the fields each has to have, and those it can have.
+_RECORDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
+    "ready": ({"ipv6": bool}, {}),
+    "dns": ({"name": str, "qtype": int}, {}),
+    "tcp": ({"conn": int, "dst_ip": str, "dst_port": int}, {"name": str}),
+    "tcp_detail": ({"conn": int, "bytes": int}, {"sni": str, "http_method": str, "http_host": str}),
+    "udp": ({"bytes": int}, {}),
+}
+
+
+def _is(value: object, wanted: type | None) -> bool:
+    return type(value) is wanted and (not isinstance(value, int) or value >= 0)
+
+
+def _understood(record: dict[str, object]) -> bool:
+    kind = record.get("kind")
+    if not isinstance(kind, str) or kind not in _RECORDS:
+        return False
+    needed, possible = _RECORDS[kind]
+    given = {key: value for key, value in record.items() if key not in {"kind", "seq", "t"}}
+    # A request without a Host header has null there.
+    return needed.keys() <= given.keys() and all(
+        _is(value, (needed | possible).get(key)) or (key == "http_host" and value is None)
+        for key, value in given.items()
+    )
 
 
 def sink_log_gap(output: str) -> str:
@@ -279,15 +316,18 @@ def sink_log_gap(output: str) -> str:
             return "reached its limit, so later attempts are not in it"
         if record.get("kind") == "lost":
             return "lost an attempt that it could not handle"
+        if record.get("kind") != "end" and not _understood(record):
+            return "has a line that is not understood"
     if record.get("kind") != "end" or record.get("count") != number:
         return "has no proper end"
     if record.get("waiting") is not False:
         return "ended while attempts were still waiting to be recorded"
     lost = record.get("dropped")
+    needed = {"InErrors", "ListenOverflows", "ListenDrops"}
     if (
         not isinstance(lost, dict)
-        or not {"InErrors", "ListenOverflows", "ListenDrops"} <= lost.keys()
-        or min(lost.values()) < 0
+        or not needed <= lost.keys() <= needed | {"Udp6InErrors"}
+        or not all(_is(value, int) for value in lost.values())
     ):
         return "can miss attempts: the system's count of what it dropped could not be read"
     if any(lost.values()):
@@ -563,12 +603,14 @@ class Sandbox:
         image = committed.stdout.decode("utf-8", "replace").strip()
         if _ID.fullmatch(image) is None:
             raise SandboxError("The runtime returned no id for the run image.")
+        # Of the image that was used, not of what the name stands for by now.
+        used = await self.docker("inspect", "--format", "{{.Image}}", self.installer, check=False)
         digest = await self.docker(
             "image",
             "inspect",
             "--format",
             "{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}",
-            base,
+            used.stdout.decode("utf-8", "replace").strip(),
             check=False,
         )
         exact = _DIGEST.search(digest.stdout.decode("utf-8", "replace"))
@@ -667,9 +709,9 @@ class Sandbox:
             "--workdir",
             HOME,
             "--memory",
-            self.config.memory,
+            str(self.config.memory),
             "--cpus",
-            self.config.cpus,
+            str(self.config.cpus),
             "--pids-limit",
             str(self.config.pids_limit),
             *_NO_PROXY_ENV,
@@ -684,8 +726,7 @@ class Sandbox:
     async def attest(self) -> tuple[list[str], str]:
         """The server container's isolation as the runtime reports it: the facts, and what isn't confirmed.
 
-        Asked as soon as the container exists. Unless all is as asked for, or the only difference is
-        that the image has volumes of its own, the server is stopped at once.
+        Asked as soon as the container exists. If more than the limits differs, it is stopped at once.
         """
         asked = "\n".join(template for template, _, _ in _ISOLATION.values())
         deadline = anyio.current_time() + ATTEST_SECONDS
@@ -697,15 +738,20 @@ class Sandbox:
         self.server_id = found[0]
         result = await self.docker("inspect", "--format", asked, self.server_id, check=False)
         parts = result.stdout.decode("utf-8", "replace").strip().split("\n")
-        facts, doubts, volumes = [], [], False
+        limits = f"{self.config.memory} {self.config.cpus * 10**9} {self.config.pids_limit}"
+        ours = {"Network": {f"container:{self.sink_id}"}, "Limits": {limits}}
+        facts, doubts, loose = [], [], ""
         if result.returncode != 0 or len(parts) != len(_ISOLATION):
             doubts.append("The isolation settings could not be read back.")
         else:
             for part, (label, (_, wanted, text)) in zip(parts, _ISOLATION.items(), strict=True):
-                if part in (wanted or {f"container:{self.sink_id}"}):
+                if part in (wanted or ours[label]):
                     facts.append(f"{label}: {text}.")
-                elif label == "Host mounts" and _only_own_volumes(part):
-                    volumes = True
+                elif label == "Limits":  # Opens nothing, so the server goes on.
+                    loose = "The runtime reports other memory, CPU or process limits than were asked for."
+                elif label == "Host mounts":
+                    doubts.append("The container has a mount. An image can bring volumes of its own, ")
+                    doubts[-1] += "and writes into them cannot be recorded."
                 else:
                     doubts.append(f"{label}: the runtime reports something else than was asked for.")
         if doubts:
@@ -716,9 +762,7 @@ class Sandbox:
                 if killed.returncode == 0
                 else "No session was begun, but the runtime did not confirm that the server was stopped."
             )
-        if volumes:
-            doubts.append("The image has volumes of its own, and writes into them are not recorded.")
-        return facts, " ".join(doubts)
+        return facts, " ".join(filter(None, [*doubts, loose]))
 
     async def ended(self) -> str:
         """How the server ended before it was stopped, or "" while it runs."""
@@ -747,6 +791,8 @@ class Sandbox:
         if diff.returncode != 0:
             raise SandboxError("File-write recording failed (docker diff); observation is incomplete.")
         output = diff.stdout.decode("utf-8", "replace")
+        if odd := [line for line in output.splitlines() if not re.match(r"[ACD] /", line)]:
+            raise SandboxError(f"The list of file changes has {len(odd)} line(s) that can't be read.")
         current = {c.path: c for c in parse_diff(output)}
         present = diff_paths(output)
         existing = sorted(path for path, c in current.items() if c.change != "deleted")
@@ -802,7 +848,7 @@ class Sandbox:
                 "The network recorder stopped or could not be read; observation is incomplete."
             )
         events, self._seen.last_seq, _ = parse_sink_log(
-            logs.stdout.decode("utf-8", "replace"), self._seen.last_seq
+            logs.stdout.decode("utf-8", "replace"), self._seen.last_seq, self._seen.opened
         )
         return PhaseRecord(
             changes=new[:MAX_CHANGES],
@@ -838,7 +884,7 @@ class Sandbox:
         await self.docker("stop", "--time", "5", self.sink_id)
         logs = await self.docker("logs", self.sink_id)
         output = logs.stdout.decode("utf-8", "replace")
-        late, _, _ = parse_sink_log(output, self._seen.last_seq)
+        late, _, _ = parse_sink_log(output, self._seen.last_seq, self._seen.opened)
         gap = sink_log_gap(output) or ("has attempts after the last snapshot" if late else "")
         return f"The network record {gap}." if gap else ""
 
@@ -879,16 +925,6 @@ class Sandbox:
         state = await self.docker("inspect", "--format", "{{.State.Status}}", self.server_id, check=False)
         if state.returncode != 0 or state.stdout.strip() != b"exited":
             raise SandboxError("the runtime did not confirm that the server had ended.")
-
-
-def _only_own_volumes(mounts: str) -> bool:
-    """Whether these are new volumes that the image asked for; one with a given name can hold anything."""
-    try:
-        return all(
-            mount["Type"] == "volume" and _VOLUME.fullmatch(mount["Name"]) for mount in json.loads(mounts)
-        )
-    except (ValueError, TypeError, KeyError):
-        return False
 
 
 def _meta(stdout: str) -> dict[str, object]:

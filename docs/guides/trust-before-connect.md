@@ -179,8 +179,10 @@ pin before you share it.
 - The isolation is read back as soon as the server's container exists, before the MCP
   handshake. If the network, mounts, user, capabilities or another setting are not as asked
   for, or can't be read, the server is stopped and no tool is called. It can have run for a
-  moment. Only volumes that the image itself declares don't stop it.
-  Of the recorder only the network is read back, and of the install container nothing.
+  moment. An image that brings volumes of its own is stopped too, because writes into them
+  can't be recorded. Other memory, CPU or process limits than asked for only make the run
+  incomplete. Of the recorder only the network is read back, and of the install container
+  nothing.
 - The end counts as observed only if the runtime confirms that the server has exited.
 - "Nothing else was recorded" means just that. What the recorder can't see is named under
   [Limits](#limits).
@@ -275,7 +277,9 @@ mcp-audit trust io.github.owner/server --pin ./server.pin.json
 ```
 
 The file passed to `--pin` is never overwritten. If a card would replace it, also through a
-link, the command ends with 2 before anything starts. If it is the `pin.json` in the
+link, the command ends with 2 before anything starts. Every output is a new file that
+takes the place of the old one, so nothing is written through a link. The output folder
+itself can't be a link either; that also ends with 2. If the `--pin` file is the `pin.json` in the
 output directory, the new surface is written to `pin.new.json` instead, so a
 drifted surface never quietly becomes the next baseline.
 
@@ -295,15 +299,13 @@ drifted surface never quietly becomes the next baseline.
 - Recorded host names are reduced to letters, digits, `.`, `-` and `:`; any
   other character a server put in a name shows as `?`.
 - The network recorder numbers its lines and stops after 20,000. A missing or unreadable
-  line, an attempt it could not handle, a missing end or a reached limit makes the run
+  line, a line that is not understood, an attempt it could not handle, a missing end or a reached limit makes the run
   incomplete. So does any increase in the system's counters `InErrors` (UDP),
   `Udp6InErrors`, `ListenOverflows` and `ListenDrops`; the card says how many packets that
   were. Other losses, such as in the network interface or connection tracking, are not seen.
 - Attempts over other protocols than TCP and UDP, such as ICMP, are not seen.
 - The recorder closes a connection after half a second of silence. If a client sends the
   TLS name or the HTTP host later, the card shows only the address.
-- If the base image has volumes of its own, writes into them are not recorded and the run
-  is incomplete.
 - If write or network recording fails, the run is reported as incomplete
   rather than clean.
 - One short session is observed. Delayed or conditional behaviour may not

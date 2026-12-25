@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import secrets
 import warnings
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -12,6 +14,7 @@ import click
 from pydantic import ValidationError
 
 from mcp_audit.artifact_paths import validate_artifact_paths
+from mcp_audit.terminal_text import strip_controls
 from mcp_audit.trust.models import TrustPin
 from mcp_audit.trust.render import html, terminal
 from mcp_audit.trust.resolve import (
@@ -39,16 +42,37 @@ from mcp_audit.trust.verdict import key_of
 EXIT_CODES = {"no_mismatches_observed": 0, "review": 1, "do_not_install": 1, "incomplete": 3}
 
 
-def _outputs(directory: Path, pin: Path | None) -> tuple[Path, Path, Path]:
-    """The files this run writes. None of them may be the pin it reads, also not through a link."""
-    pin_file = directory / "pin.json"
+def _outputs(folders: list[Path], pin: Path | None) -> tuple[Path, Path, Path]:
+    """The files this run writes, in the last folder. None may be the pin it reads, also not by a link.
+
+    Nor may a folder that this command makes be a link: it could lead to files of someone else.
+    """
+    for folder in folders:
+        if folder.is_symlink():
+            name = strip_controls(str(folder))
+            raise click.BadParameter(
+                f"The folder {name} is a link, so nothing is written there.", param_hint="--out"
+            )
+    card_file, page_file, pin_file = (folders[-1] / name for name in ("card.json", "card.html", "pin.json"))
     if pin is not None:
         if pin_file.exists() and pin_file.samefile(pin):
             # Never move the baseline: a drifted surface must not become the next anchor.
-            pin_file = directory / "pin.new.json"
-        files = (directory / "card.json", directory / "card.html", pin_file)
-        validate_artifact_paths([("--out", path) for path in files], [pin])
-    return directory / "card.json", directory / "card.html", pin_file
+            pin_file = folders[-1] / "pin.new.json"
+        validate_artifact_paths([("--out", path) for path in (card_file, page_file, pin_file)], [pin])
+    return card_file, page_file, pin_file
+
+
+def _put(path: Path, text: str) -> None:
+    """Replace a file by a new one. A link in its place goes away, and what it leads to stays as it is."""
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(16)}")
+    file = open(temporary, "x", encoding="utf-8")  # noqa: SIM115 - closed below, before it is moved
+    try:
+        with file:
+            file.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 @click.command("trust")
@@ -146,8 +170,9 @@ def trust(
     if checked.kind == "url":
         readable = urlsplit(readable).hostname or ""
     folder = f"{key_of(shown(readable))}-{target_digest(checked)[:16]}"
-    directory = out_dir or Path("mcp-audit-trust") / folder
-    card_file, page_file, pin_file = _outputs(directory, pin_path)
+    base = Path("mcp-audit-trust")
+    folders = [out_dir] if out_dir else [base, base / folder]
+    _outputs(folders, pin_path)
     options = TrustOptions(
         sandbox=SandboxConfig(
             binary=runtime,
@@ -179,17 +204,20 @@ def trust(
     card = result.card
     payload = card.model_dump_json(by_alias=True, indent=2)
     written: list[Path] = []
-    failure = None
+    failure, refused = None, False
     try:
-        directory.mkdir(parents=True, exist_ok=True)
-        _outputs(directory, pin_path)  # Again, because a link can have changed during the run.
+        # Again, because a link can have changed during the run.
+        card_file, page_file, pin_file = _outputs(folders, pin_path)
+        folders[-1].mkdir(parents=True, exist_ok=True)
         files = {card_file: payload + "\n", page_file: html(card)}
         if result.pin is not None:
             files[pin_file] = result.pin.model_dump_json(by_alias=True, indent=2) + "\n"
         for path, text in files.items():
-            path.write_text(text, encoding="utf-8")
+            _put(path, text)
             written.append(path)
-    except (OSError, click.BadParameter) as exc:
+    except click.BadParameter as exc:
+        failure, refused = f"Error: {exc.message}", True
+    except OSError as exc:
         failure = (
             f"Error: Not every file could be written ({type(exc).__name__}). Choose a folder with --out."
         )
@@ -203,4 +231,6 @@ def trust(
         click.echo(text.encode(encoding, "replace").decode(encoding))
     if failure:
         click.echo(failure, err=True)
+    if refused:
+        raise SystemExit(2)
     raise SystemExit(EXIT_CODES[card.verdict] or (3 if failure else 0))

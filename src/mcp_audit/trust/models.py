@@ -95,7 +95,7 @@ class NetworkEvent(BaseModel):
 
     def label(self) -> str:
         if self.kind == "dns":
-            return f"DNS lookup {self.host}"
+            return f"DNS lookup {self.host or 'unknown'}"
         if self.kind == "udp":
             return "UDP datagram (destination not recorded)"
         host = self.sni or self.http_host or self.host or self.ip or "unknown"
@@ -108,6 +108,7 @@ class Phase(BaseModel):
 
     name: str
     tool: str | None = None
+    arguments: None = None  # Always null: what a call was given is not kept. It is part of the format.
     is_error: bool | None = None
     error: str | None = None
     file_changes: list[FileChange] = Field(default_factory=list)

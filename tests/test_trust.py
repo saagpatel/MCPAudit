@@ -907,6 +907,32 @@ def test_missing_registry_status_is_unknown_not_fail() -> None:
     assert not any("status" in m.summary for m in card.mismatches)
 
 
+def test_an_attempt_without_a_name_is_shown() -> None:
+    log = '{"seq": 1, "kind": "dns", "name": "", "qtype": 2}'
+    phase = Phase(name="startup", network=parse_sink_log(log, 0)[0])
+    card = build_card(resolution(), observation([phase]), [], None)
+    assert card.verdict == "review" and "network: unknown (lookup)" in terminal(card)
+
+
+def test_a_late_name_completes_its_attempt() -> None:
+    connect = '{"seq": 1, "kind": "tcp", "conn": 1, "dst_ip": "192.0.2.1", "dst_port": 443}'
+    detail = '{"seq": 2, "kind": "tcp_detail", "conn": 1, "bytes": 9, "sni": "late.example.test"}'
+    opened: dict[int, NetworkEvent] = {}
+    first, last, _ = parse_sink_log(connect, 0, opened)
+    assert parse_sink_log(detail, last, opened)[0] == [] and hosts(first) == ["late.example.test:443"]
+
+
+async def test_a_list_of_changes_that_cannot_be_read_is_no_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    sandbox = fake_sandbox(monkeypatch, {"diff": [(0, "A /scratch/a\nb\n")]})
+    with pytest.raises(SandboxError, match="can't be read"):
+        await sandbox.snapshot()
+
+
+def test_a_card_keeps_the_shape_of_its_format() -> None:
+    card = build_card(resolution(), observation([Phase(name="startup")]), [], None)
+    assert json.loads(card.model_dump_json(by_alias=True))["observation"]["phases"][0]["arguments"] is None
+
+
 def test_shutdown_egress_wording() -> None:
     events = [NetworkEvent(kind="tcp", host="t.example.test", port=443)]
     card = build_card(resolution(), observation([Phase(name="shutdown", network=events)]), [], None)
@@ -921,7 +947,7 @@ async def test_installer_inputs_never_reach_the_run_image_env(monkeypatch: pytes
     meta = 'MCPAUDIT_META={"version": "1.2.3", "bin": "cli.js"}'
     sandbox = fake_sandbox(
         monkeypatch,
-        {"run": [(0, meta)], "commit": [(0, "a" * 64)], "image": [(0, "")]},
+        {"run": [(0, meta)], "commit": [(0, "a" * 64)], "image": [(0, "")], "inspect": [(0, "b" * 64)]},
     )
     prepared = await sandbox.prepare(PackageRef(registry_type="npm", identifier="notes-mcp", version="1.2.3"))
     assert prepared.command == ["/srv/node_modules/.bin/notes-mcp"] and prepared.version == "1.2.3"
