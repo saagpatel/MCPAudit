@@ -20,7 +20,7 @@ from mcp_audit.models import (
     ServerConfig,
     TransportType,
 )
-from mcp_audit.redaction import redact_text, redact_url
+from mcp_audit.redaction import redact_text, redact_url, report_path
 
 _CREDENTIAL_HEAVY_THRESHOLD = 3
 _REMOTE_URL = re.compile(r"https?://", re.IGNORECASE)
@@ -37,7 +37,7 @@ def duplicate_server_config_counts(servers: list[ServerConfig]) -> dict[str, int
 def _conflicting_scope_server_names(servers: list[ServerConfig]) -> dict[str, list[str]]:
     scopes_by_name: dict[str, set[str]] = {}
     for server in servers:
-        scope = "global" if server.project_path is None else f"project:{server.project_path}"
+        scope = "global" if server.project_path is None else f"project:{report_path(server.project_path)}"
         scopes_by_name.setdefault(server.name, set()).add(scope)
     return {
         name: sorted(scopes)
@@ -70,11 +70,11 @@ def config_health_findings(
                 severity=ConfigHealthSeverity.HIGH,
                 server_name=error.server_name,
                 summary=(
-                    f"Could not parse {error.client.value} config at {error.path}; "
+                    f"Could not parse {error.client.value} config at {report_path(error.path)}; "
                     f"servers defined there were not audited. {redact_text(error.reason)}"
                     if error.finding_type == "config_parse_failure"
                     else (
-                        f"Config diagnostic in {error.client.value} config at {error.path}. "
+                        f"Config diagnostic in {error.client.value} config at {report_path(error.path)}. "
                         f"{redact_text(error.reason)}"
                     )
                 ),

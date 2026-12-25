@@ -13,6 +13,7 @@ from mcp_audit.discovery._entry import parse_server_map
 from mcp_audit.discovery.base import ConfigParseError
 from mcp_audit.discovery.claude_code import parse_mapping
 from mcp_audit.models import ClientType, ScanWarning, ServerConfig
+from mcp_audit.redaction import report_path
 
 MAX_CONFIG_BYTES = 1_048_576
 MAX_DEPTH = 64
@@ -250,7 +251,7 @@ def review_sources(
                 sources.warnings.append(
                     ScanWarning(
                         code="review_source_skipped",
-                        message=f"Review source skipped: {path}: {reason}. "
+                        message=f"Review source skipped: {report_path(path)}: {reason}. "
                         "Review the source limits; this source was not audited.",
                         check="config_health",
                     )

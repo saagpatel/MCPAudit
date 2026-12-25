@@ -7,7 +7,6 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from mcp_audit.analyzer import PermissionAnalyzer
 from mcp_audit.coverage import missing_checks
@@ -56,6 +55,7 @@ from mcp_audit.models import (
     TrifectaSeverity,
 )
 from mcp_audit.normalize import render_invisibles
+from mcp_audit.redaction import report_path
 from mcp_audit.taxonomy import (
     ANNOTATION_CONTRADICTION,
     ARTIFACT_VERIFY_FINDINGS,
@@ -191,12 +191,10 @@ _ARTIFACT_VERIFY_RULE_DESCRIPTIONS = {
 def _artifact_uri(config_path: str | None) -> str:
     if not config_path:
         return "file:///unknown"
-    if "<redacted>@" in config_path:  # no longer a place to resolve from the working directory
-        return f"file:///{quote(config_path)}"
     path = Path(config_path)
     if not path.is_absolute():
         path = path.resolve()
-    return path.as_uri()
+    return Path(report_path(path)).as_uri()  # the working directory can hold a login too
 
 
 def _config_health_rule_id(finding_type: str) -> str:

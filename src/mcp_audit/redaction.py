@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Iterator
@@ -1383,7 +1382,7 @@ def _swallowed_delimiter_edits(
             yield min(anchors), token_ends[index], _REDACTED
 
 
-_SINGLE_SLASH_URL = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]+):/(?=[^/\n].*[@?#])")
+_SINGLE_SLASH_URL = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]{1,30}):/(?=[^/\n])")
 
 
 def redact_text(value: str) -> str:
@@ -1398,43 +1397,35 @@ def one_line(text: str) -> str:
     ``Path`` turns ``https://`` into ``https:/``, which would hide the user, query
     or fragment of a URL from the redaction.
     """
-    text = _SINGLE_SLASH_URL.sub(r"\1://", text)
+    last = max(map(text.rfind, "@?#"))
+    text = _SINGLE_SLASH_URL.sub(lambda url: f"{url[1]}://" if url.end() < last else url[0], text)
     return "".join(
         char if char.isprintable() else char.encode("unicode_escape").decode() for char in redact_text(text)
     )
 
 
-def _has_login(path: str) -> bool:
-    """Whether a path can hold a login such as ``user:password@``, also with an encoded colon."""
-    before = os.path.splitdrive(path.rpartition("@")[0])[1].lower()
-    return ":" in before or "%3a" in before
+_COLON = re.compile(":|%3a", re.IGNORECASE)
 
 
 def one_line_path(path: str | Path) -> str:
     """A path argument for one message line, without what can be a login before its last @."""
     text = str(path)
-    if "@" in text and (_has_login(text) or not os.path.lexists(text)):
+    login = _COLON.search(os.path.splitdrive(text.rpartition("@")[0])[1])
+    if "@" in text and (login or not os.path.lexists(text)):
         scheme = "https://" if text.startswith("https:/") else ""
         text = f"{scheme}{_REDACTED}@{text.rpartition('@')[2]}"
     return one_line(text)
 
 
 def report_path(path: str | Path) -> str:
-    """A config path for a report: exact, unless it can hold a login such as ``user:password@``."""
-    text = str(path)
-    return one_line_path(text) if _has_login(text) else text
-
-
-def paths_to_hide(paths: Iterable[str]) -> dict[str, str]:
-    """Each path that can hold a login, also as a suggested command quotes it, and how it is shown."""
-    found = sorted(set(filter(_has_login, paths)), key=len, reverse=True)
-    return {raw: report_path(path) for path in found for raw in (path, shlex.quote(path)[1:-1])}
-
-
-def hide_paths(text: str, hidden: dict[str, str]) -> str:
-    for raw, shown in hidden.items():
-        text = text.replace(raw, shown)
-    return text
+    """A path for a report: exact, but without a login such as ``user:password@`` in a folder name."""
+    parts = str(path).split("/")
+    for index, part in enumerate(parts):
+        before, at, after = part.rpartition("@")
+        colon = _COLON.search(before, len(os.path.splitdrive(before)[0]))
+        if at and colon and colon.end() < len(before):
+            parts[index] = f"{_REDACTED}@{after}"
+    return "/".join(parts)
 
 
 def one_line_error(exc: Exception, *paths: Path | None) -> str:
@@ -1742,21 +1733,12 @@ def redact_data(value: Any) -> Any:
     return redact_argv(value) if isinstance(value, list) else _redact_json(value)
 
 
-def _config_paths(model: BaseModel) -> Iterator[str]:
-    from mcp_audit.models import AuditReport
-
-    if isinstance(model, AuditReport):
-        for finding in model.config_health_findings:
-            yield from finding.config_paths
-        for audit in model.audits:
-            yield from (audit.server.config_path, audit.server.project_path or "")
-
-
 def redact_model(model: BaseModel, *, _typed: bool = False) -> dict[str, object]:
     """One structural pass over a typed report, preserving declared field names."""
     from mcp_audit.models import (
         AuditReport,
         NonToolRisk,
+        ReviewActionDisplay,
         RiskScore,
         ServerAudit,
         ServerConfig,
@@ -1767,19 +1749,13 @@ def redact_model(model: BaseModel, *, _typed: bool = False) -> dict[str, object]
     if _typed and isinstance(model, AuditReport):
         model.ensure_review_summary()
 
-    # Reports get paths without logins here; the scanned model keeps the real ones.
-    hidden = paths_to_hide(_config_paths(model))
-
-    def clean(text: str) -> str:
-        return _redact_text(hide_paths(text, hidden))
-
     @lru_cache(maxsize=4096)
     def cached_argv(args: tuple[str, ...]) -> tuple[object, ...]:
         return tuple(redact_argv(list(args)))
 
     def walk(source: object, data: object) -> object:
         if isinstance(data, str):
-            return cached(data) if len(data) <= 1024 else clean(data)
+            return cached(data) if len(data) <= 1024 else _redact_text(data)
         if _typed and type(data) is RiskScore:
             # Validated risk dimensions are scalars; none can carry display text.
             assert isinstance(data, RiskScore)
@@ -1807,14 +1783,18 @@ def redact_model(model: BaseModel, *, _typed: bool = False) -> dict[str, object]
                         data[key] = redact_url(item)
                     elif key == "config_pointer":
                         data[key] = _redact_config_pointer(item)
+                    elif is_config and key in ("config_path", "project_path"):
+                        data[key] = redact_text(report_path(item))
                     else:
-                        data[key] = cached(item) if len(item) <= 1024 else clean(item)
+                        data[key] = cached(item) if len(item) <= 1024 else _redact_text(item)
                     continue
                 if isinstance(item, list) and not item:
                     if _typed:
                         data[key] = []
                     continue
-                if is_config and key == "args" and isinstance(item, list):
+                if key == "config_paths" or (key == "sources" and isinstance(source, ReviewActionDisplay)):
+                    data[key] = [redact_text(report_path(path)) for path in item]
+                elif is_config and key == "args" and isinstance(item, list):
                     assert isinstance(source, ServerConfig)
                     # Copy the cached result: sibling reports must not share lists.
                     data[key] = list(cached_argv(tuple(source.args)))
@@ -1854,7 +1834,7 @@ def redact_model(model: BaseModel, *, _typed: bool = False) -> dict[str, object]
 
     # Repeated schema words and evidence are common in large fleets. The cache
     # belongs to this operation, so raw credential-bearing text is not retained.
-    cached = lru_cache(maxsize=4096)(clean)
+    cached = lru_cache(maxsize=4096)(_redact_text)
     token = _REPORT_REDACTOR.set(cached)
     try:
         data = walk(model, model if _typed else model.model_dump(mode="json"))
@@ -1866,13 +1846,12 @@ def redact_model(model: BaseModel, *, _typed: bool = False) -> dict[str, object]
     return data
 
 
-# A project key such as user:password@host/x; one with a scheme is left to redact_text().
-_PROJECT_LOGIN = re.compile(r"^/projects/(?![^/]*:~1|[A-Za-z]:\\)[^/]*:[^/]*@")
-
-
 def _redact_config_pointer(pointer: str) -> str:
     """Redact credentials inside each JSON Pointer token, which ``~1`` escaping hides."""
-    pointer = _PROJECT_LOGIN.sub(f"/projects/{_REDACTED}@", pointer)
+    if pointer.startswith("/projects/"):
+        head, project, *rest = pointer[1:].split("/")
+        project = report_path(project.replace("~1", "/").replace("~0", "~"))
+        pointer = "/" + "/".join((head, project.replace("~", "~0").replace("/", "~1"), *rest))
     if "~" not in pointer and _argv_safe_ascii(pointer):
         # With no escaped delimiters, every token is a safe ASCII substring.
         return pointer
