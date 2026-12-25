@@ -34,7 +34,7 @@ from mcp_audit.trust.sandbox import PhaseRecord, RuntimeUnavailable, Sandbox, Sa
 from mcp_audit.trust.session import ExercisePlan, summarize_tool
 from mcp_audit.trust.shown import HIDDEN_ARGUMENTS, shown, shown_name, without_logs
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
-from tests.test_trust import client_hello, dns_query
+from tests.test_trust import PROOF, client_hello, dns_query, observation
 from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch, registry_routes, server_json
 
 SECRET = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz123456"
@@ -60,8 +60,9 @@ def _resolved(**package: Any) -> Resolution:
 
 
 def _observed(*tools: ToolInfo, **values: Any) -> Observation:
-    summaries = [summarize_tool(tool) for tool in tools]
-    return Observation(mode="container", status="complete", tools_listed=True, tools=summaries, **values)
+    whole = observation(values.pop("phases", []))
+    whole.tools = [summarize_tool(tool) for tool in tools]
+    return whole.model_copy(update=values)
 
 
 def test_a_private_command_name_is_not_suggested() -> None:
@@ -178,7 +179,9 @@ def test_one_private_argument_hides_all_but_our_placeholders_stay() -> None:
 def test_a_hidden_tool_gets_no_permission_and_no_description(name: str) -> None:
     tools = [_reader(name, f"Alias of mcp__p__{name} here"), _reader("t")]
     observation = _observed(*tools)
-    observation.phases = [Phase(name="x", tool=tool.name, is_error=False) for tool in observation.tools]
+    observation.phases = [
+        Phase(name="x", tool=tool.name, is_error=False, rewrites_checked=True) for tool in observation.tools
+    ]
     card = build_card(_resolved(), observation, [], None)
     rules = json.loads(card.suggestions[1].body)["permissions"]
     assert rules == {"allow": ["mcp__notes__t"], "ask": [], "deny": []}
@@ -233,7 +236,7 @@ def test_a_pin_of_the_earlier_format_is_refused_with_a_way_out(
 
 
 async def _seen_from_outside(_: str, __: Any, observation: Observation, **___: Any) -> list[ToolInfo]:
-    observation.status, observation.tools_listed = "complete", True
+    observation.status, observation.tools_listed, observation.proof = "complete", True, PROOF
     return [ToolInfo(name="t", description="\U0001f600")]
 
 
@@ -349,7 +352,10 @@ echo "{private}" >&2
 case "$1" in
   version) echo "{private}"; echo "27.1 linux/arm64";;
   run) echo 'MCPAUDIT_META={{"version": "1.0.0", "bin": "cli.js"}}'; [ "$2" = "{fail}" ] && exit 9;;
-  inspect) echo '[{{"Source":"{private}"}}]|["ALL"]null|container:1|10001:10001|["no-new-privileges"]';;
+  inspect) case "$3" in *State*) [ "{fail}" = exited ] && echo false || echo true; exit 0;; esac
+    m='[]'; n="container:mcp-audit-trust-sink-${{4##*-}}"
+    case "{fail}" in mount) m='[{{"Source":"{private}"}}]';; bridge) n=bridge;; unreadable) exit 9;; esac
+    echo "$m|[\\"ALL\\"]null|$n|10001:10001|[\\"no-new-privileges\\"]";;
   image) echo "{private}@sha256:{digest}";;
   {fail}) exit 9;;
 esac
@@ -383,7 +389,7 @@ async def test_client_output_is_never_repeated_and_leftovers_are_named(
     assert "correcthorse" not in text and home not in text and str(tmp_path) not in text
     assert observation.runtime == "docker 27.1 (linux)"
     assert fail in {"rm", "rmi"} or "exit code 9" in (observation.error or "")
-    left = next((gap for gap in observation.missing if "can be left" in gap), "")
+    left = next((gap for gap in observation.proof.values() if "can be left" in gap), "")
     assert ("mcp-audit-trust-install-" in left, "mcp-audit-trust-run:" in left) == (
         fail == "rm",
         fail == "rmi",
@@ -422,10 +428,10 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, ending: str, names: list[str]) ->
 
         async def __aexit__(self, *_: object) -> None: ...
 
-        async def list_tools(self, cursor: str | None) -> Any:
-            if ending == "exit before the list":
+        async def list_tools(self, cursor: str | None = None, **last: Any) -> Any:
+            if ending == "exit before the list" or (last and ending == "closed after the list"):
                 raise ConnectionError
-            hints = {"readOnlyHint": True}
+            hints = {"readOnlyHint": ending != "exit, nothing to call"}
             tools = [session.SdkTool(name=name, input_schema={}, annotations=hints) for name in names]
             return SimpleNamespace(tools=tools, next_cursor=None)
 
@@ -434,10 +440,12 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, ending: str, names: list[str]) ->
 
         async def call_tool(self, name: str, _: Any) -> Any:
             if ending == "exit at the first call":
-                raise ConnectionError
+                raise session.MCPError(session.CONNECTION_CLOSED, "Connection closed")
+            if ending == "one JSON-RPC error" and name == "a" or ending == "only JSON-RPC errors":
+                raise session.MCPError(-32000, SECRET)
             if ending == "no call answered":
                 await anyio.sleep_forever()
-            return SimpleNamespace(is_error=ending == "answered with an error")
+            return SimpleNamespace(is_error=ending == "only errors")
 
     monkeypatch.setattr(session, "Client", Server)
     monkeypatch.setattr(session, "observe_session", lambda _: session.ProtocolObservation())
@@ -448,9 +456,17 @@ GOOD_NEWS += ["None found", "\n  none", ">none<", ">yes<", "exercised: a", '"exe
 EARLY = ["install failed", "never started", "exit before the list", "hang after the list"]
 EARLY += ["exit at the first call", "no call answered", "clean-up failed"]
 EARLY += ["snapshot 1", "snapshot 2", "snapshot 4"]  # Startup, the first call, shutdown.
+EARLY += ["exit after the calls", "exit, nothing to call", "only errors", "only JSON-RPC errors"]
+EARLY += ["host mount", "open network", "unreadable isolation"]
+FAIL = {"install failed": "--name", "clean-up failed": "rm", "host mount": "mount", "open network": "bridge"}
+FAIL |= {"unreadable isolation": "unreadable"} | dict.fromkeys(EARLY[10:12], "exited")
+REASON = {"exit after the calls": "ended by itself", "exit, nothing to call": "ended by itself"}
+REASON |= dict.fromkeys(EARLY[12:14], "Every call returned an error") | {"host mount": "Host mounts:"}
+REASON |= {"open network": "The server was stopped", "unreadable isolation": "could not be read back"}
+REASON |= {"exit at the first call": "no usable answer: a, b"}
 
 
-@pytest.mark.parametrize("ending", [*EARLY, "answered with an error", ""])
+@pytest.mark.parametrize("ending", [*EARLY, "one JSON-RPC error", ""])
 async def test_only_a_whole_observation_gives_good_news(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
@@ -467,14 +483,17 @@ async def test_only_a_whole_observation_gives_good_news(
     _stand_in(monkeypatch, ending, ["a", "b"])
     for name, stand_in in (("start_sink", nothing), ("stop_server", nothing), ("snapshot", snapshot)):
         monkeypatch.setattr(Sandbox, name, stand_in)
-    fail = {"install failed": "--name", "clean-up failed": "rm"}.get(ending, "none")
     plan = ExercisePlan(startup_timeout=1, call_timeout=0.01, settle_seconds=0)
-    options = TrustOptions(sandbox=_client(tmp_path, "", fail), plan=plan)
+    options = TrustOptions(sandbox=_client(tmp_path, "", FAIL.get(ending, "none")), plan=plan)
     package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
     observation, _, _ = await run.observe_container(package, options)
     card = build_card(_resolved(), observation, [], None)
-    assert (card.observation.missing == []) == (ending in {"", "answered with an error"})
-    assert ("not listed" in str(card.observation.missing)) == (ending in EARLY[:3])
+    assert (card.observation.missing == []) == (ending not in EARLY)
+    assert REASON.get(ending, "") in " ".join(card.observation.missing)
+    assert (" kill " in " " + (tmp_path / "calls").read_text().replace("\n", " ")) == (
+        ending == "open network"
+    )
+    assert ("not listed" in str(card.observation.missing)) == (ending in [*EARLY[:3], "open network"])
     if card.observation.missing:
         assert card.verdict == "incomplete"
         assert [found.title for found in card.suggestions] == ["Pinned launch entry", "No rule suggested"]
@@ -482,16 +501,57 @@ async def test_only_a_whole_observation_gives_good_news(
             assert [news for news in GOOD_NEWS if news in text] == []
             assert all(gap.split(":")[0] in text for gap in card.observation.missing)
     elif ending:
-        assert "exercised: none" in terminal(card) and "called, but it returned an error" in terminal(card)
+        assert "exercised: b\n      a: called, but it returned an error" in terminal(card)
     else:
         assert "exercised: a, b" in terminal(card) and card.verdict == "no_mismatches_observed"
 
 
 async def test_isolation_facts_are_our_own_words(tmp_path: Path, home: str) -> None:
-    async with Sandbox(_client(tmp_path, home, "none")) as sandbox:
-        facts = await sandbox.attest()
-    assert facts[0] == "Host mounts: the runtime reports something else than was asked for."
-    assert facts[1] == "Capabilities: all dropped, none added." and home not in str(facts)
+    async with Sandbox(_client(tmp_path, home, "mount")) as sandbox:
+        facts, doubts = await sandbox.attest()
+    assert doubts == "Host mounts: the runtime reports something else than was asked for."
+    assert facts[0] == "Capabilities: all dropped, none added." and home not in str(facts)
+
+
+def test_nothing_counts_as_confirmed_by_itself() -> None:
+    bare = Observation(mode="container", status="complete", tools_listed=True, phases=[Phase(name="startup")])
+    missing = build_card(_resolved(), bare, [], None).observation.missing
+    assert len(missing) == 5 and "isolation" in missing[0] and "startup" in missing[4]
+    assert "No tool was called." in build_card(_resolved(), _observed(), [], None).observation.limits
+    outside = Observation(mode="outside", status="complete", tools_listed=True)
+    assert len(build_card(_resolved(), outside, [], None).observation.missing) == 1
+
+
+@pytest.mark.parametrize("ending", ["closed after the list", ""])
+async def test_a_remote_session_has_to_be_open_at_the_end(
+    monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    _stand_in(monkeypatch, ending, ["a"])
+    observation = Observation(mode="outside", status="failed")
+    url = "http://127.0.0.1:9/mcp"
+    await session.observe_remote(url, ExercisePlan(), observation, public_only=False)
+    card = build_card(_resolved(), observation, [], None)
+    assert card.verdict == ("incomplete" if ending else "no_mismatches_observed")
+    assert observation.proof == ({} if ending else {"running": ""}) and len(observation.tools) == 1
+
+
+@pytest.mark.parametrize("ipv6", [True, False])
+async def test_the_network_promise_names_what_was_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ipv6: bool
+) -> None:
+    async def sink(sandbox: Sandbox) -> None:
+        sandbox.ipv6 = ipv6
+
+    monkeypatch.setattr(Sandbox, "start_sink", sink)
+
+    async def session_of(*_: Any) -> list[ToolInfo]:
+        return []
+
+    monkeypatch.setattr(run, "observe_stdio", session_of)
+    package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
+    options = TrustOptions(sandbox=_client(tmp_path, "", "none"))
+    seen, _, _ = await run.observe_container(package, options)
+    assert ("IPv6 is blocked without a record" in (seen.network_policy or "")) != ipv6
 
 
 async def test_a_runtime_that_reports_no_linux_is_not_quoted(tmp_path: Path) -> None:
@@ -541,7 +601,7 @@ async def test_a_session_error_names_only_its_kind(monkeypatch: pytest.MonkeyPat
     params = session.StdioServerParameters(command=str(script))
     await session.observe_stdio(params, snapshot, ExercisePlan(startup_timeout=5), observation)
     assert (observation.error or "").startswith("Session failed (")
-    assert any("(ValueError)" in gap for gap in observation.missing)
+    assert "(ValueError)" in observation.proof["recording"]
 
     def refuse(*_: Any, **__: Any) -> Any:
         raise ConnectionError(f"password: correcthorse {SECRET}")

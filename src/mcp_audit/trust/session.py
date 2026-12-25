@@ -13,10 +13,10 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 import anyio
-from mcp import Client
+from mcp import Client, MCPError
 from mcp.client.stdio import StdioServerParameters
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import Implementation
+from mcp.types import CONNECTION_CLOSED, REQUEST_TIMEOUT, Implementation
 from mcp.types import Tool as SdkTool
 
 from mcp_audit import __version__
@@ -253,6 +253,7 @@ async def observe_stdio(
     plan: ExercisePlan,
     observation: Observation,
     after_start: Callable[[], Awaitable[None]] | None = None,
+    before_end: Callable[[], Awaitable[None]] | None = None,
 ) -> list[ToolInfo]:
     """Run one session: startup, listing, read-only-safe calls. Phases attribute effects in time."""
     capture = ProtocolCapture(ProtocolObservation())
@@ -270,6 +271,8 @@ async def observe_stdio(
                         await _inspect(client, observation, tools)
                     await _record(observation, Phase(name="startup"), snapshot, plan.settle_seconds)
                     await _exercise(client, tools, plan, observation, snapshot)
+                    if before_end is not None:
+                        await before_end()
             observation.status = "complete"
         except Exception as exc:  # noqa: BLE001 - every failure becomes card evidence
             observation.status = "partial" if observation.tools_listed else "failed"
@@ -280,7 +283,7 @@ async def observe_stdio(
                 except Exception as record_error:  # noqa: BLE001 - the session error already explains it
                     known = isinstance(record_error, SandboxError)
                     reason = str(record_error) if known else type(record_error).__name__
-                    observation.missing.append(f"Startup effects could not be recorded ({reason}).")
+                    observation.proof["recording"] = f"Startup effects could not be recorded ({reason})."
     return tools
 
 
@@ -305,6 +308,13 @@ async def _exercise(
             summary.exercised = not phase.is_error
         except TimeoutError:
             phase.error = f"no response within {plan.call_timeout:.0f}s"
+        except MCPError as exc:
+            # Servers use the first code for errors of their own, too; the SDK always sends this text.
+            closed = exc.code == CONNECTION_CLOSED and exc.message == "Connection closed"
+            if closed or exc.code == REQUEST_TIMEOUT:
+                phase.error = "connection closed or timed out"
+            else:
+                phase.is_error = True  # An error is an answer, too.
         except Exception as exc:  # noqa: BLE001 - recorded on the phase
             phase.error = type(exc).__name__
         if not summary.exercised:
@@ -354,6 +364,8 @@ async def observe_remote(
                 ) as client,
             ):
                 await _inspect(client, observation, tools)
+                await client.list_tools(cache_mode="bypass")
+                observation.proof["running"] = ""  # The session was still open at the end.
         observation.status = "complete"
     except Exception as exc:  # noqa: BLE001 - recorded on the card
         leaves = _leaves(exc)

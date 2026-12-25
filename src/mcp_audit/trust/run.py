@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 from dataclasses import dataclass, field
+from functools import partial
 from urllib.parse import urlsplit
 
 import anyio
@@ -17,8 +18,8 @@ from mcp_audit.trust.session import NOT_PUBLIC, ExercisePlan, observe_remote, ob
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 
 SINKHOLE_POLICY = (
-    "sinkhole: DNS is answered with placeholder addresses and every TCP connection and UDP datagram "
-    "is captured inside the sandbox; nothing leaves it"
+    "sinkhole: DNS is answered with placeholder addresses and every {ipv4}TCP connection "
+    "and UDP datagram is captured inside the sandbox{ipv6}; nothing leaves it"
 )
 CONTAINER_LIMITS = (
     "File reads are not recorded; writes are measured against the freshly installed image.",
@@ -81,7 +82,7 @@ async def observe_container(
         "with install scripts and source builds "
         + ("enabled." if options.sandbox.allow_install_scripts else "disabled.")
     )
-    async with Sandbox(options.sandbox, observation.missing.append) as sandbox:
+    async with Sandbox(options.sandbox, partial(observation.proof.__setitem__, "clean-up")) as sandbox:
         observation.runtime = sandbox.runtime
         try:
             prepared = await sandbox.prepare(package)
@@ -102,17 +103,26 @@ async def observe_container(
                 f" ({prepared.base_digest})" if prepared.base_digest else ""
             )
             await sandbox.start_sink()
-            observation.network_policy = SINKHOLE_POLICY
+            only = {"ipv4": "", "ipv6": ""}
+            if not sandbox.ipv6:
+                only = {"ipv4": "IPv4 ", "ipv6": ", and IPv6 is blocked without a record"}
+            observation.network_policy = SINKHOLE_POLICY.format(**only)
         except SandboxError as exc:
             observation.error = str(exc)
             observation.limits.insert(0, install)
             return observation, tools, command
 
         async def attest() -> None:
-            observation.sandbox = await sandbox.attest()
+            observation.sandbox, observation.proof["isolation"] = await sandbox.attest()
+            if sandbox.stopped_early:
+                raise SandboxError("The server was not in the closed network.")
+
+        async def before_end() -> None:
+            ended = "The server ended by itself, so it was not observed to the end."
+            observation.proof["running"] = "" if await sandbox.running() else ended
 
         params = sandbox.server_parameters(prepared, package.arguments, env)
-        tools = await observe_stdio(params, sandbox.snapshot, options.plan, observation, attest)
+        tools = await observe_stdio(params, sandbox.snapshot, options.plan, observation, attest, before_end)
         observation.limits[:0] = [install, *CONTAINER_LIMITS]
         try:
             await sandbox.stop_server()
@@ -126,8 +136,9 @@ async def observe_container(
                     rewrites_checked=record.rewrites_checked,
                 )
             )
+            observation.proof.setdefault("recording", "")
         except SandboxError as exc:
-            observation.missing.append(f"Shutdown was not recorded: {exc}")
+            observation.proof["recording"] = f"Shutdown was not recorded: {exc}"
         if not sandbox.ipv6:
             observation.limits.append("IPv6 attempts were blocked but not recorded.")
     return observation, tools, command

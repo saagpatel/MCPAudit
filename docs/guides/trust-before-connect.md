@@ -169,10 +169,14 @@ pin before you share it.
   without its description, and gets no suggested permission.
 - A tool whose name has other characters than `A-Z a-z 0-9 _ . -` gets no suggested
   permission, because `*` could stand for every tool. The card names it.
-- Good news needs a whole observation: the server ran and listed its tools, every call
-  was answered, and recording and clean-up worked to the end. Otherwise the card says what
-  is missing, suggests no rules and never ends with `no_mismatches_observed`.
-- A call that returned an error was answered, but doesn't count as exercised.
+- Good news needs a whole observation: the container runtime confirmed the isolation, the
+  server listed its tools, answered every call and still ran at the end, and recording and
+  clean-up worked. For a remote server the session was still open at the end. Otherwise the
+  card says what is missing, suggests no rules and never ends with `no_mismatches_observed`.
+- If the runtime reports another network than the closed one, the server is stopped at
+  once. This is read right after the start, so it can have run for a moment.
+- A call that returned an error was answered, but doesn't count as exercised. If every
+  call returned an error, the observation is not whole.
 - If the server didn't list its tools or lists a tool name twice, there is no pin.
 - If one declared argument can't be shown, the suggested launch entry has
   `<hidden arguments>` instead of all of them.

@@ -17,6 +17,7 @@ from mcp_audit.trust.models import (
     Observation,
     Phase,
     PinnedTool,
+    Proof,
     Resolution,
     Severity,
     Suggestion,
@@ -192,15 +193,35 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
     return found
 
 
+_NEEDED: dict[Proof, str] = {
+    "isolation": "The runtime did not confirm the isolation of the server.",
+    "running": "Nothing confirmed that the server still ran at the end.",
+    "recording": "Recording was not confirmed up to the end.",
+    "clean-up": "The clean-up was not confirmed.",
+}
+
+
 def settle(observation: Observation) -> None:
-    """Decide in one place whether the observation is whole; without that there is no good news."""
-    missing = observation.missing
+    """Decide in one place whether the observation is whole; without that there is no good news.
+
+    Everything it reads starts out as not confirmed: status, tools_listed, proof, and in each
+    phase is_error and rewrites_checked.
+    """
+    # From outside there is no container to confirm, only the open session.
+    needed = _NEEDED if observation.mode == "container" else {"running": _NEEDED["running"]}
+    missing = observation.missing = []
     if not observation.tools_listed:
         missing.append("The server did not run, or its tools were not listed.")
     elif observation.status != "complete":
         missing.append("The session ended before everything was observed.")
-    if silent := [phase.tool for phase in observation.phases if phase.tool and phase.is_error is None]:
-        missing.append(f"These calls got no answer: {', '.join(silent)}.")
+    missing += filter(None, (observation.proof.get(key, text) for key, text in needed.items()))
+    calls = [phase for phase in observation.phases if phase.tool]
+    if silent := [phase.tool or "" for phase in calls if phase.is_error is None]:
+        missing.append(f"These calls got no usable answer: {', '.join(silent)}.")
+    elif calls and all(phase.is_error for phase in calls):
+        missing.append("Every call returned an error.")
+    elif not calls and observation.mode == "container" and observation.tools_listed:
+        observation.limits.append("No tool was called.")
     # A rewrite during shutdown is never seen; the limits say so.
     unchecked = [p.name for p in observation.phases if not p.rewrites_checked and p.name != "shutdown"]
     if unchecked:

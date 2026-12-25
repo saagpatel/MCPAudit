@@ -29,6 +29,7 @@ from mcp_audit.trust.models import (
     Observation,
     PackageRef,
     Phase,
+    Proof,
     Resolution,
     ToolSummary,
 )
@@ -258,10 +259,16 @@ def resolution() -> Resolution:
     )
 
 
+PROOF: dict[Proof, str] = {"isolation": "", "running": "", "recording": "", "clean-up": ""}
+
+
 def observation(phases: list[Phase], read_only: bool = True) -> Observation:
+    for phase in phases:
+        phase.rewrites_checked = phase.rewrites_checked or "rewrites_checked" not in phase.model_fields_set
     return Observation(
         mode="container",
         status="complete",
+        proof=PROOF,
         tools_listed=True,
         tools=[
             ToolSummary(name="list_notes", read_only_hint=read_only, exercised=True),
@@ -328,7 +335,9 @@ def test_remote_card_says_outside_only() -> None:
         kind="url",
         remote=RemoteRef(type="x", url="https://mcp.example.com/mcp"),
     )
-    obs = Observation(mode="outside", status="complete", tools_listed=True, limits=list(REMOTE_LIMITS))
+    obs = Observation(
+        mode="outside", status="complete", proof=PROOF, tools_listed=True, limits=list(REMOTE_LIMITS)
+    )
     card = build_card(res, obs, [], None)
     assert "from outside" in card.headline
     assert "observed from outside only" in terminal(card)
@@ -924,7 +933,7 @@ async def test_installer_inputs_never_reach_the_run_image_env(monkeypatch: pytes
 
 async def test_unparsable_attestation_does_not_fail_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
     sandbox = fake_sandbox(monkeypatch, {"inspect": [(0, "unexpected")]})
-    assert await sandbox.attest() == ["Server container settings could not be parsed."]
+    assert await sandbox.attest() == ([], "The isolation settings could not be parsed.")
 
 
 def test_pin_from_another_server_is_not_compared() -> None:
@@ -939,7 +948,9 @@ def test_remote_egress_line_uses_the_endpoint_port() -> None:
     from mcp_audit.trust.models import RemoteRef
 
     res = Resolution(input="x", kind="url", remote=RemoteRef(type="x", url="http://127.0.0.1:8080/mcp"))
-    card = build_card(res, Observation(mode="outside", status="complete", tools_listed=True), [], None)
+    card = build_card(
+        res, Observation(mode="outside", status="complete", proof=PROOF, tools_listed=True), [], None
+    )
     egress = next(s for s in card.suggestions if s.title == "Network egress").body
     assert egress.startswith("allow 127.0.0.1:8080")
 

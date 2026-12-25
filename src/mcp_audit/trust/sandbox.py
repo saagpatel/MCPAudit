@@ -307,9 +307,9 @@ def sink_context(agent_source: bytes, base_image: str) -> tuple[bytes, str]:
 class Sandbox:
     """One run's containers. Use as an async context manager; exit removes everything it made."""
 
-    def __init__(self, config: SandboxConfig, note: Callable[[str], None] = lambda _: None) -> None:
+    def __init__(self, config: SandboxConfig, cleaned_up: Callable[[str], None] = lambda _: None) -> None:
         self.config = config
-        self.note = note  # Takes what has to be said about the clean-up.
+        self.cleaned_up = cleaned_up  # Called with "" or with what can be left.
         self.name = Path(config.binary).name
         resolved = shutil.which(config.binary)
         if resolved is None:
@@ -321,6 +321,8 @@ class Sandbox:
         self.server = f"mcp-audit-trust-server-{run_id}"
         self.installer = f"mcp-audit-trust-install-{run_id}"
         self.image = f"mcp-audit-trust-run:{run_id}"
+        self.sink_id: str | None = None
+        self.stopped_early = False  # Because the server was not in the closed network.
         self.runtime: str | None = None
         self.ipv6 = False
         self._seen = _Seen()
@@ -366,8 +368,8 @@ class Sandbox:
                     await self.docker(verb, "-f", name)
                 except SandboxError:
                     left.append(name)
-        if left:
-            self.note(f"Cleaning up failed, so these can be left: {', '.join(left)}. They carry {LABEL}.")
+        text = f"Cleaning up failed, so these can be left: {', '.join(left)}. They carry {LABEL}."
+        self.cleaned_up(text if left else "")
 
     async def prepare(self, package: PackageRef) -> Prepared:
         """Install the package into a fresh container and commit it as the run image."""
@@ -482,7 +484,7 @@ class Sandbox:
                 "build", "--quiet", *_NO_PROXY_BUILD_ARGS, "--tag", tag, "-", input=context, timeout=300
             )
         self._made.insert(0, ("rm", self.sink))
-        await self.docker(
+        started = await self.docker(
             "run",
             "--detach",
             "--name",
@@ -506,6 +508,7 @@ class Sandbox:
             *_NO_PROXY_ENV,
             tag,
         )
+        self.sink_id = (started.stdout.decode("utf-8", "replace").split() or [""])[-1]
         with anyio.move_on_after(20):
             while True:
                 logs = await self.docker("logs", self.sink, check=False)
@@ -555,24 +558,34 @@ class Sandbox:
         docker_args += ["--entrypoint", prepared.command[0], prepared.image, *prepared.command[1:], *args]
         return StdioServerParameters(command=self.binary, args=docker_args, env=self.env)
 
-    async def attest(self) -> list[str]:
-        """Read back the server container's isolation settings from the runtime."""
+    async def attest(self) -> tuple[list[str], str]:
+        """The server container's isolation as the runtime reports it: the facts, and what isn't confirmed.
+
+        A server that is not in the closed network is stopped at once.
+        """
         asked = "|".join(template for template, _, _ in _ISOLATION.values())
         result = await self.docker("inspect", "--format", asked, self.server, check=False)
         if result.returncode != 0:
-            return ["Server container settings could not be read back."]
+            return [], "The isolation settings could not be read back."
         parts = result.stdout.decode("utf-8", "replace").strip().split("|")
         if len(parts) != len(_ISOLATION):
-            return ["Server container settings could not be parsed."]
-        facts = []
+            return [], "The isolation settings could not be parsed."
+        facts, doubts = [], []
         for part, (label, (_, wanted, text)) in zip(parts, _ISOLATION.items(), strict=True):
-            as_asked = part.startswith("container:") if wanted is None else part in wanted
-            facts.append(
-                f"{label}: {text}."
-                if as_asked
-                else f"{label}: the runtime reports something else than was asked for."
-            )
-        return facts
+            if part in (wanted or {f"container:{self.sink}", f"container:{self.sink_id}"}):
+                facts.append(f"{label}: {text}.")
+                continue
+            doubts.append(f"{label}: the runtime reports something else than was asked for.")
+            if wanted is None:
+                self.stopped_early = True
+                await self.docker("kill", self.server, check=False)
+                doubts.append("The server was stopped, because its network was not the closed one.")
+        return facts, " ".join(doubts)
+
+    async def running(self) -> bool:
+        """Whether the server still runs; a server that ended early was not observed to the end."""
+        state = await self.docker("inspect", "--format", "{{.State.Running}}", self.server, check=False)
+        return state.returncode == 0 and state.stdout.strip() == b"true"
 
     async def snapshot(self) -> PhaseRecord:
         """Changes and egress attempts since the previous snapshot.
