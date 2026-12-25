@@ -118,7 +118,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v6
-  - uses: saagpatel/MCPAudit@v3.0.0
+  - uses: saagpatel/MCPAudit@v4.0.0
     with:
       args: --inject-check --ssrf-check --trifecta-check
       # sarif defaults to mcp-audit.sarif and uploads to code scanning
@@ -152,7 +152,7 @@ spawns or connects to servers). Published 2.11 refs retain the legacy entry:
 ```yaml
 repos:
   - repo: https://github.com/saagpatel/MCPAudit
-    rev: v3.0.0
+    rev: v4.0.0
     hooks:
       - id: mcp-audit
 ```

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [4.0.0] - Unreleased
+## [4.0.0] - 2026-12-25
 
 ### Read this first: `serve` lookup tools no longer connect on their own
 
@@ -206,20 +206,24 @@ before. Report fields, exit codes and `schema_version` do not change.
 
 ### Release boundary details
 
-Release status: candidate
-Publication decision: NO-GO
+Release status: approved
+Publication decision: GO
 
-MCPAudit 4.0.0 is a candidate for review and CI validation only. This source
-state does not authorize tagging, publication, Registry mutation, deployment,
-or claims of downstream adoption. The release-state flip belongs in a separate
-reviewed PR after the candidate lands.
+MCPAudit 4.0.0 makes the eight connecting `serve` lookup tools static by
+default, adds the experimental `check --canary-observe`, and fixes detector and
+package-check edge cases. This document authorizes the
+exact release-state source for review and publication gating; tag, GitHub
+Release, all three PyPI projects (`mcp-audits`, `mcp-audits-labs`,
+`mcp-audits-proof`), MCP Registry, runtime, deployment, adoption, and
+user-acceptance claims still require their own live readbacks.
 
-Package and lock metadata name 4.0.0 for all three lockstep distributions
-(`mcp-audits`, `mcp-audits-labs`, `mcp-audits-proof`). Published-version
-metadata, the Registry descriptor, Action examples, and pre-commit examples
-remain at 3.0.0. Retain `mcp-audits==3.0.0` as the rollback pin and verify
-installed command identity after rollback. Source metadata and local tests are
-not publication readback.
+Release metadata for all three distributions, the Registry descriptor, Action
+examples, pre-commit example, and `docs/release-state.json` identify 4.0.0.
+Until publication completes, those source references are proposed release
+identities rather than proof that any public artifact or Registry entry exists.
+Retain `mcp-audits==3.0.0` as the rollback pin and verify installed command
+identity after rollback. If labs or Proof were installed, uninstall them before
+installing the pin.
 
 ## [3.0.0] - 2026-11-01
 
@@ -3124,8 +3128,8 @@ real workstations; API surface may still shift before the `1.0.0` stable cut.
 - Risk score output with pass/warn/fail thresholds
 - `mcp-audit` CLI entry point
 
-[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...HEAD
-[4.0.0]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...v4.0.0
 [3.0.0]: https://github.com/saagpatel/MCPAudit/compare/v2.12.0...v3.0.0
 [2.12.0]: https://github.com/saagpatel/MCPAudit/compare/v2.11.0...v2.12.0
 [2.11.0]: https://github.com/saagpatel/MCPAudit/compare/v2.10.1...v2.11.0
