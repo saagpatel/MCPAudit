@@ -23,9 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or use one config only, with a pin file of its own: `--config FILE --config-only
   --pin-file PINS`. `pin --clear NAME`, `--status` and the key commands still work. One
   rejected entry, such as one with an unsupported `type`, takes out only its own name.
-- `pin --config FILE --config-only` keeps an existing pin that was made for a server with
-  another launch command or address, because it does not see the other configs. Review it
-  with `pin --refresh NAME`, or use a separate `--pin-file`.
+- `pin --config-only` adds new names and never replaces an existing pin, because it does not
+  see the other configs. Update one with `pin --refresh NAME --apply` and the same options,
+  or use a separate `--pin-file`.
 - A server defined twice in one VS Code file (under `mcpServers`, `servers` or
   `mcp.servers`) now counts twice: `pin` and `pin --refresh` skip it, and `check_server`
   says that the name is ambiguous. Remove one of the two.
@@ -88,9 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `discover` names a client config behind a link that leads nowhere, one in a folder that
   may not be opened, and client folders that cannot be found out. Before, the servers
-  there were missing without a word, or it stopped with a traceback. The `serve` tool
-  `list_discovered_servers` lists such configs, rejected entries and repeated keys as
-  `config_not_audited` warnings.
+  there were missing without a word, or it stopped with a traceback.
 - In VS Code's `settings.json` only the MCP keys count. An empty file or one with only
   comments, `null` for an MCP key, or another setting that is repeated is no problem any more.
 - `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as

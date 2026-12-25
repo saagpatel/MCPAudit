@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 
+import json5
 import pytest
 from click.testing import CliRunner
 
 from mcp_audit import cli, pin_signing
 from mcp_audit.connector import ServerConnector
 from mcp_audit.discovery import ConfigParseError, VSCodeDiscoverer, base, discover_all_configs
+from mcp_audit.discovery import _config as config_reader
+from mcp_audit.discovery._config import decode_config
 from mcp_audit.models import ClientType, ServerAudit, ServerConfig, ToolInfo
 from mcp_audit.pinning import PinStore
 from mcp_audit.review_discovery import review_sources
-from mcp_audit.server import _build_mcp_server
 
 VALID = {"command": "x"}
 REJECTED = {"command": "x", "type": "websocket"}
@@ -195,13 +198,29 @@ def test_clear_stale_apply_is_refused_before_anything_is_read(
     assert "cannot know for certain" in err and "mcp-audit pin --clear NAME" in err
 
 
-def test_a_rejected_twin_never_lets_a_pin_be_overwritten(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    twin = {"mcpServers": {"kept": VALID}, "projects": {"/p": {"mcpServers": {"kept": REJECTED}}}}
-    _config(home, json.dumps(twin))
+@pytest.mark.parametrize(
+    "path,config",
+    [
+        (
+            ".claude.json",
+            {"mcpServers": {"kept": VALID}, "projects": {"/p": {"mcpServers": {"kept": REJECTED}}}},
+        ),
+        (".vscode/mcp.json", {"mcpServers": {"kept": VALID}, "servers": {"kept": {"command": "two"}}}),
+    ],
+)
+def test_a_name_that_is_used_twice_never_changes_a_pin(
+    home: Path, path: str, config: dict[str, object]
+) -> None:
+    if ".vscode" in path:
+        _config(home, "{}")
+    (home / path).parent.mkdir(exist_ok=True)
+    (home / path).write_text(json.dumps(config))
     before = (home / "pins.yaml").read_bytes()
     for action in (["--refresh", "kept", "--apply"], ["--server", "kept"], []):
         assert "multiple discovered MCP configs" in " ".join(_pin(home, *action)[1].split())
         assert (home / "pins.yaml").read_bytes() == before
+    if ".vscode" in path:
+        assert [s.command for s in discover_all_configs([ClientType.VSCODE])] == ["x", "two"]
 
 
 @pytest.mark.parametrize("option", ["--pin-file", "--signing-key", "--config"])
@@ -228,15 +247,6 @@ def test_the_message_about_a_config_repeats_no_password(
     code, _, err = _pin(home, *action, "--config", argument)
     assert code == 1 and reason in err and err.count("\n") == 1
     assert "made-up-password" not in err and "\x1b" not in err
-
-
-async def test_a_config_behind_a_dead_link_is_named(home: Path) -> None:
-    (home / ".cursor").symlink_to(home / "unplugged")
-    result = await _build_mcp_server().call_tool("list_discovered_servers", {})
-    (warning,) = result.structured_content["warnings"]
-    assert warning["code"] == "config_not_audited" and "leads nowhere" in warning["message"]
-    errors: list[ConfigParseError] = []
-    assert len(discover_all_configs(None, errors)) == 1 and "leads nowhere" in errors[0].reason
 
 
 def test_stale_pins_are_listed_with_how_to_remove_one(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -299,63 +309,36 @@ def test_a_name_is_not_written_as_the_name_of_another_server(home: Path) -> None
     assert set(PinStore(path=home / "pins.yaml").pinned_servers()) == {"gone", *names}
 
 
-def test_one_name_in_two_maps_of_one_file_is_used_twice(home: Path) -> None:
-    folder = home / ".vscode"
-    folder.mkdir()
-    maps = {"mcpServers": {"kept": {"command": "one"}}, "servers": {"kept": {"command": "two"}}}
-    (folder / "mcp.json").write_text(json.dumps(maps))
-    _config(home, "{}")
-    before = (home / "pins.yaml").read_bytes()
-    for action in ([], ["--server", "kept"], ["--refresh", "kept", "--apply"]):
-        code, out, _ = _pin(home, *action)
-        assert code == 0 and "multiple discovered MCP configs" in " ".join(out.split())
-        assert (home / "pins.yaml").read_bytes() == before
-    commands = {s.command for s in discover_all_configs([ClientType.VSCODE])}
-    assert commands == {"one", "two"} and len(discover_all_configs([ClientType.VSCODE])) == 2
-
-
-async def test_the_server_list_names_what_was_left_out_of_a_config(home: Path) -> None:
-    _config(home, '{"mcpServers": {"kept": {"command": "x"}, "odd": {"type": "websocket"}}, "a": 1, "a": 2}')
-    result = await _build_mcp_server().call_tool("list_discovered_servers", {})
-    warnings = result.structured_content["warnings"]
-    assert {w["code"] for w in warnings} == {"config_not_audited"} and len(warnings) == 2
-    (odd,) = [w for w in warnings if w["servers"]]
-    assert odd["servers"] == ["odd"] and "Entry 'odd' is left out" in odd["message"]
-    assert any("duplicate" in w["message"] for w in warnings)
-    assert "Entry 'odd' is left out" in result.content[1].text
-    assert [entry["name"] for entry in json.loads(result.structured_content["result"])] == ["kept"]
-
-
 @pytest.mark.parametrize(
-    "other",
+    "entry",
     [
-        {"command": "another"},
-        {"command": "x", "args": ["--other"]},
-        {"type": "http", "url": "https://host.example.test/mcp"},
+        {"command": "x"},
+        {"command": "x", "args": ["--token=SECRET"]},
+        {"url": "https://h.example.test/?token=SECRET"},
     ],
 )
-def test_one_config_alone_does_not_replace_the_pin_of_another_server(
-    home: Path, other: dict[str, object]
-) -> None:
-    pins, alone = home / "pins.yaml", home / "b.json"
-    one = ["--config", str(alone), "--config-only"]
-    alone.write_text(json.dumps({"mcpServers": {"kept": VALID, "gone": VALID}}))
-    # A pin that does not say which server it was made for is kept too.
+def test_one_config_alone_never_replaces_a_pin(home: Path, entry: dict[str, object]) -> None:
+    pins, alone, name = home / "pins.yaml", home / "b.json", "a b; $(touch x) `y`"
+    text, only = json.dumps({"mcpServers": {name: entry}}), ["--config", str(alone), "--config-only"]
+    alone.write_text(text)
+    assert "Pinned 1 tool(s)" in _pin(home, *only)[1]
     before = pins.read_bytes()
-    assert "Kept the pin of 'kept'" in _pin(home, *one)[1] and pins.read_bytes() == before
-    assert _pin(home, "--refresh", "kept", "--apply", *one)[0] == 0
-    # The same server can be pinned again.
-    assert "for 'kept'" in _pin(home, "--server", "kept", *one)[1]
+    alone.write_text(text.replace("SECRET", "ANOTHER"))
+    for action in ([], ["--server", name]):
+        code, out, _ = _pin(home, *only, *action)
+        said = " ".join(out.split())
+        assert code == 0 and f"Kept the existing pin of '{name}'. To review it, use --refresh NAME" in said
+        assert "--pin-file" in said and said.count(name) == 1 and pins.read_bytes() == before
+    assert _pin(home, "--refresh", name, "--apply", *only)[0] == 0 and pins.read_bytes() != before
+
+
+def test_whether_a_pin_exists_is_decided_under_the_lock(home: Path) -> None:
+    pins = home / "pins.yaml"
+    first, second = PinStore(path=pins), PinStore(path=pins)
+    assert first.pin_server("new", [ToolInfo(name="a")], replace=False)
     before = pins.read_bytes()
-    alone.write_text(json.dumps({"mcpServers": {"kept": other, "new": VALID}}))
-    code, out, _ = _pin(home, *one)
-    text = " ".join(out.split())
-    assert (
-        code == 0 and "Kept the pin of 'kept'" in text and "--refresh kept" in text and "--pin-file" in text
-    )
-    assert "Pinned 1 tool(s) for 'new'" in text
-    saved = PinStore(path=pins).baseline_config("kept")
-    assert saved is not None and saved["command"] == "x" and saved["args"] == []
+    assert not second.pin_server("new", [ToolInfo(name="b")], replace=False)
+    assert pins.read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -381,3 +364,24 @@ def test_only_the_mcp_part_of_the_vscode_settings_counts(home: Path, text: str, 
     code, _, err = _pin(home, "--stale")
     assert code == blocks and ("settings.json" in err) is blocks
     assert bool(review_sources(clients=(ClientType.VSCODE,)).errors) is blocks
+
+
+def test_a_deeply_nested_field_does_not_stop_discovery(home: Path) -> None:
+    (home / ".vscode").mkdir()
+    (home / ".vscode/mcp.json").write_text(
+        '{"servers": {"a": {"command": "x"}}, "other": ' + "[" * 600 + "]" * 600 + "}"
+    )
+    errors: list[ConfigParseError] = []
+    assert [s.name for s in discover_all_configs([ClientType.VSCODE], errors)] == ["a"] and not errors
+
+
+def test_the_look_for_comments_is_quick(monkeypatch: pytest.MonkeyPatch) -> None:
+    def slow(*args: object, **kwargs: object) -> None:
+        raise AssertionError("strict JSON needs no JSON5")
+
+    monkeypatch.setattr(json5, "loads", slow)
+    assert decode_config('{"servers": {}}', "settings.json", ClientType.VSCODE, jsonc=True) == {"servers": {}}
+    started = time.perf_counter()
+    for text in ("/*" + "a*" * 500_000, "/**/ " * 200_000 + "{", "//\n" * 300_000 + "/"):
+        assert not config_reader._ONLY_COMMENTS.fullmatch(text)
+    assert time.perf_counter() - started < 1

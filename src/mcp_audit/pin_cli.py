@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
     from mcp_audit.overrides import OverrideApplier
-    from mcp_audit.pinning import PinStore
     from mcp_audit.pkgverify import ArtifactCapture, ArtifactVerifier, PackageVerifier
 
 import anyio
@@ -31,7 +30,7 @@ from mcp_audit.models import (
     ServerAudit,
     ServerConfig,
 )
-from mcp_audit.redaction import one_line, redact_data, redact_url
+from mcp_audit.redaction import one_line
 from mcp_audit.report import error_console
 from mcp_audit.terminal_text import strip_controls, terminal_safe
 
@@ -41,6 +40,10 @@ _UNSEEN_CONFIGS_NOTE = (
     "Note: a server can be listed as stale only because its config was not read: one pinned with "
     "--config FILE (add the same --config again), or one in a project file such as .mcp.json of "
     "another folder."
+)
+_KEPT_PIN_NOTE = (
+    "To review it, use --refresh NAME with the same options; for another server of that name, "
+    "use a pin file of its own (--pin-file)."
 )
 _MAX_NAME_BYTES = 1_000  # of a server name that `pin` accepts
 _MAX_ARGUMENT_BYTES = 100_000  # Linux takes no single argument over 128 KiB
@@ -184,14 +187,10 @@ def pin_command(
         raise click.ClickException(
             "--clear-stale only lists pins and no longer deletes them: it cannot know for certain which pins "
             "nobody needs. No pins were changed. Remove each one by name: mcp-audit pin --clear NAME. "
-            "Without --apply it lists the stale pins. Deleting them together may come back when it can be "
-            "made safe."
+            "Without --apply it lists the stale pins."
         )
-    for option, path in (
-        ("--pin-file", pin_file),
-        ("--signing-key", signing_key),
-        ("--config", extra_config),
-    ):
+    paths = {"--pin-file": pin_file, "--signing-key": signing_key, "--config": extra_config}
+    for option, path in paths.items():
         if path == "":  # an unset shell variable must not mean the default file
             raise click.UsageError(f"{option} needs a path, not an empty text.")
     if config_only and not extra_config:
@@ -374,15 +373,6 @@ async def _run_pin(
         if refused := _refused_name(audit.server.name):
             console.print(terminal_safe(refused), style="yellow")
             continue
-        if config_only and _pinned_with_another_launch(store, audit.server):
-            message = (
-                f"Kept the pin of '{audit.server.name}': it was made for another launch command "
-                "or address, or does not say which. If this is the same server, review it with "
-                f"`mcp-audit pin --refresh {audit.server.name}`. If not, give this config a pin file of its "
-                "own with --pin-file."
-            )
-            console.print(terminal_safe(one_line(message)), style="yellow")
-            continue
         if audit.connection_status != "connected":
             console.print(
                 terminal_safe(
@@ -400,14 +390,18 @@ async def _run_pin(
         pin_options: _PinServerOptions = {"redact_args": redact_args}
         if audit.protocol is not None:
             pin_options["protocol"] = audit.protocol
-        store.pin_server(
+        if not store.pin_server(
             audit.server.name,
             audit.tools,
             audit.server,
             pkg_hashes or None,
             art_hashes or None,
+            replace=not config_only,
             **pin_options,
-        )
+        ):
+            kept = f"Kept the existing pin of '{audit.server.name}'. {_KEPT_PIN_NOTE}"
+            console.print(terminal_safe(kept), style="yellow")
+            continue
         suffix = ""
         if pkg_hashes:
             suffix += f" (+{len(pkg_hashes)} registry hash(es))"
@@ -1144,20 +1138,6 @@ def _refused_name(name: str) -> str | None:
     if length is not None and length <= _MAX_NAME_BYTES:
         return None
     return f"Skipped '{one_line(name)[:80]}': no command could safely name it to remove its pin."
-
-
-def _pinned_with_another_launch(store: PinStore, server: ServerConfig) -> bool:
-    """Whether the pin of this name may belong to another server. A tampered pin is refused elsewhere."""
-    if server.name not in store.pinned_servers() or not store.baseline_trusted(server.name):
-        return False
-    saved = store.baseline_config(server.name) or {}
-    url = redact_url(server.url) if server.url is not None else None
-    return (
-        saved.get("command") != server.command
-        or saved.get("url") != url
-        or saved.get("transport") != server.transport.value
-        or redact_data(saved.get("args")) != redact_data(server.args)
-    )
 
 
 def _render_pin_stale(

@@ -211,11 +211,11 @@ Both, like `pin`, `pin --server` and `pin --refresh`, exit with code 1 and chang
 while a config cannot be read in full (broken JSON, an empty file, a repeated key, a folder
 that may not be opened, a link that leads nowhere). Repair the named file first; an empty
 config can hold `{}` or be deleted. Or use one config only, with a pin file of its own:
-`--config FILE --config-only --pin-file PINS`. With `--config-only`, `pin` keeps a pin that
-was made for another launch command or address. `pin --clear <server>` and `pin --status` work meanwhile. Servers pinned
-with `--config FILE` look stale unless you pass the same `--config` again, and so do servers
-named only in a project file of another folder. With `--config-only` every pin made from
-another config is listed.
+`--config FILE --config-only --pin-file PINS`. With `--config-only`, `pin` adds
+new names and never replaces an existing pin; `--refresh <server> --apply` does.
+`pin --clear <server>` and `pin --status` work meanwhile. Servers pinned with
+`--config FILE` look stale unless you pass the same `--config` again, and so do servers
+named only in a project file of another folder.
 
 Prefer `--clear` for removed servers and `--refresh` for changed servers.
 

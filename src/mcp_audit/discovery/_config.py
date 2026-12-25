@@ -1,6 +1,7 @@
 """Shared config decoding and value-free diagnostics."""
 
 import json
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -19,6 +20,7 @@ def record_issue(issue: ConfigParseError, parse_errors: list[ConfigParseError] |
 
 SETTINGS_FILE = "settings.json"  # VS Code's settings for everything, of which a few keys are about MCP
 _MCP_KEYS = ("mcpServers", "servers", "mcp")
+_ONLY_COMMENTS = re.compile(r"(?:\s++|//[^\n\r]*+|/\*(?s:.*?)\*/)*+")  # possessive: never goes back
 
 
 class _Object(dict[str, object]):
@@ -27,19 +29,16 @@ class _Object(dict[str, object]):
     repeated: list[str]
 
 
-def _repeated_keys(value: object) -> int:
-    if isinstance(value, list):
-        return sum(_repeated_keys(item) for item in value)
-    if not isinstance(value, _Object):
-        return 0
-    return len(value.repeated) + sum(_repeated_keys(item) for item in value.values())
-
-
-def _only_comments(text: str) -> bool:
-    try:
-        return json5.loads(f"{text}\nnull") is None
-    except (ValueError, RecursionError):
-        return False
+def _repeated_keys(*values: object) -> int:
+    count, todo = 0, list(values)
+    while todo:  # not recursive: a config can be nested deeper than Python calls may be
+        value = todo.pop()
+        if isinstance(value, _Object):
+            count += len(value.repeated)
+            todo.extend(value.values())
+        elif isinstance(value, list):
+            todo.extend(value)
+    return count
 
 
 def decode_config(
@@ -52,7 +51,7 @@ def decode_config(
 ) -> dict[str, object]:
     text = text.lstrip("\ufeff")
     settings = client == ClientType.VSCODE and Path(source).name == SETTINGS_FILE
-    if settings and _only_comments(text):
+    if settings and _ONLY_COMMENTS.fullmatch(text):
         return {}
     if not text.strip():
         raise ConfigParseError(source, client, "empty config file")
@@ -85,7 +84,7 @@ def decode_config(
         # The other settings are none of our business, and null means "not set" here.
         top = sum(key in _MCP_KEYS for key in data.repeated) if isinstance(data, _Object) else 0
         data = {key: data[key] for key in _MCP_KEYS if data.get(key) is not None}
-        duplicates = top + sum(_repeated_keys(value) for value in data.values())
+        duplicates = top + _repeated_keys(*data.values())
         section = data.get("mcp")
         if isinstance(section, dict) and section.get("servers", ...) is None:
             del section["servers"]

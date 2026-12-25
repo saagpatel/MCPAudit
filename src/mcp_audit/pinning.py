@@ -897,8 +897,12 @@ class PinStore:
         redact_args: bool = True,
         protocol: ProtocolObservation | None = None,
         migrate_unsigned_v2: bool = False,
-    ) -> None:
+        replace: bool = True,
+    ) -> bool:
         """Upsert pin entries for all tools on a server. Writes atomically.
+
+        With ``replace=False`` a server that already has a pin is left alone and
+        the result is False. This is decided on the file as it is under the lock.
 
         When ``server_config`` is provided, its launch fields (command, args, url,
         transport, and env/header KEY NAMES — never values) are snapshotted so the
@@ -924,6 +928,8 @@ class PinStore:
                 )
             if "servers" not in self._data:
                 self._data["servers"] = {}
+            if not replace and server_name in self._data["servers"]:
+                return False
             if not self.baseline_usable(server_name):
                 # Never carry a withheld (v1 or unauthenticated) entry into the new baseline.
                 self._data["servers"][server_name] = {"tools": {}}
@@ -1007,6 +1013,7 @@ class PinStore:
             self._write()
             if signed:
                 self._record_signed([server_name])
+        return True
 
     def new_pin_review(self, server_name: str, tools: list[ToolInfo]) -> list[DriftFinding]:
         """Every current tool as ``NEW``: the review shown before a first pin.
