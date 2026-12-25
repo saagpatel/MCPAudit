@@ -175,6 +175,11 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
             is_flag=True,
             help="Include project-scope servers in --connect-all; --connect selects one identity.",
         ),
+        click.option(
+            "--connect-sources",
+            is_flag=True,
+            help="Also connect to Codex and Claude extension servers with --connect-all.",
+        ),
         click.option("--skip-connect", is_flag=True, hidden=True),
         click.option("--config-only", is_flag=True, hidden=True),
         click.option("--verbose", is_flag=True, help="Show per-tool permission details."),
@@ -193,7 +198,7 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
 def _print_sources(out: Console, paths: list[tuple[str, str]]) -> None:
     for path, status in paths:
         out.print(terminal_safe(f"{status}: {path}"))
-    out.print("Unsupported source: Codex (no adapter). No recursive search or config includes.")
+    out.print("No recursive search or config includes.")
     out.print("Project and workstation entries are listed separately; no client precedence is inferred.")
 
 
@@ -305,6 +310,7 @@ def check(
     timeout: int,
     max_concurrency: int,
     connect_project_configs: bool,
+    connect_sources: bool,
     skip_connect: bool,
     config_only: bool,
     verbose: bool,
@@ -523,6 +529,7 @@ def check(
             max_surface_bytes=max_surface_bytes,
             sdk_stdio_fallback=sdk_stdio_fallback,
             connect_project_configs=connecting and (connect or connect_project_configs),
+            connect_sources=connecting and (connect or connect_sources),
             config_only=config is not None and not include_discovered,
             inject_check=inject_check or (card is not None and connecting),
             trifecta_check=trifecta_check or (card is not None and connecting),
@@ -716,6 +723,9 @@ def inspect(
                     "identity": server_identity(server),
                     "source": server.source_label,
                     "config_path": server.config_path,
+                    "always_on": server.profile is None,
+                    "profile": server.profile,
+                    "enabled": server.enabled,
                 }
                 for server in sources.servers
             ],
@@ -756,8 +766,15 @@ def inspect(
     if sources.errors:
         out.print("PARTIAL: config diagnostics or skipped sources reduce coverage.")
     for server in sources.servers:
+        notes = ""
+        if server.profile:
+            notes += f" | not always on (profile {server.profile})"
+        if server.enabled is False:
+            notes += " | disabled"
         out.print(
-            terminal_safe(f"{server_identity(server)} | source: {server.source_label} | {server.config_path}")
+            terminal_safe(
+                f"{server_identity(server)} | source: {server.source_label} | {server.config_path}{notes}"
+            )
         )
         if details:
             out.print(

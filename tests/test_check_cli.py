@@ -623,7 +623,7 @@ def test_discovery_limits_and_project_scopes_are_visible(tmp_path: Path) -> None
     assert "cursor:project:project-cursor" in result.output
     assert ":other" not in result.output
     assert "skipped other project scopes" in result.output
-    assert "Unsupported source: Codex" in result.output
+    assert "Unsupported source" not in result.output
     assert "absent:" in result.output
 
 

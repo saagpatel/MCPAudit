@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `inspect` and `check` now read Codex servers from `~/.codex/config.toml` and its
+  `*.config.toml` profile files, and Claude Desktop extension servers from
+  `Claude Extensions/*/manifest.json`. Profile servers are marked as not always on,
+  and an extension switched off in its settings is marked disabled. `--connect-all`
+  does not connect to either source unless you add `--connect-sources`; a server
+  declared off is never started. `scan`, `watch` and the MCP server are unchanged.
+  New JSON fields on `inspect` servers: `always_on`, `profile`, `enabled`.
+  The "Unsupported source: Codex" line is gone.
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
   install it. `TARGET` is an MCP Registry name, an npm or PyPI package, or a
   remote URL. It resolves `server.json` and checks its namespace and package

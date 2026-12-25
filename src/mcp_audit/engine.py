@@ -70,6 +70,10 @@ from mcp_audit.text_limits import MAX_FIELD_BYTES, bounded_text
 logger = logging.getLogger(__name__)
 
 
+# Clients whose servers need an explicit choice before a scan connects to them.
+OPT_IN_CONNECT_CLIENTS = frozenset({ClientType.CODEX, ClientType.CLAUDE_EXTENSION})
+
+
 @dataclass(frozen=True, slots=True)
 class ScanOptions:
     """Configuration for one :func:`run_scan` invocation.
@@ -82,6 +86,7 @@ class ScanOptions:
     # Scan shape
     skip_connect: bool = False
     connect_project_configs: bool = False
+    connect_sources: bool = False  # also connect Codex and extension servers
     config_only: bool = False
     clients: list[ClientType] | None = None
     timeout: int = 10
@@ -681,7 +686,21 @@ async def _analyze_server(context: _ScanContext, idx: int, srv: ServerConfig) ->
     project_skipped = (
         srv.scope == "project" or srv.project_path is not None
     ) and not opts.connect_project_configs
-    skip_connect = opts.skip_connect or project_skipped
+    # Servers from sources added after the first five are reviewed statically
+    # unless the caller chose to connect to them. A server its source declares
+    # off is never started.
+    source_skipped = srv.client in OPT_IN_CONNECT_CLIENTS and not opts.connect_sources
+    off_skipped = srv.enabled is False
+    skip_connect = opts.skip_connect or project_skipped or source_skipped or off_skipped
+    if (source_skipped or off_skipped) and not opts.skip_connect and not project_skipped:
+        why = "declared off in its source" if off_skipped else "its source is not connected by default"
+        warn(
+            "source_not_connected",
+            f"Server '{redact_text(srv.name)}' ({srv.client.value}) not connected: {why}. "
+            "Use --connect-sources to opt in (unless --skip-connect).",
+            check="connection",
+            servers=[srv.name],
+        )
     if project_skipped:
         launch = (
             shlex.join(cast(list[str], redact_data([srv.command, *srv.args])))

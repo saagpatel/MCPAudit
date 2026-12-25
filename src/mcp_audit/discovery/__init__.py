@@ -6,7 +6,9 @@ from pathlib import Path
 from mcp_audit.discovery.base import ConfigDiscoverer, ConfigParseError
 from mcp_audit.discovery.claude_code import ClaudeCodeDiscoverer
 from mcp_audit.discovery.claude_desktop import ClaudeDesktopDiscoverer
+from mcp_audit.discovery.codex import CodexDiscoverer
 from mcp_audit.discovery.cursor import CursorDiscoverer
+from mcp_audit.discovery.extension import ExtensionDiscoverer
 from mcp_audit.discovery.vscode import VSCodeDiscoverer
 from mcp_audit.discovery.windsurf import WindsurfDiscoverer
 from mcp_audit.models import ClientType, ServerConfig
@@ -21,6 +23,14 @@ _DISCOVERERS: dict[ClientType, type[ConfigDiscoverer]] = {
     ClientType.CURSOR: CursorDiscoverer,
     ClientType.VSCODE: VSCodeDiscoverer,
     ClientType.WINDSURF: WindsurfDiscoverer,
+}
+
+# Sources added after the first five. They are read by inspect and check only;
+# scan, watch and the MCP server keep their original client list, so adding a
+# source here never widens what those commands connect to.
+_SOURCE_DISCOVERERS: dict[ClientType, type[ConfigDiscoverer]] = {
+    ClientType.CODEX: CodexDiscoverer,
+    ClientType.CLAUDE_EXTENSION: ExtensionDiscoverer,
 }
 
 
@@ -68,7 +78,9 @@ __all__ = [
     "ConfigParseError",
     "ClaudeCodeDiscoverer",
     "ClaudeDesktopDiscoverer",
+    "CodexDiscoverer",
     "CursorDiscoverer",
+    "ExtensionDiscoverer",
     "VSCodeDiscoverer",
     "WindsurfDiscoverer",
     "discover_all_configs",

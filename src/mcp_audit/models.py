@@ -31,6 +31,8 @@ class ClientType(StrEnum):
     CURSOR = "cursor"
     VSCODE = "vscode"
     WINDSURF = "windsurf"
+    CODEX = "codex"
+    CLAUDE_EXTENSION = "claude_extension"
 
 
 class ConnectionMode(StrEnum):
@@ -278,6 +280,8 @@ class ServerConfig(BaseModel):
     transport: TransportType = TransportType.STDIO
     url: str | None = None  # For HTTP/SSE transport
     headers_keys: list[str] = Field(default_factory=list)  # Header key names for HTTP, NEVER values
+    enabled: bool | None = None  # None = the source does not say; False = declared off
+    profile: str | None = None  # Codex profile name; None = always on for its client
 
     @property
     def source_label(self) -> str:
