@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import shlex
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -1119,6 +1120,18 @@ class PinStore:
             self._remove(name)
             return name
 
+    def clear_command(self, name: str) -> str:
+        """The shell command that clears exactly this pin, in this pin file."""
+        plain = isinstance(name, str) and name and name.isascii() and name.isprintable()
+        command = f"mcp-audit pin --clear {shlex.quote(name if plain else ascii(name))}"
+        for option, path, given in (
+            ("--pin-file", str(self._path), self._path != DEFAULT_PIN_PATH),
+            ("--signing-key", str(self._signing_key), self._explicit_key),
+        ):
+            if given:  # a path that cannot be shown exactly makes the shell stop
+                command += f" {option} {shlex.quote(path) if path.isprintable() else '<the same file>'}"
+        return command
+
     def remove_stale(self, status: StalePinStatus) -> bool:
         """Remove a listed pin, but not one that changed since it was listed."""
         with _file_lock(self._path):
@@ -1146,6 +1159,7 @@ class PinStore:
 
         self._check_manifest_writable(removing=server_name)
         servers: dict[str, Any] = self._data.get("servers", {})
+        present = server_name in servers
         removed = servers.pop(server_name, None)
         listed = server_name in self._manifest()[1]
         was_signed = isinstance(removed, dict) and "signature" in removed
@@ -1156,10 +1170,16 @@ class PinStore:
                 raise PinSigningError(
                     "Clearing a signed pin re-signs the pin manifest; a signing key is required."
                 ) from exc
-        if removed is not None or listed:
+        if present or listed:
             self._write()
         self._reset_verification()
-        forget_server(server_name, self._trusted_keys_path)
+        try:
+            forget_server(server_name, self._trusted_keys_path)
+        except (OSError, PinSigningError) as exc:
+            raise PinSigningError(
+                f"The pin of {server_name!a} is removed, but the trust store still remembers it. "
+                f"Finish with:\n{self.clear_command(server_name)}"
+            ) from exc
 
     def pinned_servers(self) -> list[str]:
         """Return list of server names that have pins."""

@@ -120,8 +120,9 @@ def test_nothing_is_read_or_written_without_both_places(home: Path, place: str, 
     result = subprocess.run(args, cwd=home, capture_output=True, text=True)
     assert result.returncode == 1 and result.stderr.startswith(f"Error: The {place.split(',')[0]} directory")
     assert result.stderr.count("\n") == 1 and not result.stdout and config.read_bytes() == before
-    args[2:] = [code, "skills", "scan", "--help"]
-    assert subprocess.run(args, cwd=home, capture_output=True).returncode == 0
+    for name in ["skills scan", *([command.split()[0]] if place != "home" else [])]:
+        args[2:] = [code, *name.split(), "--help"]
+        assert subprocess.run(args, cwd=home, capture_output=True).returncode == 0
 
 
 @pytest.mark.parametrize("project", ["cwd", "home", "option", "option from home", "option linked to home"])

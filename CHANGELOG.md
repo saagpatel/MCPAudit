@@ -21,9 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`pin --clear NAME` exits 1 if no pin matches**, or if the text matches two pins; it
   printed "Removed" and exited 0.
 - `pin --stale` and `--clear-stale` print each name complete, in quotes and on a line of its
-  own instead of in a table. `--clear` takes the exact name or that quoted form. `--json`
-  stays the same.
-- `pin --config ""`, such as from an unset shell variable, exits 2; it counted as not given.
+  own instead of in a table, with the command that clears it. `--json` keeps its fields.
+- `pin --config ""` and `pin --clear ""`, such as from an unset shell variable, exit 2; they
+  counted as not given. `pin --server ""` no longer means every server.
 
 ### Changed
 
@@ -52,7 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pin --clear-stale --apply` leaves a pin that changed after it was listed.
 - `check`, `checkup`, `inspect` and `watch` say in one sentence what is missing if the home
   or the working directory cannot be worked out, and exit 1. With an empty `HOME`, which
-  meant `/`, a report could be written over a client config.
+  meant `/`, a report could be written over a client config, and `pin --clear-stale --apply`
+  took every pin for stale; `pin` stops as well unless `--config-only` is given. `check`
+  needs the home even with `--config-only`, to protect the client configs in it.
 - `check --project` run from the home directory reads `~/.vscode/mcp.json` too.
 - `watch` notices configs that are replaced, removed, added or restored while it runs.
 - `watch` writes the JSON and the SARIF report independently and names each one that failed.

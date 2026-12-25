@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
     from mcp_audit.overrides import OverrideApplier
-    from mcp_audit.pinning import StalePinStatus
+    from mcp_audit.pinning import PinStore, StalePinStatus
     from mcp_audit.pkgverify import ArtifactCapture, ArtifactVerifier, PackageVerifier
 
 import anyio
@@ -172,11 +172,15 @@ def pin_command(
     """Pin tool schemas for drift detection on subsequent scans."""
     if extra_config == "":  # such as an unset shell variable
         raise click.UsageError("--config needs a path. No pins were changed.")
+    if clear_server == "":
+        raise click.UsageError("--clear needs a name. No pins were changed.")
     if config_only and not extra_config:
         raise click.UsageError("--config-only requires --config.")
 
+    named = [name is not None for name in (server_name, clear_server, refresh_server)]
+    selected_actions = sum((*named, clear_stale, status, stale))
     if ctx.invoked_subcommand is not None:
-        if any((server_name, clear_server, clear_stale, status, stale, refresh_server, apply_refresh)):
+        if selected_actions or apply_refresh:
             raise click.UsageError("Pin actions cannot be combined with a pin subcommand.")
         if unsigned:
             raise click.UsageError("--unsigned applies only to pin writes, not key-management commands.")
@@ -203,28 +207,17 @@ def pin_command(
             unsigned=unsigned,
         )
 
-    if json_status and not (status or stale or clear_stale or refresh_server):
+    if json_status and not (status or stale or clear_stale or refresh_server is not None):
         raise click.ClickException(
             "--json can only be used with --status, --stale, --clear-stale, or --refresh."
         )
 
-    selected_actions = sum(
-        bool(action)
-        for action in (
-            server_name,
-            clear_server,
-            clear_stale,
-            status,
-            stale,
-            refresh_server,
-        )
-    )
     if selected_actions > 1:
         raise click.ClickException(
             "--server, --clear, --clear-stale, --status, --stale, and --refresh are mutually exclusive."
         )
 
-    if apply_refresh and not (refresh_server or clear_stale):
+    if apply_refresh and not (refresh_server is not None or clear_stale):
         raise click.ClickException("--apply can only be used with --refresh or --clear-stale.")
 
     try:
@@ -245,7 +238,7 @@ def pin_command(
             _render_pin_clear_stale(store, json_status, apply_refresh, extra_config, config_only)
             return
 
-        if refresh_server:
+        if refresh_server is not None:
             refresh_args = (
                 refresh_server,
                 store,
@@ -354,7 +347,7 @@ async def _run_pin(
     matched = False
     skipped_ambiguous: set[str] = set()
     for audit in report.audits:
-        if server_name and audit.server.name != server_name:
+        if server_name is not None and audit.server.name != server_name:
             continue
         matched = True
         if audit.server.name in duplicate_names:
@@ -397,7 +390,7 @@ async def _run_pin(
             style="green",
         )
 
-    if server_name and not matched:
+    if server_name is not None and not matched:
         error_console.print(
             terminal_safe(f"Server '{server_name}' not found — nothing was pinned."), style="red"
         )
@@ -696,10 +689,13 @@ def _read_configs(
     extra_config: str | None, config_only: bool
 ) -> tuple[list[ServerConfig], list[ConfigParseError], set[str]]:
     """The configured servers, the diagnostics and the names of rejected entries, or a refusal."""
+    from mcp_audit._command_registry import _lost_place
     from mcp_audit.engine import _parse_extra_config
 
     errors: list[ConfigParseError] = []
     problems: list[str] = []
+    if not config_only and (lost := _lost_place()):
+        raise click.ClickException(f"{lost} No pins were changed.")
     servers = [] if config_only else discover_all_configs(None, errors)
     if extra_config:
         try:
@@ -1084,13 +1080,18 @@ def _configured_pin_server_names(extra_config: str | None, config_only: bool) ->
     return {server.name for server in servers} | rejected
 
 
-def _echo_stale(stale: list[StalePinStatus]) -> None:
-    """Each name complete and on a line of its own: a wrapped or cut one can be taken for another pin."""
+def _echo_stale(store: PinStore, stale: list[StalePinStatus], *, removed: bool = False) -> None:
+    """Each name and the command that clears it, complete and on lines of their own.
+
+    A wrapped, cut or badly quoted name can be taken for another pin.
+    """
     for status in stale:
         click.echo(ascii(status.server_name))
         last_pin = _datetime_or_unknown(status.newest_pinned_at)
         age = _pin_age(status.newest_pinned_at)
         click.echo(f"    {status.tool_count} tool(s), last pin {last_pin}, age {age}")
+        if not removed:
+            click.echo(f"    {store.clear_command(status.server_name)}")
 
 
 def _render_pin_stale(
@@ -1137,11 +1138,8 @@ def _render_pin_stale(
         console.print("[green]No stale server baselines found.[/green]")
         return
 
-    _echo_stale(stale)
+    _echo_stale(store, stale)
     console.print("[yellow]Review only; no pins were changed.[/yellow]")
-    click.echo(
-        "Remove one with `mcp-audit pin --clear NAME`: its exact name, or all of it as shown with quotes."
-    )
 
 
 def _render_pin_clear_stale(
@@ -1156,6 +1154,7 @@ def _render_pin_clear_stale(
     assert isinstance(store, PS)
     discovered_names = _configured_pin_server_names(extra_config, config_only)
     stale = store.stale_baselines(discovered_names)
+    pinned_count = len(store.status())
     removed_names = []
     for status in stale if apply_clear else []:
         if store.remove_stale(status):
@@ -1169,7 +1168,7 @@ def _render_pin_clear_stale(
         payload = {
             "pin_file": str(store.path),
             "discovered_server_count": len(discovered_names),
-            "pinned_server_count": len(store.status()) + len(removed_names),
+            "pinned_server_count": pinned_count,
             "stale_server_count": len(stale),
             "applied": apply_clear,
             "removed_server_count": len(removed_names),
@@ -1197,7 +1196,7 @@ def _render_pin_clear_stale(
         console.print("[green]No stale server baselines found.[/green]")
         return
 
-    _echo_stale(stale)
+    _echo_stale(store, stale, removed=apply_clear)
 
     if not apply_clear:
         console.print("[yellow]Review complete; no pins were changed. Rerun with --apply to clear.[/yellow]")

@@ -7,6 +7,7 @@ import os
 from collections.abc import Mapping
 from copy import copy
 from dataclasses import dataclass
+from functools import partial
 from importlib import import_module
 from types import ModuleType
 from typing import Any
@@ -38,6 +39,10 @@ def _lost_place() -> str | None:
     except OSError:
         return "The working directory cannot be read or is gone. Change to another one and run this again."
     return None
+
+
+def _refuse(message: str, **_: object) -> None:
+    raise click.ClickException(message)
 
 
 def _import_command_module(module: str) -> ModuleType:
@@ -99,20 +104,26 @@ class LazyGroup(click.Group):
         spec = self.registry.get(cmd_name)
         if spec is None:
             return None
-        if self.registry is COMMANDS and cmd_name in _NEED_BOTH_PLACES and (lost := _lost_place()):
-            raise click.ClickException(lost)  # before the import, which already asks for the home
+        lost = _lost_place() if self.registry is COMMANDS and cmd_name in _NEED_BOTH_PLACES else None
         if isinstance(spec, NamespaceSpec):
             if spec.implementation is None:
                 return LazyGroup(name=cmd_name, help=spec.help, registry=spec.children)
             command = spec.implementation
         else:
-            command = getattr(_import_command_module(spec.module), spec.attribute)
+            try:
+                command = getattr(_import_command_module(spec.module), spec.attribute)
+            except RuntimeError as exc:
+                if lost:  # the import already asks for the home
+                    raise click.ClickException(lost) from exc
+                raise
         if not isinstance(command, click.Command):
             raise TypeError(f"registry entry {cmd_name!r} is not a Click command")
         # Aliases must not mutate the canonical implementation's metadata.
         command = copy(command)
         command.name = cmd_name
         command.hidden = spec.hidden
+        if lost:  # its help still works
+            command.callback = partial(_refuse, lost)
         return command
 
     def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
