@@ -20,18 +20,18 @@ which adds plugin and remote servers that no file holds, and `--running` runs `p
 - A profile file applies only when Codex starts with that profile. Its entries are read over the main file, as Codex does it, are marked "not always on" and have an identity that ends in `@PROFILE`. Only servers that the profile file names are listed for it.
 - Not read: a project's `.codex/config.toml`, `/etc/codex/config.toml` and `managed_config.toml`. Codex uses them, so they can add, change or switch off servers. If one is there, `check` warns with `codex_config_not_read` and `inspect` lists it as "not read". Settings from the command line, the cloud or device management are not seen at all.
 - Limits: 64 profile files, 1 MiB for each file, 1000 servers in all. Linked files are refused. What goes over a limit is reported.
-- Fields that hold the name of an environment variable show a name only when it has the form `A_NAME_1`. Anything else is shown as `(name withheld)`, because it could be a pasted secret.
+- Fields that hold the name of an environment variable show a name only when it has the form `A_NAME_1`, and has an underscore if it is 20 characters or longer. Anything else is shown as `(name withheld)`, because it could be a pasted secret. That is no finding: `http_proxy` is a valid name and is withheld too.
 
 ## Claude Desktop extensions
 
 - `platform_overrides` for this platform are applied: `command` and `args` replace the base values, `env` is merged.
 - Limit: 500 extensions. A linked folder, a folder without `manifest.json` and a wrongly typed `server` or `mcp_config` are reported and not read.
-- An extension is never started when its launch settings hold a `${...}` placeholder (in `env` and `headers` too), a path relative to its folder, or `cwd`. Only Claude Desktop can apply those, and most extensions have one. A value such as `owner/image` counts as a relative path.
+- An extension is reviewed from its files and never started, with any option: only Claude Desktop can apply its folder, its `${...}` placeholders and its saved settings.
 
 ## Connections
 
-- `check --connect-all` connects to Codex and extension servers only with `--connect-sources`. `--connect --server CLIENT:SCOPE:NAME[@PROFILE]` is an explicit choice for one server.
-- A Codex or extension server that is switched off is never started. A switch that cannot be read counts as off. If the main file cannot be read, the servers of every profile count as off. Off switches of the other clients are not read.
+- `check --connect-all` connects to Codex servers only with `--connect-sources`. `--connect --server CLIENT:SCOPE:NAME[@PROFILE]` is an explicit choice for one server.
+- A Codex server that is switched off is never started. The switch of an extension is shown. A switch that cannot be read counts as off. If the main file cannot be read, the servers of every profile count as off. Off switches of the other clients are not read.
 - A Codex server that sets `cwd` is never started, because MCPAudit does not apply the folder and a relative command could then start another program.
 
 ## Seen servers
@@ -41,7 +41,7 @@ server that is also in a config file still follows the rules above.
 
 - **`claude mcp list` may start and contact servers of Claude Code.** MCPAudit runs it in an empty folder so that a project's own `.mcp.json` is not part of it. That is no protection against the servers it does start. After 30 seconds, or after 8 MiB of output, it is stopped together with what it started in its own process group. What it printed until then is used, and the report says that it was stopped.
 - `--running` can only find processes whose command line mentions MCP. A server that does not is missed.
-- A process is named only by the package after `npx`, `uvx` or `npm exec`, the module after `python -m`, a script, or the program itself, and only when that name mentions MCP. The nearest telling folder of a script counts too if it mentions MCP itself. No other folder name and no other part of a command line is shown.
+- A process is named only by the package after `npx`, `uvx` or `npm exec`, the module after `python -m`, a script, or the program itself, and only when that name mentions MCP. The nearest telling folder of a script counts too if it mentions MCP itself. `ps` does not show where a path with a space ends, so a folder name that mentions MCP and has a space after it can show as the program. No other folder name and no other part of a command line is shown.
 - Other processes that mention MCP, such as `docker run`, are one count. Many may not be servers. Known clients, such as the Claude and Codex programs, are left out of it.
 - A process that a listed one started, directly or not, is part of that one and is not listed again. MCPAudit's own process, and the launchers right above it that run `mcp-audit`, are left out.
 - `host_managed` is `true` when a known client started the process, and `null` when that is not known.

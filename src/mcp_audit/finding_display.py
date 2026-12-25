@@ -191,11 +191,20 @@ def render_finding_text(view: FindingView) -> str:
         )
     if view.config_path and "; " not in view.config_path and _literal(view.config_path) == view.config_path:
         lines.append(
-            f"Static recheck (runtime not checked): mcp-audit check --config {shlex.quote(view.config_path)}"
+            f"Static recheck (runtime not checked): mcp-audit check {recheck_source(view.config_path)}"
         )
     lines.append(f"How sure: {copy.how_sure}")
     lines.append(f"see: {finding_url(view.rule_id)}")
     return "\n".join(lines)
+
+
+def recheck_source(path: str) -> str:
+    """The options that read one source again. ``--config`` reads Claude-style JSON only."""
+    if path.endswith(".toml"):
+        return "--client codex"
+    if "/Claude Extensions" in path:
+        return "--client claude_extension"
+    return f"--config {shlex.quote(path)}"
 
 
 def print_finding(console: Console, view: FindingView) -> None:

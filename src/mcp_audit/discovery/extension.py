@@ -9,7 +9,6 @@ values in a manifest are never stored, only their names.
 
 from __future__ import annotations
 
-import json
 import os
 import platform
 import sys
@@ -68,25 +67,6 @@ def read_enabled(
     return False
 
 
-def _is_relative_path(value: str) -> bool:
-    """True for a path that depends on the folder a program starts in."""
-    path = value.partition("=")[2] or value if value.startswith("-") else value
-    if path.startswith(("/", "@", "~", "-")) or "://" in path:
-        return False
-    return "/" in path or "\\" in path or path.endswith((".js", ".mjs", ".cjs", ".ts", ".py", ".sh"))
-
-
-def _launch_blocker(entry: dict[str, Any]) -> str | None:
-    """Why only Claude Desktop can start this entry. Checked here, before values are dropped."""
-    if "${" in json.dumps(entry):
-        return "placeholder"
-    if "cwd" in entry:
-        return "cwd"
-    args = entry.get("args")
-    words = [entry.get("command"), *(args if isinstance(args, list) else [])]
-    return "relative_path" if any(isinstance(w, str) and _is_relative_path(w) for w in words) else None
-
-
 def _for_this_platform(config: dict[str, Any], path: Path) -> dict[str, Any]:
     """Command and args are replaced and env is merged, as the MCPB manifest reference does it."""
     overrides = config.get("platform_overrides", {})
@@ -115,16 +95,13 @@ def parse_manifest_text(
             f"{missing} is missing or not an object; entry not audited",
         )
     raw = _for_this_platform(config, path)
-    entry = {
-        key: raw[key] for key in ("command", "args", "env", "url", "type", "headers", "cwd") if key in raw
-    }
+    entry = {key: raw[key] for key in ("command", "args", "env", "url", "type", "headers") if key in raw}
     name = manifest.get("name")
     name = name if isinstance(name, str) and name else path.parent.name
     found = parse_server_map({name: entry}, str(path), ClientType.CLAUDE_EXTENSION, parse_errors)
     update = {
         "config_pointer": "/server/mcp_config",
         "enabled": read_enabled(path, name, parse_errors),
-        "launch_blocker": _launch_blocker(entry),
     }
     return [s.model_copy(update=update) for s in found]
 
