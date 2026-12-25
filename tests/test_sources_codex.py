@@ -214,17 +214,11 @@ def test_an_unread_codex_file_stops_every_codex_connection(
     one = ["check", "--connect", "--server", "codex:workstation:alpha_tool"]
     result = CliRunner().invoke(cli.main, one)
     assert result.exit_code == 1 and "Connecting to" not in result.output
-    assert "can switch it off" in " ".join(result.output.split()) and seen == ["claude_code:legacy"]
+    shown = "".join(result.output.split())
+    assert str(tmp_path / name) in shown and "movethatfileaway" in shown and seen == ["claude_code:legacy"]
     unread = [w["message"] for w in report["warnings"] if w["code"] == "codex_config_not_read"]
     assert len(unread) == 1 and str(tmp_path / name) in unread[0]
     assert report["coverage"]["config_health"]["state"] == "partial"
-
-
-def test_redact_hides_the_profile_name(home: Path) -> None:
-    (home / ".codex" / "jane-broken.config.toml").write_text("[broken")
-    (home / ".codex" / "deep.config.toml").rename(home / ".codex" / "jane-work.config.toml")
-    text = CliRunner().invoke(cli.main, ["check", "--json", "--redact"]).stdout
-    assert "jane" not in text and '"profile": "profile-01"' in text
 
 
 def test_the_main_file_is_read_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

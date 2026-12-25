@@ -16,9 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as off. A server that sets `cwd` is never started either. `--connect-all` connects to Codex
   servers only with the new `--connect-sources`. Files, folders and entries that are left out are
   reported. A project's `.codex/config.toml` and the files in `/etc/codex` are not read; if one is
-  there, it is named and no Codex server is started. `--redact` hides profile names. `scan`,
-  `watch`, `discover` and the MCP server do not read Codex. `inspect --json` servers gain
-  `always_on`, `profile` and `enabled`. See `docs/SOURCES.md`.
+  there, it is named and no Codex server is started. `scan`, `watch`, `discover` and the MCP
+  server do not read Codex. `inspect --json` servers gain `always_on`, `profile` and `enabled`.
+  See `docs/SOURCES.md`.
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
   install it. `TARGET` is an MCP Registry name, an npm or PyPI package, or a
   remote URL. It resolves `server.json` and checks its namespace and package
