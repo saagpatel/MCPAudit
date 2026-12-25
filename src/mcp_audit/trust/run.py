@@ -14,7 +14,7 @@ import anyio
 from mcp_audit.models import ToolInfo
 from mcp_audit.trust.models import Check, Observation, PackageRef, Phase, Resolution, TrustPin, VerdictCard
 from mcp_audit.trust.resolve import SYNTHETIC_VALUE, Resolver
-from mcp_audit.trust.sandbox import PROXY_NAMES, Sandbox, SandboxConfig, SandboxError
+from mcp_audit.trust.sandbox import PROXY_NAMES, Sandbox, SandboxConfig, SandboxError, Unrecorded
 from mcp_audit.trust.session import NOT_PUBLIC, ExercisePlan, observe_remote, observe_stdio
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 
@@ -136,22 +136,32 @@ async def observe_container(
             params, sandbox.snapshot, options.plan, observation, attest, before_end, on_failure
         )
         observation.limits[:0] = [install, *CONTAINER_LIMITS]
+        # Each step on its own: what one can't read must not drop what the others see.
+        trouble = [observation.proof.get("recording", "")]
+        # After a session that broke off, nobody can say what belongs to the shutdown.
+        rest = "the rest of the run"
+        name = "shutdown" if observation.status == "complete" else rest
         try:
             await sandbox.stop_server()
-            record = await sandbox.snapshot()
-            observation.phases.append(
-                Phase(
-                    # After a session that broke off, nobody can say what belongs to the shutdown.
-                    name="shutdown" if observation.status == "complete" else "the rest of the run",
-                    file_changes=record.changes,
-                    file_changes_truncated=record.truncated,
-                    network=record.network,
-                    rewrites_checked=record.rewrites_checked,
-                )
-            )
-            observation.proof.setdefault("recording", await sandbox.recorder_gap())
         except SandboxError as exc:
-            observation.proof["recording"] = f"Shutdown was not recorded: {exc}"
+            trouble.append(f"Shutdown was not recorded: {exc}")
+            name = rest
+        last = Phase(name=name)
+        observation.phases.append(last)
+        try:
+            (await sandbox.snapshot()).fill(last)
+        except Unrecorded as exc:
+            exc.record.fill(last)
+        except SandboxError as exc:
+            trouble.append(f"Shutdown was not recorded: {exc}")
+        try:
+            gap, late = await sandbox.recorder_gap()
+            trouble.append(gap)
+            if late:  # They can be older than the shutdown.
+                observation.phases.append(Phase(name=rest, network=late, rewrites_checked=True))
+        except SandboxError as exc:
+            trouble.append(f"The network recorder could not be checked: {exc}")
+        observation.proof["recording"] = " ".join(filter(None, trouble))
         if not sandbox.ipv6:
             observation.limits.append("IPv6 attempts were blocked but not recorded.")
     return observation, tools, command

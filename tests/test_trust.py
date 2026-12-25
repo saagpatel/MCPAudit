@@ -559,7 +559,7 @@ async def test_snapshot_without_stat_marks_rewrites_unchecked(monkeypatch: pytes
 @pytest.mark.parametrize(
     "answers",
     [
-        {"diff": [(1, "")]},
+        {"diff": [(1, "")], "logs": [(0, "")], "inspect": [(0, "true")]},
         {"diff": [(0, "")], "logs": [(1, "")], "inspect": [(0, "true")]},
         {"diff": [(0, "")], "logs": [(0, "")], "inspect": [(0, "false")]},
     ],
@@ -913,8 +913,11 @@ def test_a_late_name_completes_its_attempt() -> None:
     assert parse_sink_log(detail, last, opened)[0] == [] and hosts(first) == ["late.example.test:443"]
 
 
+READABLE = {"exec": [(1, "")], "logs": [(0, "")], "inspect": [(0, "true")]}
+
+
 async def test_a_list_of_changes_that_cannot_be_read_is_no_record(monkeypatch: pytest.MonkeyPatch) -> None:
-    sandbox = fake_sandbox(monkeypatch, {"diff": [(0, "A /scratch/a\nb\n")]})
+    sandbox = fake_sandbox(monkeypatch, {"diff": [(0, "A /scratch/a\nb\n")]} | READABLE)
     with pytest.raises(SandboxError, match="can't be read"):
         await sandbox.snapshot()
 

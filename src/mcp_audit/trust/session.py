@@ -7,6 +7,7 @@ synthetic inputs only; tool results are never resolved, stored, or forwarded.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -30,7 +31,7 @@ from mcp_audit.protocol import ProtocolCapture, observe_session, observe_transpo
 from mcp_audit.stdio_transport import bounded_stdio_client
 from mcp_audit.trust.models import Observation, Phase, ToolSummary
 from mcp_audit.trust.public_http import PublicOnlyTransport
-from mcp_audit.trust.sandbox import PhaseRecord, SandboxError
+from mcp_audit.trust.sandbox import PhaseRecord, SandboxError, Unrecorded
 from mcp_audit.trust.shown import shown, shown_name
 
 CLIENT_INFO = Implementation(name="mcp-audit-trust", version=__version__)
@@ -234,6 +235,12 @@ async def _listed(client: Client, observation: Observation, **asked: Any) -> lis
     return listed
 
 
+def _as_text(tools: list[SdkTool]) -> str:
+    """Whole definitions as JSON, because Python takes true and 1 for the same."""
+    ordered = sorted(tools, key=lambda tool: tool.name)
+    return json.dumps([tool.model_dump(mode="json", by_alias=True) for tool in ordered], sort_keys=True)
+
+
 async def _inspect(client: Client, observation: Observation, tools: list[ToolInfo]) -> list[SdkTool]:
     """Fill the caller's list, so that a failure after the listing doesn't lose the tools.
 
@@ -265,9 +272,13 @@ async def _inspect(client: Client, observation: Observation, tools: list[ToolInf
 
 async def _record(observation: Observation, phase: Phase, snapshot: Snapshot, settle: float) -> None:
     await anyio.sleep(settle)
-    record = await snapshot()
-    phase.file_changes, phase.file_changes_truncated = record.changes, record.truncated
-    phase.network, phase.rewrites_checked = record.network, record.rewrites_checked
+    try:
+        record = await snapshot()
+    except Unrecorded as exc:
+        exc.record.fill(phase)
+        observation.phases.append(phase)
+        raise
+    record.fill(phase)
     observation.phases.append(phase)
 
 
@@ -408,7 +419,7 @@ async def observe_remote(
             ):
                 first = await _inspect(client, observation, tools)
                 last = await _listed(client, observation, cache_mode="bypass")
-                if {tool.name: tool for tool in last} != {tool.name: tool for tool in first}:
+                if _as_text(last) != _as_text(first):
                     observation.proof["running"] = "The list of tools changed during the run."
                     raise UnsoundList
                 observation.proof["running"] = ""  # The session was still open at the end.

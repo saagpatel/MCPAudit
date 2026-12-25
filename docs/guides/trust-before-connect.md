@@ -278,7 +278,7 @@ that were added, removed, or changed (description, schema or annotations). A
 server that drops every tool is drift too:
 
 ```sh
-cp ./mcp-audit-trust/server-<hash>/pin.json ./server.pin.json
+cp ./mcp-audit-trust/server-4ff14f6459c2653f/pin.json ./server.pin.json
 mcp-audit trust io.github.owner/server --pin ./server.pin.json
 ```
 
@@ -307,7 +307,7 @@ drifted surface never quietly becomes the next baseline.
 - Recorded host names are reduced to letters, digits, `.`, `-` and `:`; any
   other character a server put in a name shows as `?`.
 - The network recorder numbers its lines and stops after 20,000. A missing or unreadable
-  line, a line that is not understood, details without their attempt, an attempt it could not handle, a missing end or a
+  line, a line that is not understood, details without their attempt, a connection twice, an attempt it could not handle, a missing end or a
   reached limit makes the run incomplete. So does any increase in the system's counters `InErrors` (UDP),
   `Udp6InErrors`, `ListenOverflows` and `ListenDrops`; the card says how many packets that
   were. Other losses, such as in the network interface or connection tracking, are not seen.

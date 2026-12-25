@@ -115,6 +115,7 @@ class Phase(BaseModel):
     file_changes_truncated: int = 0
     network: list[NetworkEvent] = Field(default_factory=list)
     rewrites_checked: bool = False
+    gaps: list[str] = Field(default_factory=list)  # What could not be read; the rest stays.
 
 
 class ToolSummary(BaseModel):

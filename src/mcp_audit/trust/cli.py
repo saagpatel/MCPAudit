@@ -61,12 +61,24 @@ def _outputs(folders: list[Path], pin: Path | None) -> tuple[Path, Path, Path]:
     return card_file, page_file, pin_file
 
 
+# Whether files can be reached relative to an open folder; not on Windows.
+RELATIVE = {os.open, os.mkdir, os.rename, os.unlink} <= os.supports_dir_fd
+
+
+def _is_at(opened: int | None, folder: Path) -> bool:
+    """Whether the open output folder still has its name."""
+    try:
+        return opened is None or os.path.samestat(os.fstat(opened), folder.stat())
+    except OSError:
+        return False
+
+
 def _open(folders: list[Path]) -> int | None:
     """Make and open the output folder. All files go to this very folder, whatever its name stands for later.
 
     Without files relative to an open folder (Windows) it is None, and each file goes by its full name.
     """
-    if not {os.open, os.mkdir, os.rename, os.unlink} <= os.supports_dir_fd:
+    if not RELATIVE:
         folders[-1].mkdir(parents=True, exist_ok=True)
         return None
     folders[0].mkdir(parents=True, exist_ok=True)
@@ -227,13 +239,13 @@ def trust(
     card = result.card
     payload = card.model_dump_json(by_alias=True, indent=2)
     written: list[Path] = []
-    failure, refused = None, False
+    failure, refused, moved = None, False, False
     try:
         _outputs(folders, pin_path)  # Again, because a link can have changed during the run.
         opened = _open(folders)
         try:
             card_file, page_file, pin_file = _outputs(folders, pin_path)
-            if opened is not None and not os.path.samestat(os.fstat(opened), folders[-1].stat()):
+            if not _is_at(opened, folders[-1]):
                 raise click.BadParameter("The output folder was replaced, so nothing is written.")
             files = {card_file: payload + "\n", page_file: html(card)}
             if result.pin is not None:
@@ -242,6 +254,7 @@ def trust(
                 _put(opened, path, text)
                 written.append(path)
         finally:
+            moved = not _is_at(opened, folders[-1])
             if opened is not None:
                 os.close(opened)
     except click.BadParameter as exc:
@@ -254,6 +267,8 @@ def trust(
         click.echo(json.dumps(json.loads(payload), indent=2))
     else:
         paths = ", ".join(str(path) for path in written) or "nothing"
+        if moved and written:
+            paths = "The output folder was moved during the run, and the files are in it."
         # An output that is not UTF-8 gets "?" for what it cannot print, never an error.
         encoding = click.get_text_stream("stdout").encoding or "utf-8"
         text = f"{terminal(card)}\n\nWritten: {paths}"
