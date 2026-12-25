@@ -70,7 +70,7 @@ def isolated_client_configs(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Tests that reach discovery, also on the way to a mock, must not read this machine's client configs."""
-    files = "cli coverage discovery fleet_workers pin_v2 redaction_pins signed_pin_fail_closed"
+    files = "cli coverage discovery fleet_workers pin_v2 redaction_pins signed_pin_cli signed_pin_fail_closed"
     if request.node.path.stem.removeprefix("test_") in files.split():
         monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
         monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
