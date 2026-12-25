@@ -104,6 +104,10 @@ def parse_target(raw: str) -> Target:
     return Target("pypi", name, _version(version))
 
 
+def target_digest(target: Target) -> str:
+    return sha256(f"{target.kind} {canonical_name(target)}".encode()).hexdigest()
+
+
 def canonical_name(target: Target) -> str:
     """One spelling per target. The version is left out: another one is what drift is about."""
     if target.kind == "url":
@@ -221,10 +225,9 @@ class Resolver:
 
     def resolve(self, raw: str) -> Resolution:
         target = parse_target(raw)
-        digest = sha256(f"{target.kind} {canonical_name(target)}".encode()).hexdigest()
         # A name such as password-store before "==" would read as the label of a credential.
         typed = raw.replace("==", "@") if target.kind == "pypi" else raw
-        resolution = Resolution(input=typed, kind=target.kind, target_sha256=digest)
+        resolution = Resolution(input=typed, kind=target.kind, target_sha256=target_digest(target))
         if target.kind == "registry":
             entry = self._registry_entry(resolution, target.name, target.version)
             if entry is not None:
@@ -617,10 +620,10 @@ def is_exact_version(kind: str, version: str | None) -> bool:
 
 
 def _normal_url(url: str) -> str | None:
-    """Endpoint identity: scheme, credentials, host, port, exact path and query all count.
+    """Endpoint identity: scheme, host, port, exact path and query all count.
 
-    Returns None for URLs that cannot be parsed (bad port, broken IPv6 literal), which
-    then never match.
+    Returns None for URLs with credentials, which no target has, and for URLs that cannot
+    be parsed (bad port, broken IPv6 literal). Both then never match.
     """
     try:
         parts = urlsplit(url)
@@ -628,11 +631,12 @@ def _normal_url(url: str) -> str | None:
         host = (parts.hostname or "").lower()
     except ValueError:
         return None
+    if parts.username or parts.password:
+        return None
     if port is None:
         port = 443 if parts.scheme == "https" else 80
-    userinfo = f"{parts.username or ''}:{parts.password or ''}@" if parts.username or parts.password else ""
     query = f"?{parts.query}" if parts.query else ""
-    return f"{parts.scheme}://{userinfo}{host}:{port}{parts.path or '/'}{query}"
+    return f"{parts.scheme}://{host}:{port}{parts.path or '/'}{query}"
 
 
 def _package(raw: object) -> PackageRef | None:

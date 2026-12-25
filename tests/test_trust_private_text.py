@@ -26,7 +26,7 @@ from mcp_audit.trust.render import terminal
 from mcp_audit.trust.run import TrustOptions
 from mcp_audit.trust.sandbox import PhaseRecord, Sandbox, SandboxConfig
 from mcp_audit.trust.session import ExercisePlan, summarize_tool
-from mcp_audit.trust.verdict import build_card
+from mcp_audit.trust.verdict import build_card, build_pin
 from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch
 
 SECRET = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz123456"
@@ -96,6 +96,30 @@ def test_every_target_has_one_folder_of_its_own(monkeypatch: pytest.MonkeyPatch,
         folders.append({path.name for path in (tmp_path / "mcp-audit-trust").iterdir()})
     assert [len(found) for found in folders] == [1, 2, 3, 4, 4, 4, 5, 5, 5]
     assert all(name.startswith(("server-", "foo-bar-", "mcp-example-com-")) for name in folders[-1])
+
+
+def test_a_long_server_name_stays_whole_in_rules() -> None:
+    resolution = _resolved().model_copy(update={"server_name": "a.b/" + "x" * 70})
+    card = build_card(resolution, _observed(_reader("t")), [], None)
+    assert list(json.loads(card.suggestions[0].body)["mcpServers"]) == ["x" * 70]
+    assert f"mcp__{'x' * 70}__t" in card.suggestions[1].body
+
+
+@pytest.mark.parametrize("kind", ["same", "hard link", "symbolic link"])
+def test_an_output_that_is_the_pin_is_refused_before_the_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str
+) -> None:
+    monkeypatch.setattr("mcp_audit.trust.cli.run_trust", lambda *_: pytest.fail("started"))
+    card = tmp_path / "card.json"
+    pin = card if kind == "same" else tmp_path / "baseline"
+    text = build_pin(_resolved(), _observed(), [ToolInfo(name="t")]).model_dump_json(by_alias=True)
+    pin.write_text(text)
+    if kind == "hard link":
+        card.hardlink_to(pin)
+    elif kind == "symbolic link":
+        card.symlink_to(pin)
+    result = CliRunner().invoke(trust, [NAME, "--out", str(tmp_path), "--pin", str(pin)])
+    assert result.exit_code == 2 and pin.read_text() == text
 
 
 def test_an_output_without_unicode_still_shows_the_verdict(

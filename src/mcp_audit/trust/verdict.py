@@ -221,7 +221,7 @@ def server_key(resolution: Resolution) -> str:
 
 def key_of(name: str) -> str:
     """The last part of a name that is already shown, fit for a key or a folder."""
-    return _KEY.sub("-", name.rsplit("/", 1)[-1])[:64].strip("-") or "server"
+    return _KEY.sub("-", name.rsplit("/", 1)[-1]).strip("-") or "server"
 
 
 _RULE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
@@ -241,10 +241,16 @@ def suggestions(
         body = "Nothing was observed that a rule could rest on: the server did not run, or its tools "
         return [*result, Suggestion(title=_NO_RULE, format="text", body=body + "were not listed.")]
     # Another name could be a pattern, as * is.
-    plain = [tool for tool in observation.tools if _RULE_NAME.fullmatch(tool.name)]
+    plain: list[ToolSummary] = []
+    odd: list[str] = []
+    for tool in observation.tools:
+        if _RULE_NAME.fullmatch(tool.name):
+            plain.append(tool)
+        else:
+            odd.append(tool.name)
     if observation.tools:
         result.append(_permissions(key, observation, found, plain))
-    if odd := [tool.name for tool in observation.tools if tool not in plain]:
+    if odd:
         body = "These tool names are not plain, so no permission covers them:\n" + "\n".join(odd)
         result.append(Suggestion(title=_NO_RULE, format="text", body=body))
     result.append(_egress(resolution, observation))
