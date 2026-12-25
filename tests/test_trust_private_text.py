@@ -574,6 +574,7 @@ EARLY += ["exit after the calls", "exit, nothing to call", "only errors", "only 
 EARLY += ["host mount", "open network", "unreadable isolation"]
 LOGS = {
     "log with a gap": [SINK_LOG[0], *SINK_LOG[2:]],
+    "log with a broken number": [SINK_LOG[0], SINK_LOG[1].replace("2", "2.0", 1), *SINK_LOG[2:]],
     "log with a broken line": [SINK_LOG[0], SINK_LOG[1][:-5], *SINK_LOG[2:]],
     "log without an end": SINK_LOG[:3],
     "log with a wrong count": [*SINK_LOG[:3], SINK_LOG[3].replace('"count": 4', '"count": 5')],
@@ -625,6 +626,7 @@ REASON = {"exit after the calls": "ended by itself", "exit, nothing to call": "e
 REASON |= dict.fromkeys(EARLY[12:14], "Every call returned an error") | {"host mount": "has a mount"}
 REASON |= {"open network": "Network: the runtime reports", "unreadable isolation": "could not be read back"}
 REASON |= {"log with a gap": "misses a line", "log with a broken line": "has an unreadable line"}
+REASON |= {"log with a broken number": "has an unreadable line"}
 REASON |= {"log with a lost attempt": "lost an attempt"}
 REASON |= {"log without an end": "has no proper end", "log with a wrong count": "has no proper end"}
 REASON |= {"log at its limit": "reached its limit", "log with a late attempt": "after the last snapshot"}
@@ -1035,7 +1037,7 @@ async def test_a_failed_check_blames_no_tool(monkeypatch: pytest.MonkeyPatch) ->
     assert [record.rewrites_checked for record in records] == [True, False, False]
 
 
-@pytest.mark.parametrize("unread", ["link", "log", "recorder", "diff", "line", "hole", "twice"])
+@pytest.mark.parametrize("unread", ["link", "log", "recorder", "diff", "line", "hole", "open hole", "twice"])
 async def test_what_cannot_be_read_drops_nothing_that_was_seen(
     monkeypatch: pytest.MonkeyPatch, unread: str
 ) -> None:
@@ -1043,16 +1045,19 @@ async def test_what_cannot_be_read_drops_nothing_that_was_seen(
 
     monkeypatch.setattr(Sandbox, "_is_link", unknown)
     cut = "notes\n" if unread == "line" else ""  # The second half of a name with a line break.
+    first, holes = SINK_LOG[:3], ("hole", "open hole")
+    if unread in holes:  # The opening line is missing, or it comes after a hole that stays.
+        first = first[::2] if unread == "hole" else [first[0], first[1].replace('"seq": 2', '"seq": 3')]
     answers = {
         "diff": [(int(unread == "diff"), f"A /scratch/.cache\n{cut}A /var/tmp/report\n")],
         "exec": [(1, "")],
-        "logs": [(int(unread == "log"), "\n".join(SINK_LOG[: 3 : 2 if unread == "hole" else 1]))],
+        "logs": [(int(unread == "log"), "\n".join(first))],
         "inspect": [(0, "false" if unread == "recorder" else "true")],
     }
     sandbox = fake_sandbox(monkeypatch, answers)
     try:
         record = await sandbox.snapshot()
-        assert unread in ("link", "hole", "twice")
+        assert unread in ("link", "twice")
     except Unrecorded as exc:
         record = exc.record
     phase = Phase(name="shutdown")
@@ -1061,19 +1066,20 @@ async def test_what_cannot_be_read_drops_nothing_that_was_seen(
     rules = {found.rule for found in card.mismatches}
     assert ("TBC-WRITE-OUTSIDE-HOME" in rules, "TBC-UNPROMPTED-NET" in rules) == (
         unread not in ("diff", "line"),
-        unread not in ("log", "hole"),
+        unread not in ("log", *holes),
     )
     assert card.observation.missing == record.gaps != []
     # What was not read is still open for the next snapshot.
     assert (sandbox._seen.changes == {}, sandbox._seen.last_seq == 0) == (
         unread in ("diff", "line"),
-        unread == "log",
+        unread in ("log", *holes),
     )
     again = [SINK_LOG[1].replace('"seq": 2', '"seq": 4')] if unread == "twice" else SINK_LOG[3:]
-    answers |= {"stop": [(0, "")], "logs": [(0, "\n".join([*SINK_LOG[:3], *again]))]}
+    final = first if unread == "open hole" else [*SINK_LOG[:3], *again]
+    answers |= {"stop": [(0, "")], "logs": [(0, "\n".join(final))]}
     monkeypatch.setattr(sandbox, "docker", FakeDocker(answers))
     _, late = await sandbox.recorder_gap()
-    assert [event.ip for event in late] == (["192.0.2.1"] if unread in ("log", "hole") else [])
+    assert [event.ip for event in late] == (["192.0.2.1"] if unread in ("log", *holes) else [])
 
 
 def test_a_server_that_tidies_up_keeps_its_good_card() -> None:

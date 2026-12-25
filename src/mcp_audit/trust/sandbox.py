@@ -25,6 +25,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from subprocess import DEVNULL
+from typing import Any
 
 import anyio
 from mcp.client.stdio import StdioServerParameters
@@ -237,34 +238,42 @@ def diff_paths(output: str) -> set[str]:
     }
 
 
+def _record(line: str) -> dict[str, Any] | None:
+    """One line of the recorder, or None if it can't be read or has no whole number."""
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    return record if isinstance(record, dict) and _is(record.get("seq"), int) else None
+
+
+def _without_hole(output: str, after: int) -> bool:
+    """Whether these are the lines 1 to n, with all that were read before."""
+    numbers = [record["seq"] if (record := _record(line)) else None for line in output.splitlines()]
+    return len(numbers) >= after and numbers == list(range(1, len(numbers) + 1))
+
+
 def parse_sink_log(
     output: str, after: int, opened: dict[int, NetworkEvent] | None = None
 ) -> tuple[list[NetworkEvent], int, dict[str, object] | None]:
-    """Return the events after line `after`, the last line taken, and the ready/setup record.
+    """Return the events after line `after`, the highest line seen, and the ready/setup record.
 
-    Lines are taken only without a hole: what follows one waits until it is filled. With the same
-    `opened` in each call, a name that arrives late completes its earlier event, and a connection
-    that is already known is no new one. sink_log_gap reports what is left out here.
+    With the same `opened` in each call, a name that arrives late completes its earlier event, and
+    a connection that is already known is no new one. sink_log_gap reports what is left out here.
     """
     events: list[NetworkEvent] = []
     opened = {} if opened is None else opened
     last = after
     status: dict[str, object] | None = None
     for line in output.splitlines():
-        try:
-            record = json.loads(line)
-        except (ValueError, RecursionError):
-            break
-        if not isinstance(record, dict) or not isinstance(seq := record.get("seq"), int):
-            break
-        kind, conn = str(record.get("kind")), record.get("conn")
+        if (record := _record(line)) is None:
+            continue
+        seq, kind, conn = record["seq"], str(record.get("kind")), record.get("conn")
         if kind in {"ready", "setup_error"}:
             status = record
         if seq <= after:
             continue
-        if seq != last + 1:
-            break
-        last = seq
+        last = max(last, seq)
         if kind == "tcp_detail":
             # SNI and Host arrive after the connect record, which keeps its phase.
             if isinstance(conn, int) and conn in opened:
@@ -321,15 +330,14 @@ def _understood(record: dict[str, object]) -> bool:
 
 def sink_log_gap(output: str) -> str:
     """What keeps the recorder's whole log from being complete, or "": lines 1 to n and an end that says n."""
-    number, record = 0, {}
+    number, record = 0, dict[str, Any]()
     opened: set[int] = set()
     waiting: set[int] = set()  # Those without their details yet.
     for number, line in enumerate(output.splitlines(), start=1):
-        try:
-            record = json.loads(line)
-        except (ValueError, RecursionError):
+        if (read := _record(line)) is None:
             return "has an unreadable line"
-        if not isinstance(record, dict) or record.get("seq") != number:
+        record = read
+        if record["seq"] != number:
             return "misses a line"
         if record.get("kind") == "limit":
             return "reached its limit, so later attempts are not in it"
@@ -814,6 +822,8 @@ class Sandbox:
         log = await self._read("logs", self.sink_id)
         running = await self._read("inspect", "--format", "{{.State.Running}}", self.sink_id)
         events: list[NetworkEvent] = []
+        if log is not None and not _without_hole(log, seen.last_seq):
+            log = None  # What is missing could belong to an earlier phase, so nothing of it counts.
         if log is not None:
             events, seen.last_seq, _ = parse_sink_log(log, seen.last_seq, seen.opened)
         if log is None or (running or "").strip() != "true":

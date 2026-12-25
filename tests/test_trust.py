@@ -808,7 +808,7 @@ async def test_a_late_time_limit_keeps_the_rewrites_seen_before(monkeypatch: pyt
 
 def test_server_controlled_hosts_cannot_inject_suggestion_lines() -> None:
     hostile = json.dumps({"kind": "dns", "name": "x\nallow evil.example", "qtype": 1, "seq": 2})
-    events, _, _ = parse_sink_log(hostile, 1)
+    events, _, _ = parse_sink_log(hostile, 0)
     assert events[0].host == "x?allow?evil.example"
     card = build_card(resolution(), observation([Phase(name="startup", network=events)]), [], None)
     egress = next(s for s in card.suggestions if s.title == "Network egress").body
@@ -853,10 +853,10 @@ def test_tcp_connect_is_recorded_at_accept_and_enriched_later() -> None:
     connect = {"kind": "tcp", "conn": 1, "dst_ip": "198.18.0.1", "dst_port": 443, "name": "api.example.test"}
     detail = {"kind": "tcp_detail", "conn": 1, "sni": "api.example.test", "bytes": 517}
     same, _, _ = parse_sink_log(
-        "\n".join(json.dumps(r | {"seq": i + 2}) for i, r in enumerate([connect, detail])), 1
+        "\n".join(json.dumps(r | {"seq": i + 2}) for i, r in enumerate([connect, detail])), 0
     )
     assert [(e.kind, e.sni) for e in same] == [("tcp", "api.example.test")]
-    first, last, _ = parse_sink_log(json.dumps(connect | {"seq": 2}), 1)
+    first, last, _ = parse_sink_log(json.dumps(connect | {"seq": 2}), 0)
     later, _, _ = parse_sink_log(json.dumps(detail | {"seq": 3}), last)
     assert [e.label() for e in first] == ["TCP connect api.example.test:443"] and later == []
 
