@@ -16,6 +16,7 @@ from rich.text import Text
 
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.discovery import discover_all_configs
+from mcp_audit.discovery.base import present
 from mcp_audit.models import AuditReport, ClientType, ServerAudit
 from mcp_audit.report import ReportGenerator
 from mcp_audit.report import error_console as _error_console
@@ -165,10 +166,10 @@ def _get_watch_paths(clients: list[ClientType] | None = None, extra_config: Path
     seen: set[str] = set()
     for p in discovered_paths:
         identity = str(p)
-        if identity not in seen and p.exists():
+        if identity not in seen and present(p):
             paths.append(p)
             seen.add(identity)
-    if extra_config is not None and extra_config.exists() and extra_config not in paths:
+    if extra_config is not None and present(extra_config) and extra_config not in paths:
         paths.append(extra_config)
     return paths
 

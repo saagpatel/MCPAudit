@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from mcp_audit.canonical import canonical_json_bytes
+from mcp_audit.discovery.base import present
 from mcp_audit.models import (
     DriftFinding,
     DriftStatus,
@@ -1331,7 +1332,7 @@ class PinStore:
         """
         self._reset_verification()
         self._keys_trusted_cache = None
-        if not self._path.exists():
+        if not present(self._path):
             self._read_error = None
             return {}
         try:

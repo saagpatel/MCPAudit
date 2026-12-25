@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
+    from mcp_audit.overrides import OverrideApplier
+    from mcp_audit.pinning import PinStore
     from mcp_audit.pkgverify import ArtifactCapture, ArtifactVerifier, PackageVerifier
 
 import anyio
@@ -357,12 +359,7 @@ async def _run_pin(
 
     assert isinstance(store, PS)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
-    report = await run_scan(
-        ScanOptions(extra_config=extra_config, config_only=config_only),
-        override_applier=override_applier,
-        console=console,
-        _allow_sharding=False,
-    )
+    report = await _scan_for_pins(extra_config, config_only, override_applier)
     duplicate_names = _duplicate_server_names(report.audits) | _rejected_server_names(report)
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
 
@@ -474,12 +471,7 @@ async def _run_pin_refresh(
     assert isinstance(store, PS)
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
-    report = await run_scan(
-        ScanOptions(extra_config=extra_config, config_only=config_only),
-        override_applier=override_applier,
-        console=console,
-        _allow_sharding=False,
-    )
+    report = await _scan_for_pins(extra_config, config_only, override_applier)
 
     matching_audits = [audit for audit in report.audits if audit.server.name == server_name]
     if not matching_audits:
@@ -707,6 +699,27 @@ def _rejected_server_names(report: AuditReport) -> set[str]:
         for finding in report.config_health_findings
         if finding.finding_type == "malformed_server_entry" and finding.server_name
     }
+
+
+async def _scan_for_pins(
+    extra_config: str | None, config_only: bool, override_applier: OverrideApplier
+) -> AuditReport:
+    """Scan for pinning. Goes on without a config that was not read, but names it."""
+    try:
+        report = await run_scan(
+            ScanOptions(extra_config=extra_config, config_only=config_only),
+            override_applier=override_applier,
+            console=console,
+            _allow_sharding=False,
+        )
+    except ValueError as exc:
+        if extra_config is None:
+            raise
+        raise click.ClickException(str(exc)) from exc
+    for finding in report.config_health_findings:
+        if finding.finding_type == "config_parse_failure":
+            click.echo(strip_controls(redact_text(finding.summary)), err=True)
+    return report
 
 
 def _ambiguous_pin_message(server_name: str) -> str:
@@ -952,11 +965,20 @@ def _render_refresh_security_section(
     console.print(table)
 
 
+def _refuse_unread_pin_file(store: PinStore) -> None:
+    """A pin file that could not be read is not an empty one."""
+    if store.read_error:
+        raise click.ClickException(
+            strip_controls(f"Pin file {store.path} could not be read: {store.read_error}")
+        )
+
+
 def _render_pin_status(store: object, json_status: bool) -> None:
     from mcp_audit.pinning import PinStore as PS
 
     assert isinstance(store, PS)
     statuses = store.status()
+    _refuse_unread_pin_file(store)
     total_tools = sum(status.tool_count for status in statuses)
 
     if json_status:
@@ -1152,6 +1174,7 @@ def _render_pin_stale(
     assert isinstance(store, PS)
     discovered_names = _configured_pin_server_names(extra_config, config_only)
     stale = store.stale_baselines(discovered_names)
+    _refuse_unread_pin_file(store)
     if stale:
         click.echo(_UNSEEN_CONFIGS_NOTE, err=True)
 

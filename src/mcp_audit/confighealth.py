@@ -288,7 +288,11 @@ def _missing_local_binary(server: ServerConfig, paths: dict[str, Path] | None = 
             if paths is not None and len(paths) < 4096:
                 paths[command] = path
         # Cache only lexical parsing; expansion and filesystem state stay live.
-        return not path.expanduser().exists()
+        try:
+            return not path.expanduser().exists()
+        except (OSError, RuntimeError):
+            # Up to Python 3.13 a command in a folder that may not be opened raises here.
+            return True
     return False
 
 
