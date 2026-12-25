@@ -119,6 +119,7 @@ async def observe_container(
         async def attest() -> None:
             observation.sandbox, observation.proof["isolation"] = await sandbox.attest()
             if sandbox.stopped_early:
+                observation.proof["running"] = ""  # That it was stopped is said there.
                 raise SandboxError("The isolation of the server was not confirmed.")
 
         async def before_end() -> None:

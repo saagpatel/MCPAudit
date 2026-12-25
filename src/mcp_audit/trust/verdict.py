@@ -143,7 +143,7 @@ _LASTING = {
 }
 
 
-def _kind(change: FileChange) -> Literal["outside", "lasting", "other", "home", "harmless"]:
+def _kind(change: FileChange) -> Literal["outside", "lasting", "other", "link", "home", "harmless"]:
     """What a write means. The runtime reports where a file really is, also behind a link."""
     if not change.in_home:
         return "outside"
@@ -153,8 +153,9 @@ def _kind(change: FileChange) -> Literal["outside", "lasting", "other", "home", 
     starts = {parts[:length] for length in (1, 2, 3)}
     if starts & _LASTING:
         return "lasting"
-    harmless = starts & _HARMLESS and not (parts in _HARMLESS and change.link)
-    return "harmless" if harmless else "other"
+    if parts in _HARMLESS and change.link:
+        return "link"
+    return "harmless" if starts & _HARMLESS else "other"
 
 
 def _by_kind(changes: list[FileChange]) -> dict[str, list[FileChange]]:
@@ -165,7 +166,7 @@ def _by_kind(changes: list[FileChange]) -> dict[str, list[FileChange]]:
         if change.change != "deleted"
         for parent in PurePosixPath(change.path).parents
     }
-    kinds = ("outside", "lasting", "other", "home", "harmless")
+    kinds = ("outside", "lasting", "other", "link", "home", "harmless")
     found: dict[str, list[FileChange]] = {kind: [] for kind in kinds}
     if any(
         change.change == "deleted" and str(PurePosixPath(change.path).parent) == HOME for change in changes
@@ -258,6 +259,7 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
     rules: tuple[tuple[str, Severity, str, str], ...] = (
         ("lasting", "medium", "TBC-HOME-CONFIG-WRITE", "Changed files that other programs read or run later"),
         ("other", "low", "TBC-HOME-WRITE", "Keeps files in its home"),
+        ("link", "low", "TBC-HOME-WRITE", "Made a link of a place for caches or temporary files"),
         ("home", "low", "TBC-HOME-WRITE", "Changed its home directory itself"),
         ("harmless", "info", "TBC-STARTUP-WRITE", "Wrote caches or temporary files"),
     )

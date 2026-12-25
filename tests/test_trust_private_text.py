@@ -815,6 +815,12 @@ LOGS = {
         SINK_LOG[2].replace('"seq": 3', '"seq": 5'),
         SINK_LOG[3].replace('"seq": 4', '"seq": 6').replace('"count": 4', '"count": 6'),
     ],
+    "log with a lost attempt and drops": [
+        SINK_LOG[0],
+        '{"seq": 2, "kind": "lost"}',
+        '{"seq": 3, "kind": "lost"}',
+        SINK_LOG[3].replace('"InErrors": 0', '"InErrors": 3958'),
+    ],
     "log after a failed stop": [*SINK_LOG[:3], '{"seq": 4, "kind": "udp", "bytes": 1}'],
     "log with an open connection": [
         *SINK_LOG[:2],
@@ -844,6 +850,7 @@ REASON |= {"open network": "Network: the runtime reports", "unreadable isolation
 REASON |= {"log with a gap": "misses a line", "log with a broken line": "has an unreadable line"}
 REASON |= {"log with a broken number": "has an unreadable line"}
 REASON |= {"log with a lost attempt": "lost an attempt"}
+REASON |= {"log with a lost attempt and drops": "could not handle; it misses what the system dropped"}
 REASON |= {"log without an end": "has no proper end", "log with a wrong count": "has no proper end"}
 REASON |= {"log at its limit": "reached its limit", "log with a late attempt": "after the last snapshot"}
 REASON |= {"log with dropped UDP": "0 TCP and 4720 UDP", "log with dropped TCP": "34 TCP and 0 UDP"}
@@ -906,6 +913,7 @@ async def test_only_a_whole_observation_gives_good_news(
         assert observation.phases[-1].name == "the rest of the run"
         assert bool(observation.phases[-1].network) == (ending == "log after a failed stop")
     assert REASON.get(ending, "") in " ".join(card.observation.missing)
+    assert ending not in STOPPED or "still ran" not in " ".join(card.observation.missing)
     assert (" kill " in " " + (tmp_path / "calls").read_text().replace("\n", " ")) == (ending in STOPPED)
     assert ("soundly listed" in str(card.observation.missing)) == (ending in [*EARLY[:3], *STOPPED])
     if card.observation.missing:
@@ -1232,6 +1240,7 @@ async def test_a_harmless_place_that_becomes_a_link_is_a_mismatch(
         for name, record in (("startup", before), ("shutdown", after))
     ]
     assert [card.verdict == "review" for card in verdicts] == [False, kind == "symbolic link"]
+    assert ("Made a link of a place" in terminal(verdicts[1])) == (kind == "symbolic link")
 
 
 async def test_a_failed_check_blames_no_tool(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1253,7 +1262,9 @@ async def test_a_failed_check_blames_no_tool(monkeypatch: pytest.MonkeyPatch) ->
     assert [record.rewrites_checked for record in records] == [True, False, False]
 
 
-@pytest.mark.parametrize("unread", ["link", "log", "recorder", "diff", "line", "hole", "open hole", "twice"])
+@pytest.mark.parametrize(
+    "unread", ["link", "log", "recorder", "diff", "line", "hole", "open hole", "late hole", "twice"]
+)
 async def test_what_cannot_be_read_drops_nothing_that_was_seen(
     monkeypatch: pytest.MonkeyPatch, unread: str
 ) -> None:
@@ -1264,6 +1275,8 @@ async def test_what_cannot_be_read_drops_nothing_that_was_seen(
     first, holes = SINK_LOG[:3], ("hole", "open hole")
     if unread in holes:  # The opening line is missing, or it comes after a hole that stays.
         first = first[::2] if unread == "hole" else [first[0], first[1].replace('"seq": 2', '"seq": 3')]
+    if unread == "late hole":  # What comes before it is sound.
+        first = [*SINK_LOG[:2], SINK_LOG[2].replace('"seq": 3', '"seq": 4')]
     answers = {
         "diff": [(int(unread == "diff"), f"A /scratch/.cache\n{cut}A /var/tmp/report\n")],
         "exec": [(1, "")],
@@ -1286,7 +1299,7 @@ async def test_what_cannot_be_read_drops_nothing_that_was_seen(
     )
     assert card.observation.missing == record.gaps != []
     # What was not read is still open for the next snapshot.
-    assert (sandbox._seen.changes == {}, sandbox._seen.last_seq == 0) == (
+    assert (sandbox._seen.changes == {}, sandbox._seen.last_seq < 2) == (
         unread in ("diff", "line"),
         unread in ("log", *holes),
     )

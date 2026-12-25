@@ -140,7 +140,7 @@ class _Seen:
     changes: dict[str, str] = field(default_factory=dict)
     stats: dict[str, str] = field(default_factory=dict)
     last_seq: int = 0
-    opened: dict[int, NetworkEvent] = field(default_factory=dict)
+    opened: dict[int, NetworkEvent | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -256,14 +256,17 @@ def _record(line: str) -> dict[str, Any] | None:
     return record if isinstance(record, dict) and _is(record.get("seq"), int) else None
 
 
-def _without_hole(output: str, after: int) -> bool:
-    """Whether these are the lines 1 to n, with all that were read before."""
-    numbers = [record["seq"] if (record := _record(line)) else None for line in output.splitlines()]
-    return len(numbers) >= after and numbers == list(range(1, len(numbers) + 1))
+def _before_hole(output: str, after: int) -> tuple[str, bool]:
+    """The lines 1 to n, and whether these are all lines and include all that were read before."""
+    lines = output.splitlines()
+    good = 0
+    while good < len(lines) and (record := _record(lines[good])) and record["seq"] == good + 1:
+        good += 1
+    return "\n".join(lines[:good]), after <= good == len(lines)
 
 
 def parse_sink_log(
-    output: str, after: int, opened: dict[int, NetworkEvent] | None = None
+    output: str, after: int, opened: dict[int, NetworkEvent | None] | None = None
 ) -> tuple[list[NetworkEvent], int, dict[str, object] | None]:
     """Return the events after line `after`, the highest line seen, and the ready/setup record.
 
@@ -271,6 +274,7 @@ def parse_sink_log(
     a connection that is already known is no new one. sink_log_gap reports what is left out here.
     """
     events: list[NetworkEvent] = []
+    # None once nothing can be added: its details came, or it was opened again.
     opened = {} if opened is None else opened
     last = after
     status: dict[str, object] | None = None
@@ -285,13 +289,15 @@ def parse_sink_log(
         last = max(last, seq)
         if kind == "tcp_detail":
             # SNI and Host arrive after the connect record, which keeps its phase.
-            if isinstance(conn, int) and conn in opened:
-                event = opened[conn]
+            if isinstance(conn, int) and (event := opened.get(conn)) is not None:
+                opened[conn] = None
                 event.sni = _host(record.get("sni"))
                 event.http_method = _text(record.get("http_method"))
                 event.http_host = _host(record.get("http_host"))
-        known = kind == "tcp" and isinstance(conn, int) and conn in opened
-        if known or kind not in {"dns", "tcp", "udp"}:
+        if kind == "tcp" and isinstance(conn, int) and conn in opened:
+            opened[conn] = None
+            continue
+        if kind not in {"dns", "tcp", "udp"}:
             continue
         events.append(
             NetworkEvent(
@@ -339,48 +345,51 @@ def _understood(record: dict[str, object]) -> bool:
 
 def sink_log_gap(output: str) -> str:
     """What keeps the recorder's whole log from being complete, or "": lines 1 to n and an end that says n."""
-    number, record = 0, dict[str, Any]()
+    record: dict[str, Any] = {}
+    reasons: dict[str, None] = {}
     opened: set[int] = set()
     waiting: set[int] = set()  # Those without their details yet.
     for number, line in enumerate(output.splitlines(), start=1):
-        if (read := _record(line)) is None:
-            return "has an unreadable line"
-        record = read
-        if record["seq"] != number:
-            return "misses a line"
-        if record.get("kind") == "limit":
-            return "reached its limit, so later attempts are not in it"
-        if record.get("kind") == "lost":
-            return "lost an attempt that it could not handle"
-        if record.get("kind") != "end" and not _understood(record):
-            return "has a line that is not understood"
-        if (kind := record.get("kind")) in {"tcp", "tcp_detail"}:
+        record = _record(line) or {}
+        kind = record.get("kind")
+        if not record:
+            reasons["has an unreadable line"] = None
+        elif record["seq"] != number:
+            reasons["misses a line"] = None
+        if kind == "limit":
+            reasons["reached its limit, so later attempts are not in it"] = None
+        elif kind == "lost":
+            reasons["lost an attempt that it could not handle"] = None
+        elif record and kind != "end" and not _understood(record):
+            reasons["has a line that is not understood"] = None
+        elif kind in {"tcp", "tcp_detail"} and not reasons:  # After a hole this would only follow from it.
             # A connection is opened once and has at most one line with details after that.
             conn = record["conn"]
             if conn in opened if kind == "tcp" else conn not in waiting:
-                return "has details without their attempt, or a connection twice"
+                reasons["has details without their attempt, or a connection twice"] = None
             opened.add(conn)
             waiting ^= {conn}
-    if record.get("kind") != "end" or record.get("count") != number:
-        return "has no proper end"
-    if record.get("waiting") is not False:
-        return "ended while attempts were still waiting to be recorded"
     lost = record.get("dropped")
     needed = {"InErrors", "ListenOverflows", "ListenDrops"}
-    if (
+    if record.get("kind") != "end" or record.get("count") != record["seq"]:
+        reasons["has no proper end"] = None
+    elif record.get("waiting") is not False:
+        reasons["ended while attempts were still waiting to be recorded"] = None
+    elif (
         not isinstance(lost, dict)
         or not needed <= lost.keys() <= needed | {"Udp6InErrors"}
         or not all(_is(value, int) for value in lost.values())
     ):
-        return "can miss attempts: the system's count of what it dropped could not be read"
-    if waiting:  # The recorder writes the details of every connection before its end.
-        return "has an attempt without its details"
-    if any(lost.values()):
+        reasons["can miss attempts: the system's count of what it dropped could not be read"] = None
+    elif any(lost.values()):
         # An overflow is counted as a drop, too.
         tcp = max(lost["ListenOverflows"], lost["ListenDrops"])
         udp = lost["InErrors"] + lost.get("Udp6InErrors", 0)
-        return f"misses what the system dropped before the recorder saw it: {tcp} TCP and {udp} UDP packets"
-    return ""
+        text = f"misses what the system dropped before the recorder saw it: {tcp} TCP and {udp} UDP packets"
+        reasons[text] = None
+    if waiting and not reasons:  # The recorder writes the details of every connection before its end.
+        reasons["has an attempt without its details"] = None
+    return "; it ".join(reasons)
 
 
 def _text(value: object) -> str | None:
@@ -832,11 +841,12 @@ class Sandbox:
         log = await self._read("logs", self.sink_id)
         running = await self._read("inspect", "--format", "{{.State.Running}}", self.sink_id)
         events: list[NetworkEvent] = []
-        if log is not None and not _without_hole(log, seen.last_seq):
-            log = None  # What is missing could belong to an earlier phase, so nothing of it counts.
+        whole = False
         if log is not None:
-            events, seen.last_seq, _ = parse_sink_log(log, seen.last_seq, seen.opened)
-        if log is None or (running or "").strip() != "true":
+            # What comes after a hole could belong to an earlier phase, so only the lines before it count.
+            start, whole = _before_hole(log, seen.last_seq)
+            events, seen.last_seq, _ = parse_sink_log(start, seen.last_seq, seen.opened)
+        if not whole or (running or "").strip() != "true":
             gaps.append("The network recorder stopped or could not be read.")
             unreadable = True
         self._seen = seen

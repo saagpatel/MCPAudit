@@ -925,9 +925,13 @@ def test_an_attempt_without_a_name_is_shown() -> None:
 def test_a_late_name_completes_its_attempt() -> None:
     connect = '{"seq": 1, "kind": "tcp", "conn": 1, "dst_ip": "192.0.2.1", "dst_port": 443}'
     detail = '{"seq": 2, "kind": "tcp_detail", "conn": 1, "bytes": 9, "sni": "late.example.test"}'
-    opened: dict[int, NetworkEvent] = {}
+    opened: dict[int, NetworkEvent | None] = {}
     first, last, _ = parse_sink_log(connect, 0, opened)
     assert parse_sink_log(detail, last, opened)[0] == [] and hosts(first) == ["late.example.test:443"]
+    # Nothing is added once its details came, or after the same connection was opened again.
+    parse_sink_log(detail.replace("late", "other"), 1, opened)
+    twice, _, _ = parse_sink_log("\n".join([connect, connect, detail]).replace('"seq": 1', '"seq": 2'), 0)
+    assert (hosts(first), hosts(twice)) == (["late.example.test:443"], ["192.0.2.1:443"])
 
 
 READABLE = {"exec": [(1, "")], "logs": [(0, "")], "inspect": [(0, "true")]}
