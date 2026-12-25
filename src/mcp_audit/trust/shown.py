@@ -9,10 +9,13 @@ from __future__ import annotations
 import logging
 import os
 import re
-from collections.abc import Iterator
+import unicodedata
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from hashlib import sha256
-from typing import Any, TypeVar
+from itertools import accumulate
+from typing import Any, Literal, TypeVar
 from urllib.parse import quote
 
 from pydantic import BaseModel
@@ -42,14 +45,27 @@ def shown(text: str) -> str:
     home = os.path.expanduser("~").rstrip("/\\")
     if home not in {"", "~"}:
         # Inside an address the path is encoded, with or without its slashes.
-        paths = (home, os.path.realpath(home), normalize_text(home))
-        forms = {form for path in paths for form in _spellings(path)}
-        pattern = "|".join(map(re.escape, sorted(forms, key=len, reverse=True)))
-        found = re.compile(rf"(?:{pattern})(?![\w-])", re.IGNORECASE)
+        paths = {unicodedata.normalize(f, path) for path in (home, os.path.realpath(home)) for f in _FORMS}
+        text = _path_pattern(form for path in paths for form in _spellings(path)).sub("~", text)
         # An invisible or look-alike character can stand inside the path, too.
-        plain = normalize_text(text)
-        text = found.sub("~", plain if found.search(plain) else text)
+        plain = [] if text.isascii() else [normalize_text(char) for char in text]
+        ends = list(accumulate(map(len, plain)))
+        for match in reversed([*_path_pattern(map(_fold, paths)).finditer("".join(plain))]):
+            start, end = bisect_right(ends, match.start()), bisect_left(ends, match.end()) + 1
+            text = f"{text[:start]}~{text[end:]}"
     return text
+
+
+_FORMS: tuple[Literal["NFC", "NFD"], ...] = ("NFC", "NFD")
+
+
+def _fold(text: str) -> str:
+    return "".join(map(normalize_text, text))
+
+
+def _path_pattern(paths: Iterable[str]) -> re.Pattern[str]:
+    longest_first = sorted(set(paths), key=len, reverse=True)
+    return re.compile(rf"(?:{'|'.join(map(re.escape, longest_first))})(?![\w-])", re.IGNORECASE)
 
 
 def _spellings(path: str) -> tuple[str, ...]:

@@ -167,7 +167,9 @@ def http_request(data: bytes) -> tuple[str, str | None] | None:
     for line in lines[1:]:
         key, _, value = line.partition(":")
         if key.strip().lower() == "host":
-            host = whole(value.strip().lower())
+            name, colon, port = value.strip().lower().rpartition(":")
+            ported = bool(name) and port.isdigit() and len(port) <= 5
+            host = f"{whole(name)}:{port}" if ported else whole(name + colon + port)
     return parts[0].upper() if len(parts[0]) <= 16 else "OVERLONG", host
 
 

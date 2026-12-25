@@ -141,6 +141,9 @@ class Observation(BaseModel):
     prompts: list[str] = Field(default_factory=list)
     resources: int | None = None
     phases: list[Phase] = Field(default_factory=list)
+    # What keeps this from being a whole observation. verdict.settle() completes it, and every
+    # reassuring sentence, rule and verdict depends on it being empty.
+    missing: list[str] = Field(default_factory=list)
     synthetic_env: list[str] = Field(default_factory=list)
     sandbox: list[str] = Field(default_factory=list)
     limits: list[str] = Field(default_factory=list)

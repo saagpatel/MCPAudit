@@ -192,6 +192,27 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
     return found
 
 
+def settle(observation: Observation) -> None:
+    """Decide in one place whether the observation is whole; without that there is no good news."""
+    missing = observation.missing
+    if not observation.tools_listed:
+        missing.append("The server did not run, or its tools were not listed.")
+    elif observation.status != "complete":
+        missing.append("The session ended before everything was observed.")
+    if silent := [phase.tool for phase in observation.phases if phase.tool and phase.is_error is None]:
+        missing.append(f"These calls got no answer: {', '.join(silent)}.")
+    # A rewrite during shutdown is never seen; the limits say so.
+    unchecked = [p.name for p in observation.phases if not p.rewrites_checked and p.name != "shutdown"]
+    if unchecked:
+        missing.append(f"Rewritten files could not all be checked during: {', '.join(unchecked)}.")
+    if missing:
+        observation.network_policy = None  # It promises that everything was captured.
+        observation.status = "partial" if observation.status == "complete" else observation.status
+        for tool in observation.tools:
+            if tool.exercised:
+                tool.exercised, tool.skip_reason = False, "answered, but the observation is not whole"
+
+
 def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, str]:
     severities = {m.severity for m in found}
     if "high" in severities:
@@ -203,8 +224,8 @@ def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, st
         return "incomplete", "Incomplete: the server could not be observed, so behaviour is unknown."
     if "medium" in severities:
         return "review", "Review before installing: what it did differs from what it claims."
-    if observation.status == "partial":
-        return "incomplete", "Incomplete: observation stopped early; review the gaps below."
+    if observation.missing:
+        return "incomplete", "Incomplete: something could not be observed; see what is missing below."
     if observation.mode == "outside":
         return (
             "no_mismatches_observed",
@@ -238,10 +259,9 @@ def suggestions(
         # What this command refused to contact is not suggested either.
         resolution = resolution.model_copy(update={"remote": None})
     result = [_launch(resolution, key, command)]
-    if not observation.tools_listed:
-        # "No attempts seen" would read as good news about a server that never ran.
-        body = "Nothing was observed that a rule could rest on: the server did not run, or its tools "
-        return [*result, Suggestion(title=_NO_RULE, format="text", body=body + "were not listed.")]
+    if observation.missing:
+        body = "A rule needs a whole observation. Missing:\n" + "\n".join(observation.missing)
+        return [*result, Suggestion(title=_NO_RULE, format="text", body=body)]
     # Other names could be a pattern, as * is, or match nothing, as a hidden one does.
     plain = [tool for tool in observation.tools if _RULE_NAME.fullmatch(tool.name)]
     if observation.tools:
@@ -288,15 +308,11 @@ def _permissions(
     key: str, observation: Observation, found: list[Mismatch], tools: list[ToolSummary]
 ) -> Suggestion:
     flagged = {m.tool for m in found if m.tool and m.severity == "high"}
-    # allow needs a clean, completed, fully checked call; anything less stays under ask.
+    # allow needs a clean, successful call. That all of it was seen is settled before.
     clean = {
         phase.tool
         for phase in observation.phases
-        if phase.tool
-        and not (phase.file_changes or phase.network)
-        and phase.error is None
-        and phase.is_error is False
-        and phase.rewrites_checked
+        if phase.tool and not (phase.file_changes or phase.network) and phase.is_error is False
     }
     effects = {phase.tool for phase in observation.phases if phase.tool} - clean
     allow, ask, deny = [], [], []
@@ -304,12 +320,7 @@ def _permissions(
         rule = f"mcp__{key}__{tool.name}"
         if tool.name in flagged or tool.destructive_hint is True or tool.injection:
             deny.append(rule)
-        elif (
-            observation.status == "complete"
-            and tool.read_only_hint is True
-            and tool.name in clean
-            and tool.name not in effects
-        ):
+        elif tool.read_only_hint is True and tool.name in clean and tool.name not in effects:
             allow.append(rule)
         else:
             ask.append(rule)
@@ -487,6 +498,7 @@ def build_card(
         # A list is judged as a whole: a flag can say that the next argument is private.
         package.arguments = shown_arguments(published.arguments, SYNTHETIC_VALUE)
         package.launch_arguments = shown_arguments(published.launch_arguments, LAUNCH_PLACEHOLDER)
+    settle(observation)
     found = mismatches(resolution, observation, [cleaned(entry) for entry in drift])
     verdict, headline = decide(observation, found)
     if verdict == "incomplete" and any(check.id == "metadata.unusable" for check in resolution.checks):

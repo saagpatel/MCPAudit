@@ -88,8 +88,10 @@ def test_the_home_path_is_hidden_in_every_spelling(home: str, monkeypatch: pytes
     assert shown(f"{home[:-3]}\x1b[31m{home[-3:]}\x1b[0m/config") == "~/config"
     assert shown(home + "2/x") == home + "2/x"
     # An invisible or look-alike character, a sentence that follows, and the name behind a link.
-    assert shown(f"{home[:-3]}\u200b{home[-3:]}/x") == shown(home.replace("ex", "\u0435x") + "/x") == "~/x"
+    assert shown(f"{home[:-3]}\u200b{home[-3:]}/x") == shown(home.replace("exa", "\u0435xa") + "/x") == "~/x"
     assert shown(home + ".Then") == "~.Then"
+    # Only the path is replaced, not the look-alikes around it.
+    assert shown(f"\u0440\u0430\u0441 {home[:-3]}\u200b{home[-3:]}/\u0441") == "\u0440\u0430\u0441 ~/\u0441"
     link = Path(home).with_name("link")
     link.symlink_to(home)
     monkeypatch.setenv("HOME", str(link))
@@ -327,6 +329,10 @@ def test_an_overlong_or_unfinished_name_is_never_shown_in_part() -> None:
     assert sinkhole_agent.http_request(request) == ("GET", "overlong-name")
     assert sinkhole_agent.http_request(request[:-20]) == ("GET", None)
     assert sinkhole_agent.http_request(request.replace(b"GET", b"G" * 17)) == ("OVERLONG", "overlong-name")
+    longest = b"x" * 253 + b":8080"
+    assert sinkhole_agent.http_request(request.replace(host, longest)) == ("GET", longest.decode())
+    record = {"kind": "tcp", "seq": 1, "http_host": longest.decode()}
+    assert parse_sink_log(json.dumps(record), 0)[0][0].http_host == longest.decode()
     hello = client_hello(host.decode())
     assert sinkhole_agent.tls_sni(hello) == "overlong-name"
     assert sinkhole_agent.tls_sni(client_hello(SECRET)[:-20]) is None
@@ -377,7 +383,7 @@ async def test_client_output_is_never_repeated_and_leftovers_are_named(
     assert "correcthorse" not in text and home not in text and str(tmp_path) not in text
     assert observation.runtime == "docker 27.1 (linux)"
     assert fail in {"rm", "rmi"} or "exit code 9" in (observation.error or "")
-    left = next((limit for limit in observation.limits if "can be left" in limit), "")
+    left = next((gap for gap in observation.missing if "can be left" in gap), "")
     assert ("mcp-audit-trust-install-" in left, "mcp-audit-trust-run:" in left) == (
         fail == "rm",
         fail == "rmi",
@@ -401,25 +407,84 @@ async def test_source_builds_are_advised_only_if_a_wheel_is_missing(
     assert ("--allow-install-scripts" in (observation.error or "")) == advised
 
 
-async def test_a_server_that_never_ran_gets_no_good_news(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _stand_in(monkeypatch: pytest.MonkeyPatch, ending: str, names: list[str]) -> None:
+    """A server that ends its session at a given point; no process is started."""
+
+    class Server:
+        server_capabilities = SimpleNamespace(prompts=ending.startswith("hang") or None, resources=None)
+
+        def __init__(self, *_: Any, **__: Any) -> None: ...
+
+        async def __aenter__(self) -> Server:
+            if ending == "never started":
+                raise ConnectionError
+            return self
+
+        async def __aexit__(self, *_: object) -> None: ...
+
+        async def list_tools(self, cursor: str | None) -> Any:
+            if ending == "exit before the list":
+                raise ConnectionError
+            hints = {"readOnlyHint": True}
+            tools = [session.SdkTool(name=name, input_schema={}, annotations=hints) for name in names]
+            return SimpleNamespace(tools=tools, next_cursor=None)
+
+        async def list_prompts(self, cursor: str | None) -> Any:
+            await anyio.sleep_forever()
+
+        async def call_tool(self, name: str, _: Any) -> Any:
+            if ending == "exit at the first call":
+                raise ConnectionError
+            if ending == "no call answered":
+                await anyio.sleep_forever()
+            return SimpleNamespace(is_error=ending == "answered with an error")
+
+    monkeypatch.setattr(session, "Client", Server)
+    monkeypatch.setattr(session, "observe_session", lambda _: session.ProtocolObservation())
+
+
+GOOD_NEWS = ["no writes", "no network", "no egress", "nothing else", "nothing leaves", "deny", "mcp__"]
+GOOD_NEWS += ["None found", "\n  none", ">none<", ">yes<", "exercised: a", '"exercised":true', "O MISMATCHES"]
+EARLY = ["install failed", "never started", "exit before the list", "hang after the list"]
+EARLY += ["exit at the first call", "no call answered", "clean-up failed"]
+EARLY += ["snapshot 1", "snapshot 2", "snapshot 4"]  # Startup, the first call, shutdown.
+
+
+@pytest.mark.parametrize("ending", [*EARLY, "answered with an error", ""])
+async def test_only_a_whole_observation_gives_good_news(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
-    async def nothing(*_: Any) -> Any:
+    taken: list[int] = []
+
+    async def nothing(*_: Any) -> None: ...
+
+    async def snapshot(_: Sandbox) -> PhaseRecord:
+        taken.append(1)
+        if ending == f"snapshot {len(taken)}":
+            raise run.SandboxError("not recorded")
         return PhaseRecord([], 0, [], True)
 
-    async def failed(*_: Any) -> list[ToolInfo]:
-        return []
-
-    for name in ("start_sink", "stop_server", "snapshot"):
-        monkeypatch.setattr(Sandbox, name, nothing)
-    monkeypatch.setattr(run, "observe_stdio", failed)
+    _stand_in(monkeypatch, ending, ["a", "b"])
+    for name, stand_in in (("start_sink", nothing), ("stop_server", nothing), ("snapshot", snapshot)):
+        monkeypatch.setattr(Sandbox, name, stand_in)
+    fail = {"install failed": "--name", "clean-up failed": "rm"}.get(ending, "none")
+    plan = ExercisePlan(startup_timeout=1, call_timeout=0.01, settle_seconds=0)
+    options = TrustOptions(sandbox=_client(tmp_path, "", fail), plan=plan)
     package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
-    options = TrustOptions(sandbox=_client(tmp_path, "", "none"))
     observation, _, _ = await run.observe_container(package, options)
     card = build_card(_resolved(), observation, [], None)
-    assert [found.title for found in card.suggestions] == ["Pinned launch entry", "No rule suggested"]
-    assert "no writes" not in terminal(card) and "deny" not in terminal(card)
-    assert "Nothing was observed" in terminal(card) and card.verdict == "incomplete"
+    assert (card.observation.missing == []) == (ending in {"", "answered with an error"})
+    assert ("not listed" in str(card.observation.missing)) == (ending in EARLY[:3])
+    if card.observation.missing:
+        assert card.verdict == "incomplete"
+        assert [found.title for found in card.suggestions] == ["Pinned launch entry", "No rule suggested"]
+        for text in (terminal(card), html(card), card.model_dump_json()):
+            assert [news for news in GOOD_NEWS if news in text] == []
+            assert all(gap.split(":")[0] in text for gap in card.observation.missing)
+    elif ending:
+        assert "exercised: none" in terminal(card) and "called, but it returned an error" in terminal(card)
+    else:
+        assert "exercised: a, b" in terminal(card) and card.verdict == "no_mismatches_observed"
 
 
 async def test_isolation_facts_are_our_own_words(tmp_path: Path, home: str) -> None:
@@ -446,28 +511,10 @@ async def test_a_runtime_that_reports_no_linux_is_not_quoted(tmp_path: Path) -> 
 async def test_a_hang_keeps_the_tools_and_a_repeated_name_drops_them(
     monkeypatch: pytest.MonkeyPatch, names: list[str], remote: bool
 ) -> None:
-    class Server:
-        server_capabilities = SimpleNamespace(prompts=True, resources=None)
-
-        def __init__(self, *_: Any, **__: Any) -> None: ...
-
-        async def __aenter__(self) -> Server:
-            return self
-
-        async def __aexit__(self, *_: object) -> None: ...
-
-        async def list_tools(self, cursor: str | None) -> Any:
-            tools = [session.SdkTool(name=name, input_schema={}) for name in names]
-            return SimpleNamespace(tools=tools, next_cursor=None)
-
-        async def list_prompts(self, cursor: str | None) -> Any:
-            await anyio.sleep_forever()
-
     async def snapshot() -> PhaseRecord:
         return PhaseRecord([], 0, [], True)
 
-    monkeypatch.setattr(session, "Client", Server)
-    monkeypatch.setattr(session, "observe_session", lambda _: session.ProtocolObservation())
+    _stand_in(monkeypatch, "hang after the list", names)
     observation, plan = Observation(mode="outside", status="failed"), ExercisePlan(startup_timeout=0.05)
     if remote:
         url = "http://127.0.0.1:9/mcp"
@@ -494,7 +541,7 @@ async def test_a_session_error_names_only_its_kind(monkeypatch: pytest.MonkeyPat
     params = session.StdioServerParameters(command=str(script))
     await session.observe_stdio(params, snapshot, ExercisePlan(startup_timeout=5), observation)
     assert (observation.error or "").startswith("Session failed (")
-    assert any("(ValueError)" in limit for limit in observation.limits)
+    assert any("(ValueError)" in gap for gap in observation.missing)
 
     def refuse(*_: Any, **__: Any) -> Any:
         raise ConnectionError(f"password: correcthorse {SECRET}")

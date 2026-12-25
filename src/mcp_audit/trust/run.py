@@ -69,7 +69,7 @@ def synthetic_env(package: PackageRef) -> dict[str, str]:
 async def observe_container(
     package: PackageRef, options: TrustOptions, checks: list[Check] | None = None
 ) -> tuple[Observation, list[ToolInfo], list[str] | None]:
-    observation = Observation(mode="container", status="failed", network_policy=SINKHOLE_POLICY)
+    observation = Observation(mode="container", status="failed")
     env = synthetic_env(package)
     observation.synthetic_env = sorted(env)
     if proxies := sorted(var.name for var in package.env if var.required and var.name in PROXY_NAMES):
@@ -81,7 +81,7 @@ async def observe_container(
         "with install scripts and source builds "
         + ("enabled." if options.sandbox.allow_install_scripts else "disabled.")
     )
-    async with Sandbox(options.sandbox, observation.limits.append) as sandbox:
+    async with Sandbox(options.sandbox, observation.missing.append) as sandbox:
         observation.runtime = sandbox.runtime
         try:
             prepared = await sandbox.prepare(package)
@@ -102,6 +102,7 @@ async def observe_container(
                 f" ({prepared.base_digest})" if prepared.base_digest else ""
             )
             await sandbox.start_sink()
+            observation.network_policy = SINKHOLE_POLICY
         except SandboxError as exc:
             observation.error = str(exc)
             observation.limits.insert(0, install)
@@ -116,8 +117,6 @@ async def observe_container(
         try:
             await sandbox.stop_server()
             record = await sandbox.snapshot()
-            if not (observation.tools_listed or record.changes or record.network):
-                return observation, tools, command  # "Nothing" would read as good news here.
             observation.phases.append(
                 Phase(
                     name="shutdown",
@@ -128,8 +127,7 @@ async def observe_container(
                 )
             )
         except SandboxError as exc:
-            observation.status = "partial" if observation.status == "complete" else observation.status
-            observation.limits.append(f"Shutdown was not recorded: {exc}")
+            observation.missing.append(f"Shutdown was not recorded: {exc}")
         if not sandbox.ipv6:
             observation.limits.append("IPv6 attempts were blocked but not recorded.")
     return observation, tools, command

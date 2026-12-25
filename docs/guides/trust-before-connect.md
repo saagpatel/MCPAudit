@@ -169,8 +169,11 @@ pin before you share it.
   without its description, and gets no suggested permission.
 - A tool whose name has other characters than `A-Z a-z 0-9 _ . -` gets no suggested
   permission, because `*` could stand for every tool. The card names it.
-- If the server didn't run, didn't list its tools or lists a tool name twice, the card
-  suggests no rules, and there is no pin.
+- Good news needs a whole observation: the server ran and listed its tools, every call
+  was answered, and recording and clean-up worked to the end. Otherwise the card says what
+  is missing, suggests no rules and never ends with `no_mismatches_observed`.
+- A call that returned an error was answered, but doesn't count as exercised.
+- If the server didn't list its tools or lists a tool name twice, there is no pin.
 - If one declared argument can't be shown, the suggested launch entry has
   `<hidden arguments>` instead of all of them.
 - Errors name only what failed, with an exit code, HTTP status or kind of error. The

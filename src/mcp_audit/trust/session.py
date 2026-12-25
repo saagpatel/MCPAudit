@@ -270,14 +270,7 @@ async def observe_stdio(
                         await _inspect(client, observation, tools)
                     await _record(observation, Phase(name="startup"), snapshot, plan.settle_seconds)
                     await _exercise(client, tools, plan, observation, snapshot)
-            unchecked = [p.name for p in observation.phases if not p.rewrites_checked]
-            observation.status = "partial" if unchecked else "complete"
-            if unchecked:
-                observation.limits.append(
-                    "Rewrite checks were incomplete during "
-                    + ", ".join(unchecked)
-                    + "; effects may be missing."
-                )
+            observation.status = "complete"
         except Exception as exc:  # noqa: BLE001 - every failure becomes card evidence
             observation.status = "partial" if observation.tools_listed else "failed"
             observation.error = f"Session failed ({_kinds(exc)})."
@@ -287,7 +280,7 @@ async def observe_stdio(
                 except Exception as record_error:  # noqa: BLE001 - the session error already explains it
                     known = isinstance(record_error, SandboxError)
                     reason = str(record_error) if known else type(record_error).__name__
-                    observation.limits.append(f"Startup effects could not be recorded ({reason}).")
+                    observation.missing.append(f"Startup effects could not be recorded ({reason}).")
     return tools
 
 
@@ -309,11 +302,15 @@ async def _exercise(
             with anyio.fail_after(plan.call_timeout):
                 result = await client.call_tool(tool.name, arguments)
             phase.is_error = bool(result.is_error)
+            summary.exercised = not phase.is_error
         except TimeoutError:
             phase.error = f"no response within {plan.call_timeout:.0f}s"
         except Exception as exc:  # noqa: BLE001 - recorded on the phase
             phase.error = type(exc).__name__
-        summary.exercised = True
+        if not summary.exercised:
+            summary.skip_reason = (
+                f"called, but it {'returned an error' if phase.is_error else 'did not answer'}"
+            )
         await _record(observation, phase, snapshot, plan.settle_seconds)
 
 

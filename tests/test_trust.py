@@ -328,7 +328,7 @@ def test_remote_card_says_outside_only() -> None:
         kind="url",
         remote=RemoteRef(type="x", url="https://mcp.example.com/mcp"),
     )
-    obs = Observation(mode="outside", status="complete", limits=list(REMOTE_LIMITS))
+    obs = Observation(mode="outside", status="complete", tools_listed=True, limits=list(REMOTE_LIMITS))
     card = build_card(res, obs, [], None)
     assert "from outside" in card.headline
     assert "observed from outside only" in terminal(card)
@@ -580,10 +580,8 @@ async def test_snapshot_collection_failures_raise(
 )
 def test_unsuccessful_or_unchecked_calls_are_never_allowed(phase: Phase) -> None:
     card = build_card(resolution(), observation([Phase(name="startup"), phase]), [], None)
-    permissions = json.loads(next(s for s in card.suggestions if s.title.startswith("Tool")).body)[
-        "permissions"
-    ]
-    assert permissions["allow"] == [] and "mcp__notes__list_notes" in permissions["ask"]
+    rules = [json.loads(s.body)["permissions"] for s in card.suggestions if s.title.startswith("Tool")]
+    assert all(rule["allow"] == [] for rule in rules) and (card.verdict == "incomplete") != bool(rules)
 
 
 def test_partial_observation_never_allows() -> None:
@@ -591,7 +589,7 @@ def test_partial_observation_never_allows() -> None:
     obs.status = "partial"
     card = build_card(resolution(), obs, [], None)
     assert card.verdict == "incomplete"
-    assert json.loads(card.suggestions[1].body)["permissions"]["allow"] == []
+    assert card.verdict == "incomplete" and "mcp__" not in card.model_dump_json()
 
 
 def test_skipped_observation_is_incomplete() -> None:

@@ -251,7 +251,8 @@ def parse_sink_log(output: str, after: int) -> tuple[list[NetworkEvent], int, di
 def _text(value: object) -> str | None:
     if not isinstance(value, str) or not value:
         return None
-    return value if len(value) <= 253 else "overlong-name"  # Never a part of it: see the agent.
+    # A name and its port, or a marker, never a part: see the agent.
+    return value if len(value) <= 259 else "overlong-name"
 
 
 _NOT_HOSTNAME = re.compile(r"[^a-z0-9._:-]")
