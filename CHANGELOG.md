@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **`pin` exits 1 while a client config cannot be read in full**, connects to no server and
+  changes no pin. This covers `pin`, `--server`, `--refresh`, `--stale` and `--clear-stale`,
+  with and without `--apply`. In 4.0.0 they went on with the configs they could read.
+  The message names each config to repair: broken JSON (with its line), an empty file, a
+  key repeated in a server map or on the way to one, a folder that may not be opened, a
+  link that leads nowhere. `--clear`, `--status` and the key commands still work.
+- **`check` can newly exit 2 under `fail_on.config_health`**: a config behind a link that
+  leads nowhere, and locations that cannot be worked out, are now findings.
+
+### Fixed
+
+- The known limit of 4.0.0 is gone: `pin --clear-stale --apply` deletes nothing while a
+  config cannot be read, one behind a link to a disk that isn't connected included. It
+  also keeps the baseline of a server whose entry was rejected. A config that is simply
+  missing still cannot be noticed, so look at the list first.
+- Discovery and `check` report a config that cannot be read once and in the same words,
+  such as `unreadable config file: PermissionError`. Plain `check` said `unreadable config`.
+- `list_discovered_servers`, `get_high_risk_servers` and the `get_*_findings` tools of
+  `serve` warn with `config_not_audited` about each config or entry that was left out, and
+  `check_server` names the config that stops it.
+- A server map that is `null`, a Cursor or VS Code file with only comments and an empty
+  VS Code `settings.json` count as no servers. A setting repeated outside the server maps
+  no longer stops `check_server`.
+
 ## [4.0.0] - 2026-12-25
 
 ### Read this first: `serve` lookup tools no longer connect on their own
