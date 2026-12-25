@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import accumulate, product
+from itertools import accumulate, product, takewhile
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -1419,14 +1419,35 @@ _COLON = re.compile(":|%3a", re.IGNORECASE)
 _WINDOWS_ANCHOR = re.compile(r"[A-Za-z]:(?=[\\/])|\\\\")
 
 
+_ADDRESS = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+://")
+_WINDOWS = os.name == "nt"
+
+
+def _without_login(original: str, redacted: str, scheme: str = "") -> str:
+    """Hide all before the last @, or everything if it matters whether secrets are redacted first.
+
+    Cutting out a login first can take the name of a secret with it and show the rest of its
+    value; redacting first can take the last @ away and show the rest of a password.
+    """
+    shown, cut = (f"{scheme}{_REDACTED}@{text.rpartition('@')[2]}" for text in (redacted, original))
+    return shown if shown == redact_text(cut) else _REDACTED
+
+
 def one_line_path(path: str | Path) -> str:
     """A path argument for one message line, without what can be a login before its last @."""
     text = str(path)
-    login = _COLON.search(os.path.splitdrive(text.rpartition("@")[0])[1])
-    if "@" in text and (login or not os.path.lexists(text)):
+    drive = 2 if _WINDOWS and text[:1].isalpha() and text[1:2] == ":" else 0
+    if "@" in text and (_COLON.search(text.rpartition("@")[0], drive) or not os.path.lexists(text)):
         scheme = "https://" if text.startswith("https:/") else ""
-        text = f"{scheme}{_REDACTED}@{text.rpartition('@')[2]}"
+        text = _restore_slashes(text)
+        text = _without_login(text, redact_text(text), scheme)
     return one_line(text)
+
+
+def _shorten(part: str) -> str:
+    before, _, after = part.rpartition("@")
+    colon = _COLON.search(before)
+    return f"{_REDACTED}@{after}" if colon and colon[0] != before else part
 
 
 def report_path(path: str | Path) -> str:
@@ -1436,23 +1457,28 @@ def report_path(path: str | Path) -> str:
     """
     text = str(path)
     windows = _WINDOWS_ANCHOR.match(text)
-    anchor = windows[0] if windows else ""
-    parts = re.split(r"([\\/])" if windows else "(/)", text[len(anchor) :])
-    for index, part in enumerate(parts):
-        before, _, after = part.rpartition("@")
-        colon = _COLON.search(before)
-        if colon and colon[0] != before:
-            parts[index] = f"{_REDACTED}@{after}"
-    return anchor + "".join(parts)
+    anchor = windows.end() if windows else 0
+    separators = r"([\\/])" if windows or _WINDOWS else "(/)"
+    parts = re.split(separators, text[anchor:])
+    short = list(map(_shorten, parts))
+    if short == parts:
+        return text
+    redacted = redact_text(text)
+    shown = text[:anchor] + "".join(short)
+    if redacted in (text, shown):
+        return shown
+    # Something else in the path is secret too: keep only the folders before the first secret.
+    others = re.split(separators, redacted[anchor:])
+    same = takewhile(lambda three: len(set(three)) == 1, zip(parts, short, others, strict=False))
+    start = text[:anchor] if redacted.startswith(text[:anchor]) else ""
+    return start + "".join(part for part, *_ in same) + _REDACTED
 
 
 def report_project(key: str) -> str:
-    """A project key for a report. One that is no absolute path can be a mistyped address with a login."""
-    if not key.startswith("/") and not _WINDOWS_ANCHOR.match(key) and ":/" not in key:
-        before, _, after = key.rpartition("@")
-        if ":" in before:
-            key = f"{_REDACTED}@{after}"
-    return report_path(key)
+    """A project key for a report. One that is no path and no address can be a mistyped login."""
+    if key.startswith("/") or _WINDOWS_ANCHOR.match(key) or _ADDRESS.match(key):
+        return report_path(key)
+    return _without_login(key, redact_text(key)) if _COLON.search(key.rpartition("@")[0]) else key
 
 
 def one_line_error(exc: Exception, *paths: Path | None) -> str:
@@ -1879,7 +1905,10 @@ def _redact_config_pointer(pointer: str) -> str:
     """Redact credentials inside each JSON Pointer token, which ``~1`` escaping hides."""
     if pointer.startswith("/projects/"):
         head, project, *rest = pointer[1:].split("/")
-        project = report_project(project.replace("~1", "/").replace("~0", "~"))
+        key = project.replace("~1", "/").replace("~0", "~")
+        project = report_project(key)
+        if ":" in key.rpartition("@")[0] and ":/" not in key and not re.match(r"[A-Za-z]:\\", key):
+            project = _without_login(key, redact_text(key))  # a pointer hides more, also in a real path
         pointer = "/" + "/".join((head, project.replace("~", "~0").replace("/", "~1"), *rest))
     if "~" not in pointer and _argv_safe_ascii(pointer):
         # With no escaped delimiters, every token is a safe ASCII substring.

@@ -95,18 +95,15 @@ OPTION_TABLE: Mapping[str, OptionTranslation] = MappingProxyType(
 _CLIENTS = ("claude_code", "claude_desktop", "cursor", "vscode", "windsurf")
 
 
-_PATH_OPTIONS = {
-    *("--config", "--override-config", "--policy", "--pin-file", "--previous"),
-    *("--output-json", "--sarif", "--html", "--card"),
-}
+_PATH_OPTIONS = (
+    "--config --override-config --policy --pin-file --previous --output-json --sarif --html --card".split()
+)
 
 
 def _shown(argv: tuple[str, ...]) -> tuple[str, str]:
     """The command to print, and which options need their real path back; the one that runs has it."""
-    shown = [
-        report_path(arg) if option in _PATH_OPTIONS else arg
-        for option, arg in zip(("", *argv), argv, strict=False)
-    ]
+    pairs = zip(("", *argv), argv, strict=False)
+    shown = [report_path(arg) if option in _PATH_OPTIONS else arg for option, arg in pairs]
     options = [argv[index - 1] for index, arg in enumerate(argv) if shown[index] != arg]
     return shlex.join(shown), f"put the real path back after {', '.join(options)}" if options else ""
 

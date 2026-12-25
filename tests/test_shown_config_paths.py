@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import ntpath
+import re
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -10,8 +12,12 @@ from types import SimpleNamespace
 import pytest
 from click.testing import CliRunner
 
+from mcp_audit import redaction
 from mcp_audit.cli import main
+from mcp_audit.engine import ScanOptions, run_scan
+from mcp_audit.sarif import SarifGenerator
 from mcp_audit.server import _build_mcp_server
+from tests.conftest import make_server_config
 
 SERVER = {"mcpServers": {"s": {"command": "sh", "args": ["-c", "x"]}}}
 # Each digit is a report file. "serve" stands for the answer of its scan tool.
@@ -23,7 +29,6 @@ OUTPUTS = [
     f"inspect --config {'s' * 40}://host/x?key=made-up-password",
     "check --include-discovered --details",
     "check --include-discovered --json --output-json 1 --sarif 2 --html 3",
-    "check --include-discovered --verbose --sarif 1 --sarif-profile extended",
     "check --config empty.json",
     "check --config .mcp.json --sarif 1 --sarif-profile extended",
     "scan --config {place}/.mcp.json",
@@ -34,20 +39,19 @@ OUTPUTS = [
 ]
 
 
+KEYS = """me%3Amade/up-password@host
+me:made/up-password@host/work:/dir
+me:up@password2token=abc@host/x
+https://host/x?key=abc:def@made-up-password
+/team@work/me:made-up-password-token=x@host
+/token=t xyz/me:made-up-password-token=x@host/x""".splitlines()
+LOGINS = ["me:made-up'password@host", "me%3Amade-up'password@host", "login:@host", "token=a:b@password"]
+
+
 @pytest.mark.parametrize("command", OUTPUTS)
-@pytest.mark.parametrize(
-    "folder,exact",
-    [
-        ("me:made-up'password@host", False),
-        ("me%3Amade-up'password@host", False),
-        ("login:@host", False),
-        ("a@b", True),
-        ("10:30/a@b", True),
-        ("build:debug/packages/@scope", True),
-    ],
-)
+@pytest.mark.parametrize("folder", [*LOGINS, "a@b", "10:30/a@b", "build:debug/packages/@scope"])
 def test_only_a_login_is_left_out_of_a_shown_config_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, folder: str, exact: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, folder: str
 ) -> None:
     async def awatch(*_: str, **__: object) -> AsyncIterator[object]:
         if not seen:
@@ -56,9 +60,11 @@ def test_only_a_login_is_left_out_of_a_shown_config_path(
 
     seen: list[int] = []
     place = tmp_path / folder
+    exact = folder not in LOGINS
+    shown_folder = folder if exact else "<redacted>@host"
     others = {f"/{'d/' * 600}{folder}": SERVER, f"C:\\work\\{folder}": SERVER}
     if not exact:
-        others["me:made/up-password@host"] = SERVER  # no path, so rather a mistyped address
+        others |= dict.fromkeys(KEYS, SERVER)
     (place / ".vscode").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(place))
     monkeypatch.chdir(place)
@@ -80,14 +86,15 @@ def test_only_a_login_is_left_out_of_a_shown_config_path(
         assert len(shown) == 1 + sum(map(str.isdigit, command))
     assert "password" not in "".join(shown)
     text = "".join(shown).replace("\n", "")
-    # The change lines of watch follow the stricter rule for messages.
-    assert ("<redacted>@" in text) <= (not exact or command.startswith("watch"))
-    if "--config" not in command or "{place}" in command:
+    if exact and not command.startswith("watch"):  # its change lines and all pointers have a stricter rule
+        assert "<redacted>@" not in re.sub('"config_pointer": "[^"]*"', "", text)
+    # The old scan command never prints a value with a token.
+    if "--config" not in command or ("{place}" in command and "token" not in folder):
         name = ".mcp.json" if "{place}" in command else ".vscode/mcp.json"
-        assert f"{tmp_path}/{folder if exact else '<redacted>@host'}/{name}" in text
-    if command == "serve":
-        windows = "C:\\work\\" + (folder if exact else "<redacted>@host")
-        assert windows in [audit["server"]["project_path"] for audit in json.loads(text)["audits"]]
+        # The general redaction hides a token up to the end of the path.
+        assert f"{tmp_path}/" + ("<redacted>" if "token" in folder else f"{shown_folder}/{name}") in text
+    if command == "serve" and "token" not in folder:
+        assert json.dumps(f"C:\\work\\{shown_folder}") in text
     refused = CliRunner().invoke(main, ["check", "--include-discovered", "--output-json", ".mcp.json"])
     assert refused.exit_code == 2 and json.loads((place / ".mcp.json").read_text()) == SERVER
 
@@ -100,8 +107,8 @@ def test_a_project_key_changes_nothing_else_in_a_report(
     monkeypatch.chdir(tmp_path)
     server = {"mcpServers": {"s": {"command": "x:y@z", "args": ["x:y@z", "npx", "-y", "a:@ :e@"]}}}
 
-    def report(name: str, others: int) -> str:
-        projects = {name: server, **{f":{number}@": server for number in range(others)}}
+    def report(name: str) -> str:
+        projects = {name: server, **{f":{number}@": server for number in range(300)}}
         (tmp_path / ".claude.json").write_text(json.dumps({"projects": projects}))
         answer = asyncio.run(_build_mcp_server().call_tool("scan_mcp_servers", {}))
         found = json.loads(answer.content[0].text)
@@ -109,4 +116,30 @@ def test_a_project_key_changes_nothing_else_in_a_report(
             del audit["server"]["project_path"], audit["server"]["config_pointer"]
         return json.dumps({k: v for k, v in found.items() if not k.startswith("scan_")})
 
-    assert report(key, 300) == report("/harmless", 300)
+    assert report(key) == report("/harmless")
+
+
+def test_windows_paths_follow_the_windows_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(redaction, "_WINDOWS", True)
+    monkeypatch.setattr("os.path.lexists", lambda _: True)
+    monkeypatch.setattr("os.path.splitdrive", ntpath.splitdrive)
+    share, relative = r"\\server\user%3Apw@host\c.json", r"work%3Adebug\packages\@scope\c.json"
+    assert redaction.report_path(share) == r"\\server\<redacted>@host\c.json"
+    assert redaction.report_path(relative) == relative
+    assert "pw" not in redaction.one_line_path(share)
+
+
+def test_a_sarif_result_names_only_its_own_config() -> None:
+    servers = [
+        make_server_config(name=command, command=command, args=["-c", "x"]) for command in ("sh", "node")
+    ]
+    for server, login in zip(servers, ("a:pw-one", "b:pw-two"), strict=True):
+        server.config_path = f"/repo/{login}@host/config.json"
+    report = asyncio.run(run_scan(ScanOptions(skip_connect=True), servers=servers))
+    for sarif in (
+        SarifGenerator().generate(report, profile="extended"),
+        SarifGenerator().generate(report.redacted(), profile="extended", scanned=report),
+    ):
+        (found,) = (r for r in sarif["runs"][0]["results"] if "SHELL-WRAPPER" in r["ruleId"])
+        assert [source["identity"][-3:] for source in found["properties"]["config_sources"]] == [":sh"]
+        assert not re.search("pw-(one|two)", json.dumps(sarif))
