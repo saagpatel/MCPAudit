@@ -56,13 +56,26 @@ def anyio_backend() -> str:
 @pytest.fixture(autouse=True)
 def isolated_pin_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin tests must never read workstation signing keys or update its trust store."""
-    from mcp_audit import pin_signing, pinning
+    from mcp_audit import overrides, pin_signing, pinning
 
+    monkeypatch.setattr(overrides, "DEFAULT_OVERRIDE_PATH", tmp_path / "no-overrides.yaml")
+    monkeypatch.setattr(overrides.load_override_config, "__defaults__", (tmp_path / "no-overrides.yaml",))
     monkeypatch.setattr(pin_signing, "DEFAULT_SIGNING_KEY_PATH", tmp_path / "keys" / "pin-signing.key")
     monkeypatch.setattr(pin_signing, "DEFAULT_TRUSTED_KEYS_PATH", tmp_path / "trusted-pin-keys.json")
     # Policy gates may open the default pin store; keep it off the workstation.
     monkeypatch.setattr(pinning, "DEFAULT_PIN_PATH", tmp_path / "default-pins.yaml")
     monkeypatch.delenv("MCP_AUDIT_PIN_KEY", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def isolated_client_configs(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tests that reach discovery, also on the way to a mock, must not read this machine's client configs."""
+    files = "cli coverage discovery fleet_workers pin_v2 redaction_pins signed_pin_fail_closed"
+    if request.node.path.stem.removeprefix("test_") in files.split():
+        monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+        monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
 
 
 @pytest.fixture(autouse=True)

@@ -219,6 +219,13 @@ server in the list, apply the cleanup explicitly:
 mcp-audit pin --clear-stale --apply
 ```
 
+Every `pin` action except `--clear`, `--status` and the key commands exits with code 1,
+connects to no server and changes nothing while a config cannot be read in full. Repair the
+named file first; an empty config is read once it holds `{"mcpServers": {}}`. A config that
+is simply missing, such as one on a disk that is not connected, cannot be noticed, so look at
+the list before `--apply`. Servers pinned with `--config FILE` look stale unless you pass it
+again, and so do servers named only in a project file of another folder.
+
 Prefer `--clear` for removed servers and `--refresh` for changed servers. MCPAudit
 keeps bulk stale cleanup dry-run by default because deleting multiple baselines
 at once can hide accidental config loss.

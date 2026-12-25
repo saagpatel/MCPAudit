@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
+    from mcp_audit.overrides import OverrideApplier
     from mcp_audit.pkgverify import ArtifactCapture, ArtifactVerifier, PackageVerifier
 
 import anyio
@@ -16,9 +17,11 @@ from rich.text import Text
 
 from mcp_audit.canonical import compact_json_bytes
 from mcp_audit.confighealth import duplicate_server_config_counts
-from mcp_audit.discovery import discover_all_configs
+from mcp_audit.discovery import ConfigParseError, discover_all_configs
+from mcp_audit.discovery._config import may_hide_servers
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import (
+    AuditReport,
     DriftFinding,
     DriftStatus,
     EscalationFinding,
@@ -27,6 +30,7 @@ from mcp_audit.models import (
     ServerAudit,
     ServerConfig,
 )
+from mcp_audit.redaction import one_line, redact_text, report_path
 from mcp_audit.report import error_console
 from mcp_audit.terminal_text import strip_controls, terminal_safe
 
@@ -73,7 +77,8 @@ class _PinServerOptions(TypedDict, total=False):
     "clear_stale",
     is_flag=True,
     default=False,
-    help="Review and optionally remove all stale server pin baselines.",
+    help="Review and optionally remove all stale server pin baselines. A config that is simply missing, "
+    "such as one on a disk that is not connected, cannot be noticed: look at the list before --apply.",
 )
 @click.option("--status", is_flag=True, default=False, help="Show pin coverage summary.")
 @click.option(
@@ -164,6 +169,8 @@ def pin_command(
     config_only: bool,
 ) -> None:
     """Pin tool schemas for drift detection on subsequent scans."""
+    if extra_config == "":  # such as an unset shell variable
+        raise click.UsageError("--config needs a path. No pins were changed.")
     if config_only and not extra_config:
         raise click.UsageError("--config-only requires --config.")
 
@@ -338,13 +345,7 @@ async def _run_pin(
 
     assert isinstance(store, PS)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
-    report = await run_scan(
-        ScanOptions(extra_config=extra_config, config_only=config_only),
-        override_applier=override_applier,
-        console=console,
-        _allow_sharding=False,
-    )
-    duplicate_names = _duplicate_server_names(report.audits)
+    report, duplicate_names = await _scan_for_pins(extra_config, config_only, override_applier)
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
 
     matched = False
@@ -455,12 +456,7 @@ async def _run_pin_refresh(
     assert isinstance(store, PS)
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
-    report = await run_scan(
-        ScanOptions(extra_config=extra_config, config_only=config_only),
-        override_applier=override_applier,
-        console=console,
-        _allow_sharding=False,
-    )
+    report, duplicate_names = await _scan_for_pins(extra_config, config_only, override_applier)
 
     matching_audits = [audit for audit in report.audits if audit.server.name == server_name]
     if not matching_audits:
@@ -469,7 +465,7 @@ async def _run_pin_refresh(
             return
         console.print(terminal_safe(f"Server '{server_name}' not found."), style="yellow")
         return
-    if len(matching_audits) > 1:
+    if server_name in duplicate_names:
         error = _ambiguous_pin_message(server_name)
         if json_status:
             click.echo(_pin_refresh_json(server_name, 0, [], applied=False, error=error))
@@ -679,6 +675,62 @@ def _refresh_security_deltas(
 
 def _duplicate_server_names(audits: list[ServerAudit]) -> set[str]:
     return set(duplicate_server_config_counts([audit.server for audit in audits]))
+
+
+def _refuse_unread(problems: list[str]) -> None:
+    """Stop if a config was not read in full: another server of the same name may be missing here."""
+    if problems:
+        empty = any(problem.endswith(": empty config file") for problem in problems)
+        advice = ' An empty config is read once it holds {"mcpServers": {}}.' if empty else ""
+        text = "\n  ".join(terminal_safe(redact_text(problem)).plain for problem in problems)
+        raise click.ClickException(
+            "Not every config was read in full, so it is not known which servers there are. "
+            f"No pins were changed.\n  {text}\nRepair this first.{advice}"
+        )
+
+
+def _read_configs(
+    extra_config: str | None, config_only: bool
+) -> tuple[list[ServerConfig], list[ConfigParseError], set[str]]:
+    """The configured servers, the diagnostics and the names of rejected entries, or a refusal."""
+    from mcp_audit.engine import _parse_extra_config
+
+    errors: list[ConfigParseError] = []
+    problems: list[str] = []
+    servers = [] if config_only else discover_all_configs(None, errors)
+    if extra_config:
+        try:
+            servers.extend(_parse_extra_config(Path(extra_config), errors))
+        except ValueError as exc:
+            problems.append(str(exc))
+    # The name of a rejected entry is known, so it takes out only that name.
+    problems += [
+        f"{one_line(report_path(e.path))}: {e.reason}"
+        for e in errors
+        if e.finding_type != "malformed_server_entry" and may_hide_servers(e.finding_type, e.reason)
+    ]
+    _refuse_unread(problems)
+    rejected = [e.server_name for e in errors if e.finding_type == "malformed_server_entry"]
+    return servers, errors, {name for name in rejected if name is not None}
+
+
+async def _scan_for_pins(
+    extra_config: str | None, config_only: bool, override_applier: OverrideApplier
+) -> tuple[AuditReport, set[str]]:
+    """Read every config, then connect to the servers found there, but to none of an ambiguous name."""
+    servers, errors, ambiguous = _read_configs(extra_config, config_only)
+    ambiguous |= duplicate_server_config_counts(servers).keys()
+    report = await run_scan(
+        ScanOptions(extra_config=extra_config, config_only=config_only),
+        servers=[server for server in servers if server.name not in ambiguous],
+        parse_errors=errors,
+        override_applier=override_applier,
+        console=console,
+        _allow_sharding=False,
+    )
+    skipped = [server for server in servers if server.name in ambiguous]
+    report.audits += [ServerAudit(server=server, connection_status="skipped") for server in skipped]
+    return report, _duplicate_server_names(report.audits) | ambiguous
 
 
 def _ambiguous_pin_message(server_name: str) -> str:
@@ -1024,18 +1076,9 @@ def _status_verification(signing: dict[str, object]) -> str:
 
 
 def _configured_pin_server_names(extra_config: str | None, config_only: bool) -> set[str]:
-    from mcp_audit.engine import _parse_extra_config
-
-    if config_only:
-        configs = []
-    else:
-        configs = discover_all_configs(None)
-    if extra_config:
-        try:
-            configs.extend(_parse_extra_config(Path(extra_config)))
-        except ValueError as exc:
-            raise click.ClickException(str(exc)) from exc
-    return {server.name for server in configs}
+    """Every server name the configs mention, rejected entries included."""
+    servers, _, rejected = _read_configs(extra_config, config_only)
+    return {server.name for server in servers} | rejected
 
 
 def _render_pin_stale(

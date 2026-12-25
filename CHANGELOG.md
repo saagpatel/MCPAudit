@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **`pin` exits 1 while a client config cannot be read in full**, connects to no server and
+  changes no pin. This covers `pin`, `--server`, `--refresh`, `--stale` and `--clear-stale`,
+  with and without `--apply`. In 4.0.0 they went on with the configs they could read. The
+  message names each config and what is wrong: broken JSON, an empty file,
+  a key repeated in or on the way to a server map, a locked folder or a file in its place, a dead link.
+  `--clear`, `--status` and the key commands still work.
+- **`check` can newly exit 2 under `fail_on.config_health`**: a config behind a link that
+  leads nowhere is now a finding, and so are, with `--scan-compatible-sources`, two
+  different entries of one name in one VS Code file. `pin` and `check_server` refuse it.
+- `pin --config ""`, such as from an unset shell variable, exits 2; it counted as not given.
+
 ### Changed
 
 - `watch` and `check` refuse more report destinations, with exit code 2: a place where a
@@ -24,6 +37,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The known limit of 4.0.0 is gone: `pin --clear-stale --apply` deletes nothing while a
+  config cannot be read, one behind a link to a disk that isn't connected included. It
+  also keeps the baseline of a rejected entry. A missing config still cannot be noticed.
+- Discovery and `check` report a config that cannot be read once and in the same words,
+  such as `unreadable config file: PermissionError`. Plain `check` said `unreadable config`.
+- In a discovered config, a server map that is `null`, a Cursor or VS Code file with only
+  comments and an empty VS Code `settings.json` count as no servers.
+- `check --project` run from the home directory reads `~/.vscode/mcp.json` too.
 - `watch` notices configs that are replaced, removed, added or restored while it runs.
 - `watch` writes the JSON and the SARIF report independently and names each one that failed.
 - An unusable override file, a server command such as `~unknown-user/x` and a server name with

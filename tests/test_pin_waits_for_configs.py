@@ -1,0 +1,234 @@
+"""No pin is written, listed as stale or deleted on the word of configs that were not all read."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from mcp_audit import cli, pin_signing
+from mcp_audit.connector import ServerConnector
+from mcp_audit.discovery import ConfigParseError
+from mcp_audit.discovery.vscode import VSCodeDiscoverer
+from mcp_audit.models import ClientType, ServerAudit, ServerConfig, ToolInfo
+from mcp_audit.pinning import PinStore
+from mcp_audit.review_discovery import review_sources
+
+VALID = {"command": "x"}
+REJECTED = {"command": "x", "type": "websocket"}
+ACTIONS = "|--server kept|--refresh kept|--refresh kept --apply --json|--stale|--clear-stale --json"
+REFUSED = [action.split() for action in (ACTIONS + "|--clear-stale --apply").split("|")]
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A made-up home with signed pins for a configured and a removed server."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    trusted = tmp_path / "trusted.json"
+    key = pin_signing.generate_keypair(tmp_path / "keys", trusted)
+    monkeypatch.setattr(pin_signing, "DEFAULT_SIGNING_KEY_PATH", key.private_key_path)
+    monkeypatch.setattr(pin_signing, "DEFAULT_TRUSTED_KEYS_PATH", trusted)
+    for name in ("kept", "gone"):
+        PinStore(path=tmp_path / "pins.yaml").pin_server(name, [ToolInfo(name="t")])
+    _config(tmp_path, json.dumps({"mcpServers": {"kept": VALID}}))
+
+    async def connect(self: ServerConnector, srv: ServerConfig, **_: object) -> ServerAudit:
+        with (tmp_path / "connected").open("a") as calls:
+            calls.write(f"{srv.name}\n")
+        return ServerAudit(server=srv, connection_status="connected", tools=[ToolInfo(name="other")])
+
+    monkeypatch.setattr(ServerConnector, "connect", connect)
+    return tmp_path
+
+
+def _config(home: Path, text: str) -> None:
+    (home / ".claude.json").write_text(text)
+
+
+def _pin(home: Path, *args: str) -> tuple[int, str, str]:
+    result = CliRunner().invoke(cli.main, ["pin", *args, "--pin-file", str(home / "pins.yaml")])
+    return result.exit_code, " ".join(result.stdout.split()), result.stderr
+
+
+def _refused(home: Path, *action: str) -> str:
+    before = (home / "pins.yaml").read_bytes()
+    code, out, err = _pin(home, *action)
+    assert code == 1 and not out and "No pins were changed" in err and "delete" not in err
+    assert (home / "pins.yaml").read_bytes() == before
+    assert not (home / "connected").exists(), "it connected to a server before it refused"
+    return err
+
+
+UNREAD = """{broken||[]|{"mcpServers": []}|{"mcpServers": {"kept": {"command": "x"}}, "mcpServers": {}}
+|{"projects": {"/p": 5, "/q": {"mcpServers": {"kept": {"command": "x"}}}}}"""
+
+
+@pytest.mark.parametrize("text", UNREAD.split("|"))
+@pytest.mark.parametrize("action", REFUSED)
+def test_an_unread_config_refuses(home: Path, text: str, action: list[str]) -> None:
+    _config(home, text)
+    assert ".claude.json" in _refused(home, *action)
+    assert _pin(home, "--status")[0] == 0 and _pin(home, "--clear", "gone")[0] == 0
+    assert PinStore(path=home / "pins.yaml").pinned_servers() == ["kept"]
+    assert not pin_signing.signature_required("gone", home / "trusted.json")
+    _config(home, json.dumps({"mcpServers": {"kept": VALID}}))
+    assert _pin(home, *action)[0] == 0
+
+
+@pytest.mark.parametrize("action", REFUSED)
+def test_dead_links_and_extra_configs_refuse_too(home: Path, action: list[str]) -> None:
+    place = home / "me:made-up-password@host"
+    place.mkdir()
+    os.chdir(place)
+    (place / ".vscode").symlink_to(home / "unplugged")
+    (place / ".mcp.json").write_text("{broken")
+    err = _refused(home, *action)
+    assert "leads nowhere" in err and ".mcp.json: invalid" in err and "made-up-password" not in err
+    extra = home / "extra.json"
+    assert "not found" in _refused(home, *action, "--config", str(extra))
+    (place / "no-map.json").write_text("{}")
+    err = _refused(home, *action, "--config", str(place / "no-map.json"))
+    assert "no server map" in err and "made-up-password" not in err
+    extra.write_text('{"token": "made-up-password"')
+    _config(home, "{broken")
+    err = _refused(home, *action, "--config", str(extra))
+    assert "made-up-password" not in err and f"{extra}: invalid" in err and ".claude.json: invalid" in err
+
+
+OUTSIDE = {
+    "settings.json": '{"editor.fontSize": 12, "mcp": {"inputs": [], "inputs": []}, "editor.fontSize": 13}',
+    ".vscode/mcp.json": '{"servers": {}, "inputs": [{"id": 1, "id": 2}]}',
+    ".claude.json": '{"tips": 1, "tips": 2, "projects": {"/p": {"history": 1, "history": 2}}, '
+    '"mcpServers": {"kept": {"command": "x"}}}',
+    ".cursor/mcp.json": '{"servers": 1, "servers": 2, "mcpServers": {}}',
+}
+INSIDE = {
+    "settings.json": '{"mcp": {"servers": {}}, "mcp": {}}',
+    ".vscode/mcp.json": '{"servers": {"a": {"command": "x", "env": {"K": "1", "K": "2"}}}}',
+    ".claude.json": '{"projects": {"/p": {"mcpServers": {"kept": {"command": "y"}}}, "/p": {}}}',
+    ".cursor/mcp.json": '{"mcpServers": {"a": {"command": "x"}, "a": {"command": "y"}}}',
+}
+
+
+@pytest.mark.parametrize("inside", [False, True])
+@pytest.mark.parametrize("file", OUTSIDE)
+def test_only_a_key_repeated_near_servers_refuses(home: Path, file: str, inside: bool) -> None:
+    path = _vscode_settings() if file == "settings.json" else home / file
+    path.parent.mkdir(exist_ok=True)
+    path.write_text((INSIDE if inside else OUTSIDE)[file])
+    for action in REFUSED:
+        if inside:
+            assert path.name in _refused(home, *action)
+        else:
+            assert _pin(home, *action)[0] == 0
+
+
+def test_an_empty_config_option_is_not_no_option(home: Path) -> None:
+    before = (home / "pins.yaml").read_bytes()
+    code, _, err = _pin(home, "--clear-stale", "--apply", "--config", "")
+    assert code == 2 and "--config needs a path" in err and (home / "pins.yaml").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("other", "same"),
+    [
+        ({"type": "stdio", "args": [], "headers": {}, "x": "", "y": None}, True),
+        *[(other, False) for other in ({"env": {"K": "2"}}, {"command": "y"}, {"x": False}, {"x": 0})],
+    ],
+)
+def test_two_maps_of_one_file(home: Path, other: dict[str, object], same: bool) -> None:
+    (home / ".vscode").mkdir()
+    entry = {"command": "x", "env": {"K": "1"}}
+    maps = {"servers": {"twice": entry}, "mcp": {"servers": {"twice": entry | other}}}
+    (home / ".vscode" / "mcp.json").write_text(json.dumps(maps))
+    for action in ([], ["--server", "twice"], ["--refresh", "twice", "--apply"]):
+        code, out, _ = _pin(home, *action)
+        assert code == 0 and ("multiple discovered MCP configs" in out) is not same
+    assert ("twice" in PinStore(path=home / "pins.yaml").pinned_servers()) is same
+    assert ("twice" in (home / "connected").read_text()) is same
+    found = review_sources(include_discovered=True, scan_compatible=True).servers
+    assert [server.name for server in found].count("twice") == (1 if same else 2)
+    assert [ServerConfig(**server.model_dump()) for server in found] == found
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_a_rejected_entry_takes_out_only_its_own_name(home: Path, extra: bool) -> None:
+    text = json.dumps({"mcpServers": {"kept": REJECTED, "new": VALID}})
+    target = home / "extra.json" if extra else home / ".cursor" / "mcp.json"
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(text)
+    option = ["--config", str(home / "extra.json")] if extra else []
+    before = yaml.safe_load((home / "pins.yaml").read_text())["servers"]
+    for action in (["--refresh", "kept", "--apply"], ["--server", "kept"], []):
+        assert "multiple discovered MCP configs" in _pin(home, *action, *option)[1]
+    after = yaml.safe_load((home / "pins.yaml").read_text())["servers"]
+    assert after.pop("new") and after == before and "kept" not in (home / "connected").read_text()
+    _config(home, "{}")
+    stale = json.loads(_pin(home, "--stale", "--json", *option)[1])["stale_servers"]
+    assert [entry["name"] for entry in stale] == ["gone"]
+
+
+def test_clear_stale_removes_what_it_listed_and_nothing_else(home: Path) -> None:
+    before = (home / "pins.yaml").read_bytes()
+    listed = json.loads(_pin(home, "--clear-stale", "--json")[1])
+    assert listed["applied"] is False and [entry["name"] for entry in listed["stale_servers"]] == ["gone"]
+    assert (home / "pins.yaml").read_bytes() == before
+    code, out, _ = _pin(home, "--clear-stale", "--apply", "--json")
+    assert code == 0 and json.loads(out)["removed_servers"] == ["gone"]
+    store = PinStore(path=home / "pins.yaml")
+    assert store.pinned_servers() == ["kept"] and store.baseline_trusted("kept")
+
+
+def test_clear_stale_judges_by_one_reading(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A config that is unreadable for that one reading is enough, whatever it is before and after."""
+    readings: list[int] = []
+
+    def read(_: object, errors: list[ConfigParseError]) -> list[ServerConfig]:
+        readings.append(1)
+        errors.append(ConfigParseError("x.json", ClientType.CURSOR, "unreadable config file: OSError"))
+        return []
+
+    monkeypatch.setattr("mcp_audit.pin_cli.discover_all_configs", read)
+    _refused(home, "--clear-stale", "--apply")
+    assert len(readings) == 1
+
+
+def _vscode_settings() -> Path:
+    settings = VSCodeDiscoverer().config_paths()[-1]
+    settings.parent.mkdir(parents=True)
+    return settings
+
+
+@pytest.mark.parametrize(
+    ("text", "removed"),
+    [('{"mcpServers": null}', True), ("// none", True), ("", False), ("\ufeff", False), ("\r\n", False)],
+)
+def test_only_a_discovered_file_can_say_no_servers(home: Path, text: str, removed: bool) -> None:
+    """--clear-stale --apply never removes a pin that 4.0.0 kept: it refused all of these with --config."""
+    named, action = home / "named.json", ["--clear-stale", "--apply", "--json"]
+    named.write_text(text)
+    assert "named.json" in _refused(home, *action, "--config", str(named))
+    checked = CliRunner().invoke(cli.main, ["check", "--config", str(named), "--config-only"])
+    assert checked.exit_code == 1 and "Scanned: no" in checked.output
+    (home / ".cursor").mkdir()
+    (home / ".cursor" / "mcp.json").write_text(text)
+    if removed:
+        assert json.loads(_pin(home, *action)[1])["removed_servers"] == ["gone"]
+    else:
+        err, said = _refused(home, *action), '{"mcpServers": {}}'
+        assert "empty config file" in err and said in err
+        (home / ".cursor" / "mcp.json").write_text(said)
+        assert _pin(home, *action)[0] == 0
+
+
+@pytest.mark.parametrize("start", ["// a\n", "// a\r", "// a\u2028", "// a\u2029", "// still a comment ", ""])
+def test_a_server_after_a_comment_keeps_its_pin(home: Path, start: str) -> None:
+    text = start and start + '{"mcp": {"servers": {"gone": {"command": "x"}}}}'
+    _vscode_settings().write_bytes(text.encode())
+    removed = json.loads(_pin(home, "--clear-stale", "--apply", "--json")[1])["removed_servers"]
+    assert removed == (["gone"] if not start or "still" in start else [])

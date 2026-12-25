@@ -74,6 +74,8 @@ def test_only_a_login_is_left_out_of_a_shown_config_path(
     (place / ".mcp.json").write_text(json.dumps(SERVER))
     (place / ".vscode" / "mcp.json").write_text("{broken")
     (place / "empty.json").write_text("{}")
+    (place / ".cursor").symlink_to(place / "unplugged")
+    (place / ".codeium").touch()
     if command == "serve":
         answer = asyncio.run(_build_mcp_server().call_tool("scan_mcp_servers", {}))
         shown = [answer.content[0].text]
