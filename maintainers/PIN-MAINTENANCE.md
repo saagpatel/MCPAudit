@@ -225,6 +225,11 @@ named file first; an empty config is read once it holds `{"mcpServers": {}}`. A 
 noticed, so look at the list before `--apply`. Servers pinned with `--config FILE` look stale
 unless you pass it again, and so do servers named only in a project file of another folder.
 
+`pin --stale` and `pin --clear-stale` show every name in quotes on a line of its own, with a
+code such as `\x80` for each character outside ASCII, so that no two names look alike.
+`--clear` takes the exact name, or that whole quoted form: `mcp-audit pin --clear "'a\x80b'"`.
+It exits with code 1 if no pin matches, or if the text matches two pins.
+
 Prefer `--clear` for removed servers and `--refresh` for changed servers. MCPAudit
 keeps bulk stale cleanup dry-run by default because deleting multiple baselines
 at once can hide accidental config loss.

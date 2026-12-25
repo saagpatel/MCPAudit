@@ -8,6 +8,7 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -108,6 +109,10 @@ class PinFileError(Exception):
         super().__init__(f"cannot parse pin file {path}: {reason}")
 
 
+class PinNameError(ValueError):
+    """The name to clear matches no pin, or more than one."""
+
+
 class _NoAliasSafeLoader(yaml.SafeLoader):
     """SafeLoader that rejects aliases — blocks billion-laughs expansion.
 
@@ -184,6 +189,7 @@ class StalePinStatus(ServerPinStatus):
 
     reason: str = "server not found in discovered MCP client configs"
     remediation: str = "If intentionally removed, run `mcp-audit pin --clear <server>`."
+    entry: object = dataclass_field(default=None, repr=False)  # as listed, to be compared before a removal
 
 
 class PinStore:
@@ -1092,6 +1098,37 @@ class PinStore:
 
         return findings
 
+    def clear(self, argument: str) -> str:
+        """Remove the one server of that name, or shown in that form by --stale; return its name.
+
+        A name counts while a pin, the manifest or the trust store holds it, so that a
+        removal that stopped halfway can be finished.
+        """
+        from mcp_audit.pin_signing import expected_servers
+
+        with _file_lock(self._path):
+            self._data = self._load(strict=True)
+            known = {*self.pinned_servers(), *self._manifest()[1], *expected_servers(self._trusted_keys_path)}
+            matches = sorted(ascii(name) for name in known if argument in (name, ascii(name)))
+            if len(matches) != 1:
+                found = (
+                    f"Two pins match: {' and '.join(matches)}" if matches else f"No pin matches {argument!a}"
+                )
+                raise PinNameError(f"{found}. No pins were changed.")
+            (name,) = (name for name in known if ascii(name) == matches[0])
+            self._remove(name)
+            return name
+
+    def remove_stale(self, status: StalePinStatus) -> bool:
+        """Remove a listed pin, but not one that changed since it was listed."""
+        with _file_lock(self._path):
+            self._data = self._load(strict=True)
+            servers: dict[str, Any] = self._data.get("servers", {})
+            if status.server_name not in servers or servers[status.server_name] != status.entry:
+                return False
+            self._remove(status.server_name)
+            return True
+
     def remove_server(self, server_name: str) -> None:
         """Remove all pins for a server and forget its signing expectation.
 
@@ -1100,26 +1137,29 @@ class PinStore:
         after the pin file write succeeds (or when no entry remains to write),
         so a failed write never leaves an entry without its expectation.
         """
-        from mcp_audit.pin_signing import PinSigningError, forget_server
-
         with _file_lock(self._path):
             self._data = self._load(strict=True)
-            self._check_manifest_writable(removing=server_name)
-            servers: dict[str, Any] = self._data.get("servers", {})
-            removed = servers.pop(server_name, None)
-            listed = server_name in self._manifest()[1]
-            was_signed = isinstance(removed, dict) and "signature" in removed
-            if "manifest" in self._data and (was_signed or listed):
-                try:
-                    self._sign_manifest()
-                except PinSigningError as exc:
-                    raise PinSigningError(
-                        "Clearing a signed pin re-signs the pin manifest; a signing key is required."
-                    ) from exc
-            if removed is not None or listed:
-                self._write()
-            self._reset_verification()
-            forget_server(server_name, self._trusted_keys_path)
+            self._remove(server_name)
+
+    def _remove(self, server_name: str) -> None:
+        from mcp_audit.pin_signing import PinSigningError, forget_server
+
+        self._check_manifest_writable(removing=server_name)
+        servers: dict[str, Any] = self._data.get("servers", {})
+        removed = servers.pop(server_name, None)
+        listed = server_name in self._manifest()[1]
+        was_signed = isinstance(removed, dict) and "signature" in removed
+        if "manifest" in self._data and (was_signed or listed):
+            try:
+                self._sign_manifest()
+            except PinSigningError as exc:
+                raise PinSigningError(
+                    "Clearing a signed pin re-signs the pin manifest; a signing key is required."
+                ) from exc
+        if removed is not None or listed:
+            self._write()
+        self._reset_verification()
+        forget_server(server_name, self._trusted_keys_path)
 
     def pinned_servers(self) -> list[str]:
         """Return list of server names that have pins."""
@@ -1313,6 +1353,7 @@ class PinStore:
                     tool_count=status.tool_count,
                     oldest_pinned_at=status.oldest_pinned_at,
                     newest_pinned_at=status.newest_pinned_at,
+                    entry=self._data["servers"][status.server_name],
                 )
             )
         return stale

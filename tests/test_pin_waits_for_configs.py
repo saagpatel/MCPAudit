@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 import pytest
 import yaml
 from click.testing import CliRunner
 
-from mcp_audit import cli, pin_signing
+from mcp_audit import cli, pin_signing, pinning
 from mcp_audit.connector import ServerConnector
 from mcp_audit.discovery import ConfigParseError
 from mcp_audit.discovery.vscode import VSCodeDiscoverer
@@ -218,3 +219,91 @@ def test_only_a_discovered_file_can_say_no_servers(home: Path, text: str, remove
         assert "empty config file" in err and said in err
         (home / ".cursor" / "mcp.json").write_text(said)
         assert _pin(home, *action)[0] == 0
+
+
+@pytest.mark.parametrize("end", ["\n", "\r", "\u2028", "\u2029", " still a comment "])
+def test_a_server_after_a_comment_keeps_its_pin(home: Path, end: str) -> None:
+    text = f'// a{end}{{"mcp": {{"servers": {{"gone": {{"command": "x"}}}}}}}}'
+    _vscode_settings().write_bytes(text.encode())
+    removed = json.loads(_pin(home, "--clear-stale", "--apply", "--json")[1])["removed_servers"]
+    assert removed == (["gone"] if "still" in end else [])
+
+
+def _names(home: Path) -> list[str]:
+    return sorted(PinStore(path=home / "pins.yaml").pinned_servers())
+
+
+def _add(home: Path, *names: str) -> None:
+    for name in names:
+        PinStore(path=home / "pins.yaml").pin_server(name, [ToolInfo(name="t")])
+
+
+@pytest.mark.parametrize("action", ["--stale", "--clear-stale"])
+def test_every_name_is_shown_complete_and_can_be_cleared_as_shown(
+    home: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    monkeypatch.setenv("COLUMNS", "40")
+    names = ["deploy  helper", "github-enterprise-prod", "github-enterprise-test", "a\x80b", "[b]x[/b]"]
+    names += ["\u5929\u6c17" * 40, "a\u200bb", "line\nbreak", ""]
+    _add(home, "deploy helper", "ab", *names)
+    _config(home, json.dumps({"mcpServers": dict.fromkeys(("kept", "gone", "deploy helper", "ab"), VALID)}))
+    result = CliRunner().invoke(cli.main, ["pin", action, "--pin-file", str(home / "pins.yaml")])
+    shown = [line for line in result.stdout.splitlines() if line.startswith("'")]
+    assert shown == [ascii(name) for name in sorted(names)]
+    for name in shown:
+        assert _pin(home, "--clear", name)[0] == 0
+    assert _names(home) == ["ab", "deploy helper", "gone", "kept"]
+
+
+def test_a_text_that_matches_two_pins_or_none_removes_nothing(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock, before = pinning._file_lock, (home / "pins.yaml").read_bytes()
+    for text in ("github-enterpr...", "Kept", ""):
+        code, out, err = _pin(home, "--clear", text)
+        assert code == 1 and not out and "No pin matches" in err
+    assert (home / "pins.yaml").read_bytes() == before
+
+    def late(path: Path) -> AbstractContextManager[None]:
+        monkeypatch.setattr(pinning, "_file_lock", lock)
+        _add(home, "'kept'")  # by another process, just before the lock is held
+        return lock(path)
+
+    monkeypatch.setattr(pinning, "_file_lock", late)
+    code, _, err = _pin(home, "--clear", "'kept'")
+    assert code == 1 and "Two pins match" in err and _names(home) == ["'kept'", "gone", "kept"]
+    assert _pin(home, "--clear", ascii("'kept'"))[0] == 0 and _names(home) == ["gone", "kept"]
+
+
+def test_a_pin_made_anew_after_the_list_stays(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Without tools neither the count nor the times of tools tell the new pin from the old one.
+    server = ServerConfig(name="again", client=ClientType.CURSOR, config_path="x", command="old")
+    PinStore(path=home / "pins.yaml").pin_server("again", [], server)
+    listed = PinStore.stale_baselines
+
+    def then_pin(store: PinStore, names: set[str]) -> list[pinning.StalePinStatus]:
+        stale = listed(store, names)
+        new = server.model_copy(update={"command": "new"})
+        PinStore(path=home / "pins.yaml").pin_server("again", [], new)
+        return stale
+
+    monkeypatch.setattr(PinStore, "stale_baselines", then_pin)
+    code, out, err = _pin(home, "--clear-stale", "--apply", "--json")
+    assert code == 0 and json.loads(out)["removed_servers"] == ["gone"] and "Left out 'again'" in err
+    assert _names(home) == ["again", "kept"]
+
+
+def test_a_removal_that_stops_halfway_leaves_one_name_to_clear(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add(home, "more")
+
+    def fail(*_: object) -> None:
+        raise pin_signing.PinSigningError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(pin_signing, "_write_json", fail)
+        assert _pin(home, "--clear-stale", "--apply")[0] == 1
+    assert _names(home) == ["kept", "more"]
+    assert pin_signing.expected_servers(home / "trusted.json") == {"gone", "kept", "more"}
+    assert _pin(home, "--clear", "gone")[0] == 0 and _pin(home, "--clear", "gone")[0] == 1
