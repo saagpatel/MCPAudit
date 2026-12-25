@@ -224,9 +224,10 @@ earlier run showed.
 
 Every `pin` action except `--clear`, `--status` and the key commands exits with code 1,
 connects to no server and changes nothing while a config cannot be read in full. Repair the
-named file first; an empty config is read once it holds `{"mcpServers": {}}`. A config that is simply missing, such as one on a disk that is not connected, cannot be
-noticed, so look at the list before `--apply`. Servers pinned with `--config FILE` look stale
-unless you pass it again, and so do servers named only in a project file of another folder.
+named file first; an empty config is read once it holds `{"mcpServers": {}}`. A config that
+is simply missing, such as one on a disk that is not connected, cannot be noticed, so look at
+the list before `--apply`. Servers pinned with `--config FILE` look stale unless you pass it
+again, and so do servers named only in a project file of another folder.
 
 `pin --stale` and `pin --clear-stale` show every name in quotes on a line of its own, with a
 code such as `\x80` for each character outside ASCII, so that no two names look alike. To

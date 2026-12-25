@@ -53,9 +53,7 @@ def _everywhere() -> tuple[list[str], list[tuple[str, ClientType, str]]]:
     ("kind", "said"),
     [
         ("dead link", "it is a link whose target was not found"),
-        ("link to itself", "it is a link whose target was not found"),
         ("dead folder link", "a link on its path leads nowhere: {}"),
-        ("folder link to itself", "a link on its path leads nowhere: {}"),
         ("file as folder", "there is no folder at {}"),
         ("folder", "config path is not a regular file"),
         ("bytes", "unreadable config file: UnicodeDecodeError"),
@@ -70,13 +68,13 @@ def test_an_unread_config_is_reported_once_and_everywhere_alike(home: Path, kind
     if kind.startswith("locked") and os.geteuid() == 0:
         pytest.skip("root may open everything")
     if "folder link" in kind:
-        folder.symlink_to(folder if "itself" in kind else home / "unplugged")
+        folder.symlink_to(home / "unplugged")
     elif kind == "file as folder":
         folder.touch()
     else:
         folder.mkdir()
-    if kind in ("dead link", "link to itself"):
-        config.symlink_to(config if "itself" in kind else home / "unplugged")
+    if kind == "dead link":
+        config.symlink_to(home / "unplugged")
     elif kind == "folder":
         config.mkdir()
     elif "link" not in kind and folder.is_dir():
@@ -159,22 +157,31 @@ def test_every_file_that_4_0_0_read_or_protected_still_is(
     assert str(home / ".vscode" / "mcp.json") in broken
 
 
-@pytest.mark.parametrize("linked", [".cursor", ".cursor/mcp.json"])
-def test_a_late_target_was_not_read(home: Path, monkeypatch: pytest.MonkeyPatch, linked: str) -> None:
-    disk, present = home / "disk", base.present
-    (home / linked).parent.mkdir(exist_ok=True)
-    (home / linked).symlink_to(disk / "mcp.json" if "/" in linked else disk)
+@pytest.mark.parametrize("then", ["plugged in", "plugged in empty", "removed"])
+@pytest.mark.parametrize("way", ["dead link", "dead folder link", "loop", "folder loop", "folder is file"])
+def test_the_first_look_decides(home: Path, monkeypatch: pytest.MonkeyPatch, way: str, then: str) -> None:
+    config, disk, stat_error = home / ".cursor" / "mcp.json", home / "disk", base._stat_error
+    place = config.parent if "folder" in way else config
+    place.parent.mkdir(exist_ok=True)
+    if "file" in way:
+        place.touch()
+    else:
+        place.symlink_to(place if "loop" in way else disk / place.relative_to(home))
 
-    def look(path: Path) -> bool:
-        found = present(path)
-        if ".cursor" in path.parts:
-            disk.mkdir(exist_ok=True)
-            (disk / "mcp.json").write_text('{"mcpServers": {"late": {"command": "x"}}}')
-        return found
+    def then_change(path: Path) -> OSError | None:
+        error = stat_error(path)
+        if path == config and not disk.exists():  # right after the first look
+            if then == "removed" or "link" not in way:
+                place.unlink()
+            (disk / ".cursor").mkdir(parents=True)
+            if then == "plugged in":
+                config.parent.mkdir(exist_ok=True)
+                config.write_text('{"mcpServers": {"late": {"command": "x"}}}')
+        return error
 
-    monkeypatch.setattr(base, "present", look)
+    monkeypatch.setattr(base, "_stat_error", then_change)
     names, (error,) = _discover()
-    assert names == ["kept"] and error.path == str(home / ".cursor" / "mcp.json")
+    assert names == ["kept"] and error.path == str(config) and disk.exists()
 
 
 def test_no_servers_is_never_said_of_a_text_in_which_the_parser_reads_one(home: Path) -> None:
