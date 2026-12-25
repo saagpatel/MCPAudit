@@ -56,6 +56,7 @@ def _everywhere() -> tuple[list[str], list[tuple[str, ClientType, str]]]:
         ("link to itself", "it is a link whose target was not found"),
         ("dead folder link", "a link on its path leads nowhere: "),
         ("folder link to itself", "a link on its path leads nowhere: "),
+        ("file as folder", "there is no folder at "),
         ("folder", "config path is not a regular file"),
         ("bytes", "unreadable config file: UnicodeDecodeError"),
         ("old line ends", "invalid JSON: ValueError in line 2"),
@@ -71,23 +72,20 @@ def test_an_unread_config_is_reported_once_and_everywhere_alike(home: Path, kind
         pytest.skip("root may open everything")
     if "folder link" in kind:
         folder.symlink_to(folder if "itself" in kind else home / "unplugged")
-        said += str(folder)
+    elif kind == "file as folder":
+        folder.touch()
     else:
         folder.mkdir()
     if kind in ("dead link", "link to itself"):
         config.symlink_to(config if "itself" in kind else home / "unplugged")
     elif kind == "folder":
         config.mkdir()
-    elif "link" not in kind:
+    elif "link" not in kind and folder.is_dir():
         config.write_bytes(b"{\r!" if kind == "old line ends" else b"\xff\xfe{}")
-    locked = {"locked file": config, "locked folder": folder}.get(kind)
-    if locked:
-        locked.chmod(0)
-    try:
-        assert _everywhere() == (["kept"], [(str(config), ClientType.VSCODE, said)])
-    finally:
-        if locked:
-            locked.chmod(0o700)
+    if kind.startswith("locked"):
+        (folder if "folder" in kind else config).chmod(0)
+    said += str(folder) * said.endswith(" ")
+    assert _everywhere() == (["kept"], [(str(config), ClientType.VSCODE, said)])
 
 
 @pytest.mark.parametrize("place", ["cwd", "home"])
@@ -181,7 +179,6 @@ def test_a_late_target_was_not_read(home: Path, monkeypatch: pytest.MonkeyPatch,
 def test_a_config_that_is_plainly_missing_is_no_problem(home: Path) -> None:
     (home / "dotfiles").mkdir()
     (home / ".cursor").symlink_to(home / "dotfiles")
-    (home / ".vscode").write_text("a file instead of a folder")
     assert _everywhere() == (["kept"], [])
 
 
