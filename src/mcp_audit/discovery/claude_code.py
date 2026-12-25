@@ -1,10 +1,11 @@
 """Claude Code MCP config discoverer (~/.claude.json)."""
 
 import logging
+from functools import partial
 from pathlib import Path
 
 from mcp_audit.discovery._config import read_config
-from mcp_audit.discovery._entry import parse_server_map, parse_server_maps
+from mcp_audit.discovery._entry import parse_server_map
 from mcp_audit.discovery.base import ConfigDiscoverer, ConfigParseError
 from mcp_audit.models import ClientType, ServerConfig
 from mcp_audit.terminal_text import TerminalSafeLogFilter
@@ -23,16 +24,23 @@ def parse_mapping(
     """Extract global and project maps; explicit configs also accept VS Code layouts."""
     if not isinstance(data, dict):
         return []
+    results: list[ServerConfig] = []
+    found = False
     client = ClientType.CLAUDE_CODE
-    keys = ("mcpServers", "servers") if sniff_format else ("mcpServers",)
-    maps = [(data[key], f"/{key}") for key in keys if key in data]
-    section = data.get("mcp", {}) if sniff_format else {}
-    if isinstance(section, dict) and "servers" in section:
-        maps.append((section["servers"], "/mcp/servers"))
-    found = bool(maps)
-    results = parse_server_maps(maps, config_path, client, parse_errors, named=sniff_format)
-    if not isinstance(section, dict):
-        raise ConfigParseError(config_path, client, "mcp section is not an object")
+    parse = partial(parse_server_map, named=sniff_format)
+    for key in ("mcpServers", "servers") if sniff_format else ("mcpServers",):
+        if key in data:
+            found = True
+            results.extend(parse(data[key], config_path, client, parse_errors, map_pointer=f"/{key}"))
+    if sniff_format and "mcp" in data:
+        section = data["mcp"]
+        if not isinstance(section, dict):
+            raise ConfigParseError(config_path, client, "mcp section is not an object")
+        if "servers" in section:
+            found = True
+            results.extend(
+                parse(section["servers"], config_path, client, parse_errors, map_pointer="/mcp/servers")
+            )
     if "projects" in data and (sniff_format or data["projects"] is not None):
         projects = data["projects"]
         if not isinstance(projects, dict):
@@ -44,14 +52,13 @@ def parse_mapping(
                 found = True
                 project_token = str(project_path).replace("~", "~0").replace("/", "~1")
                 results.extend(
-                    parse_server_map(
+                    parse(
                         project_data["mcpServers"],
                         config_path,
                         client,
                         parse_errors,
                         str(project_path),
                         map_pointer=f"/projects/{project_token}/mcpServers",
-                        named=sniff_format,
                     )
                 )
     if sniff_format and not found:

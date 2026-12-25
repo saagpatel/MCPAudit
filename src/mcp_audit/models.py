@@ -279,6 +279,13 @@ class ServerConfig(BaseModel):
     url: str | None = None  # For HTTP/SSE transport
     headers_keys: list[str] = Field(default_factory=list)  # Header key names for HTTP, NEVER values
 
+    _definition: str = PrivateAttr(default="")  # digest of what the entry says, values included
+
+    @property
+    def identity(self) -> tuple[str | None, ...]:
+        """Equal only for entries of one name and place that say the same."""
+        return (self.name, self.client.value, self.config_path, self.project_path, self._definition)
+
     @property
     def source_label(self) -> str:
         """Display the selected-file source without changing the legacy client identity."""

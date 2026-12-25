@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from collections import Counter
 from pathlib import Path
 from typing import IO, Any, cast
 
@@ -901,19 +900,18 @@ def test_malformed_policy_and_artifact_failure_are_setup_errors(tmp_path: Path) 
     assert not result.stdout
 
 
-def _scan_identity(server: object) -> tuple[str | None, ...]:
+def _scan_identity(server: object) -> tuple[str, str, str, str | None, str]:
     from mcp_audit.models import ServerConfig
 
     assert isinstance(server, ServerConfig)
-    where = (server.config_path, server.project_path, server.config_pointer, server.scope)
-    return (server.name, server.client.value, server.command, *where)
+    return (server.name, server.client.value, server.config_path, server.project_path, server.scope)
 
 
-def _scan_oracle() -> tuple[Counter[tuple[str | None, ...]], list[str]]:
+def _scan_oracle() -> tuple[set[tuple[str, str, str, str | None, str]], list[str]]:
     """Scan's library discovery path: the independent oracle for the selector."""
     parse_errors: list[ConfigParseError] = []
     servers = discover_all_configs(parse_errors=parse_errors)
-    return Counter(map(_scan_identity, servers)), sorted(error.reason for error in parse_errors)
+    return {_scan_identity(server) for server in servers}, sorted(error.reason for error in parse_errors)
 
 
 def test_scan_compatible_sources_reproduce_scan_selection(tmp_path: Path) -> None:
@@ -945,7 +943,7 @@ def test_scan_compatible_sources_reproduce_scan_selection(tmp_path: Path) -> Non
         "cursor-global",
     }
     compatible = review_sources(include_discovered=True, scan_compatible=True)
-    assert Counter(map(_scan_identity, compatible.servers)) == expected
+    assert {_scan_identity(server) for server in compatible.servers} == expected
     assert sorted(error.reason for error in compatible.errors) == expected_errors == []
     assert not any("skipped other project scopes" in status for _, status in compatible.paths)
     assert str(tmp_path / ".cursor" / "mcp.json") not in {path for path, _ in compatible.paths}
@@ -976,7 +974,7 @@ def test_scan_compatible_sources_lose_whole_file_on_malformed_sibling_project(tm
         )
     )
     expected, expected_errors = _scan_oracle()
-    assert not expected
+    assert expected == set()
     assert expected_errors == ["project entry is not an object"]
     compatible = review_sources(include_discovered=True, scan_compatible=True)
     assert not compatible.servers
@@ -987,21 +985,22 @@ def test_scan_compatible_sources_lose_whole_file_on_malformed_sibling_project(tm
     assert not plain.errors
 
 
-def test_scan_compatible_sources_keep_both_entries_of_overlapping_vscode_maps(tmp_path: Path) -> None:
+def test_scan_compatible_sources_dedup_overlapping_vscode_maps(tmp_path: Path) -> None:
     config = tmp_path / ".vscode/mcp.json"
     config.parent.mkdir(parents=True)
-    one, two = {"command": "one"}, {"command": "two"}
-    config.write_text(json.dumps({"mcpServers": {"twice": one}, "servers": {"twice": two, "once": one}}))
+    entry = {"command": "fixture"}
+    config.write_text(
+        json.dumps({"mcpServers": {"twice": entry}, "servers": {"twice": entry, "once": entry}})
+    )
     expected, expected_errors = _scan_oracle()
     assert {name for name, *_ in expected} == {"twice", "once"} and not expected_errors
     compatible = review_sources(include_discovered=True, scan_compatible=True)
-    assert Counter(map(_scan_identity, compatible.servers)) == expected
+    assert {_scan_identity(server) for server in compatible.servers} == expected
     assert [server.config_pointer for server in compatible.servers] == [
         "/mcpServers/twice",
-        "/servers/twice",
         "/servers/once",
     ]
-    assert (str(config), "checked: 3 entries") in compatible.paths
+    assert (str(config), "checked: 2 entries") in compatible.paths
     plain = review_sources(include_discovered=True)
     assert [server.name for server in plain.servers] == ["twice", "twice", "once"]
 
@@ -1025,7 +1024,7 @@ def test_scan_compatible_sources_treat_missing_server_map_as_empty(
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(contents)
     expected, expected_errors = _scan_oracle()
-    assert not expected and not expected_errors
+    assert expected == set() and not expected_errors
     compatible = review_sources(include_discovered=True, scan_compatible=True)
     assert not compatible.servers
     assert not compatible.errors

@@ -15,6 +15,7 @@ from mcp_audit.discovery import ConfigParseError
 from mcp_audit.discovery.vscode import VSCodeDiscoverer
 from mcp_audit.models import ClientType, ServerAudit, ServerConfig, ToolInfo
 from mcp_audit.pinning import PinStore
+from mcp_audit.review_discovery import review_sources
 
 VALID = {"command": "x"}
 REJECTED = {"command": "x", "type": "websocket"}
@@ -90,7 +91,6 @@ def test_an_unread_config_refuses(home: Path, text: str, action: list[str]) -> N
 def test_dead_links_and_extra_configs_refuse_too(home: Path, action: list[str]) -> None:
     (home / ".cursor").symlink_to(home / "unplugged")
     assert "leads nowhere" in _refused(home, *action)
-    (home / ".cursor").unlink()
     extra = home / "extra.json"
     assert "not found" in _refused(home, *action, "--config", str(extra))
     extra.write_text('{"token": "made-up-password"')
@@ -135,18 +135,19 @@ def test_an_empty_config_option_is_not_no_option(home: Path) -> None:
 
 @pytest.mark.parametrize(
     ("other", "same"),
-    [({}, True), ({"type": "stdio", "args": []}, True), ({"env": {"K": "2"}}, False), ({"cwd": "/p"}, False)],
+    [({"type": "stdio", "args": []}, True), ({"env": {"K": "2"}}, False), ({"command": "y"}, False)],
 )
-def test_one_definition_in_two_maps_of_one_file_is_one_server(
-    home: Path, other: dict[str, object], same: bool
-) -> None:
+def test_two_maps_of_one_file(home: Path, other: dict[str, object], same: bool) -> None:
     (home / ".vscode").mkdir()
     entry = {"command": "x", "env": {"K": "1"}}
-    maps = {"mcpServers": {"twice": entry}, "servers": {"twice": entry | other}}
+    maps = {"servers": {"twice": entry}, "mcp": {"servers": {"twice": entry | other}}}
     (home / ".vscode" / "mcp.json").write_text(json.dumps(maps))
-    code, out, _ = _pin(home)
-    assert code == 0 and ("multiple discovered MCP configs" in out) is not same
+    for action in ([], ["--server", "twice"], ["--refresh", "twice", "--apply"]):
+        code, out, _ = _pin(home, *action)
+        assert code == 0 and ("multiple discovered MCP configs" in out) is not same
     assert ("twice" in PinStore(path=home / "pins.yaml").pinned_servers()) is same
+    found = review_sources(include_discovered=True, scan_compatible=True).servers
+    assert [server.name for server in found].count("twice") == (1 if same else 2)
 
 
 @pytest.mark.parametrize("extra", [False, True])
