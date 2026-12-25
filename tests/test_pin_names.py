@@ -59,18 +59,8 @@ def _alone(home: Path, *args: str) -> tuple[int, str]:
 
 REFUSED = ["", "a\0b", "a\ud800", "a\udcff", "a\u0085b", "a\u2028b", "a\nb"]
 REFUSED += ["a" * 1001, "\U0001f600" * 251, "\U0010ffff" * 110]
-TAKEN = [
-    "a" * 1000,
-    "\U0001f600" * 110,
-    "\u20ac" * 333,
-    "word  " * 160,
-    " a ",
-    "--status",
-    "null",
-    "1",
-    "<<",
-    "~",
-]
+TAKEN = ["a" * 1000, "\U0001f600" * 110, "\u20ac" * 333, "word  " * 160]
+TAKEN += [" a ", "--status", "null", "1", "<<", "~"]
 TAKEN += ["a: b # c", 'it\'s "x" \\x85', "[bold]x[/bold]", "a\u00a0b", "a\u3000b", "a\u200cb"]
 TAKEN += ["\U0001f468\u200d\U0001f4bb", "\ufeffa", "a\u202eb", "\U0010ffff" * 250]
 

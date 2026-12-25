@@ -242,8 +242,12 @@ async def test_a_config_that_says_no_servers_is_no_problem_anywhere(home: Path, 
     await _build_mcp_server().call_tool("check_server", {"name": "kept"})
 
 
-async def test_the_serve_tools_name_what_was_left_out(home: Path) -> None:
+async def test_the_serve_tools_name_what_was_left_out(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (home / ".cursor").symlink_to(home / "unplugged")
+    place = home / "me:made-up-password@host"
+    place.mkdir()
+    monkeypatch.chdir(place)
+    (place / ".mcp.json").write_text("{broken")
     text = '{"mcpServers": 1, "mcpServers": {"kept": {"command": "x"}, "odd": {"type": "websocket"}}}'
     (home / ".claude.json").write_text(text)
     app = _build_mcp_server()
@@ -252,7 +256,8 @@ async def test_the_serve_tools_name_what_was_left_out(home: Path) -> None:
     assert str(home / ".cursor" / "mcp.json") in str(refused.value) and "leads nowhere" in str(refused.value)
     result = await app.call_tool("list_discovered_servers", {})
     warnings = result.structured_content["warnings"]
-    assert {w["code"] for w in warnings} == {"config_not_audited"} and len(warnings) == 3
+    assert {w["code"] for w in warnings} == {"config_not_audited"} and len(warnings) == 4
+    assert "made-up-password" not in f"{refused.value} {warnings}"
     risky = await app.call_tool("get_high_risk_servers", {})
     found = json.loads((await app.call_tool("get_ssrf_findings", {})).content[0].text)
     for other in (risky.structured_content["warnings"], found["warnings"]):
