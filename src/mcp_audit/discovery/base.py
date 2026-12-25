@@ -51,6 +51,13 @@ class ConfigParseError(Exception):
         super().__init__(f"could not parse {client.value} config {path}: {reason}")
 
 
+def record_issue(issue: ConfigParseError, parse_errors: list[ConfigParseError] | None) -> None:
+    if parse_errors is None:
+        logger.warning("%s", issue)
+    else:
+        parse_errors.append(issue)
+
+
 def present(path: Path) -> bool:
     """Whether something is there. A location that may not be looked at counts as present.
 
@@ -83,7 +90,7 @@ def unread_reason(path: Path) -> str | None:
 class ConfigDiscoverer(ABC):
     """Base class for per-client MCP config discoverers."""
 
-    client: ClassVar[ClientType]
+    client: ClassVar[ClientType | None] = None  # without it, lost locations are only logged or skipped
 
     @abstractmethod
     def config_paths(self) -> list[Path]:
@@ -100,15 +107,6 @@ class ConfigDiscoverer(ABC):
         """
         ...
 
-    def locations(self) -> list[Path]:
-        """The candidate paths, each once. Raises :class:`ConfigParseError` if they cannot be worked out."""
-        try:
-            return list(dict.fromkeys(self.config_paths()))
-        except (OSError, RuntimeError) as exc:  # no working directory, or no home
-            where = f"({self.client.value} config locations)"
-            reason = f"cannot resolve config paths: {type(exc).__name__}"
-            raise ConfigParseError(where, self.client, reason) from exc
-
     def discover(
         self,
         parse_errors: list[ConfigParseError] | None = None,
@@ -121,12 +119,17 @@ class ConfigDiscoverer(ABC):
         one corrupt config cannot take down the rest of the sweep.
         """
         try:
-            paths = self.locations()
-        except ConfigParseError as exc:
-            if parse_errors is None:
-                logger.warning("%s", exc)
+            paths = list(dict.fromkeys(self.config_paths()))
+        except (OSError, RuntimeError) as exc:
+            # Path.cwd() raises OSError when the working directory was deleted;
+            # Path.home() raises RuntimeError when no home resolves. Neither
+            # may take down the other clients' discovery.
+            if parse_errors is None or self.client is None:
+                logger.warning("%s: cannot resolve config paths (%s) — skipping", type(self).__name__, exc)
             else:
-                parse_errors.append(exc)
+                where = f"({self.client.value} config locations)"
+                reason = f"cannot resolve config paths: {type(exc).__name__}"
+                parse_errors.append(ConfigParseError(where, self.client, reason))
             return []
         results: list[ServerConfig] = []
         for path in paths:
@@ -136,14 +139,7 @@ class ConfigDiscoverer(ABC):
                 try:
                     results.extend(self.parse(path, parse_errors))
                 except ConfigParseError as exc:
-                    if parse_errors is not None:
-                        parse_errors.append(exc)
-                    else:
-                        logger.warning("%s", exc)
-            elif unread := unread_reason(path):
-                error = ConfigParseError(str(path), self.client, unread)
-                if parse_errors is not None:
-                    parse_errors.append(error)
-                else:
-                    logger.warning("%s", error)
+                    record_issue(exc, parse_errors)
+            elif self.client and (unread := unread_reason(path)):
+                record_issue(ConfigParseError(str(path), self.client, unread), parse_errors)
         return results

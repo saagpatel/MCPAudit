@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import json5
 import pytest
@@ -16,6 +17,7 @@ from click.testing import CliRunner
 from mcp_audit import cli
 from mcp_audit.discovery import _DISCOVERERS, ConfigParseError, base, discover_all_configs
 from mcp_audit.discovery._config import decode_config
+from mcp_audit.discovery.cursor import CursorDiscoverer
 from mcp_audit.models import ClientType
 from mcp_audit.review_discovery import review_sources
 from mcp_audit.server import _build_mcp_server
@@ -116,6 +118,9 @@ def test_nothing_is_read_or_written_without_both_places(home: Path, place: str, 
     result = subprocess.run(args, cwd=home / "gone", capture_output=True, text=True)
     assert result.returncode == 1 and result.stderr.startswith(f"Error: The {place} directory")
     assert result.stderr.count("\n") == 1 and not result.stdout and config.read_bytes() == before
+    args[2:] = [code, "skills", "scan", "--help"]
+    (home / "gone").mkdir(exist_ok=True)
+    assert subprocess.run(args, cwd=home / "gone", capture_output=True).returncode == 0
 
 
 @pytest.mark.parametrize("project", ["cwd", "home", "option", "option from home", "option linked to home"])
@@ -207,15 +212,27 @@ def test_no_servers_is_never_said_of_a_text_in_which_the_parser_reads_one(home: 
     assert seen == {(True, True), (None, None), (None, False)}
 
 
-def test_a_dangling_parent_fails_the_policy_of_a_translated_check(home: Path) -> None:
+def test_a_dead_link_is_in_every_output_of_a_check(home: Path) -> None:
     (home / ".cursor").symlink_to(home / "unplugged")
     (home / "policy.yaml").write_text("fail_on:\n  config_health: low\n")
-    args = ["check", "--include-discovered", "--scan-compatible-sources", "--policy", "policy.yaml", "--json"]
-    result = CliRunner().invoke(cli.main, args)
+    args = "check --include-discovered --scan-compatible-sources --policy policy.yaml --json --sarif s.json"
+    result = CliRunner().invoke(cli.main, args.split())
     (finding,) = json.loads(result.stdout)["config_health_findings"]
     assert result.exit_code == 2 and finding["finding_type"] == "config_parse_failure"
+    *_, found = json.loads((home / "s.json").read_text())["runs"][0]["results"]
+    assert found["ruleId"] == "MCP-CH-CONFIG-PARSE-FAILURE" and ".cursor/mcp.json" in str(found["locations"])
     shown = CliRunner().invoke(cli.main, ["discover"])
     assert shown.exit_code == 0 and "leads nowhere" in " ".join(shown.output.split())
+
+
+@pytest.mark.parametrize("client", [None, ClientType.CURSOR])
+def test_a_discoverer_without_a_client_only_logs(home: Path, client: ClientType | None) -> None:
+    (home / "link").symlink_to(home / "unplugged")
+    paths = Mock(side_effect=[[home / "link"], FileNotFoundError()])
+    adapter = type("Other", (CursorDiscoverer,), {"client": client, "config_paths": paths})()
+    errors: list[ConfigParseError] = []
+    assert adapter.discover(errors) == adapter.discover(errors) == []
+    assert len(errors) == (2 if client else 0)
 
 
 @pytest.mark.parametrize("text", ["// none\n/* still none */\n", '{"mcpServers": null}', '{"servers": null}'])

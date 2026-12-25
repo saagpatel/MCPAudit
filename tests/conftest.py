@@ -56,8 +56,9 @@ def anyio_backend() -> str:
 @pytest.fixture(autouse=True)
 def isolated_pin_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin tests must never read workstation signing keys or update its trust store."""
-    from mcp_audit import pin_signing, pinning
+    from mcp_audit import overrides, pin_signing, pinning
 
+    monkeypatch.setattr(overrides, "DEFAULT_OVERRIDE_PATH", tmp_path / "no-overrides.yaml")
     monkeypatch.setattr(pin_signing, "DEFAULT_SIGNING_KEY_PATH", tmp_path / "keys" / "pin-signing.key")
     monkeypatch.setattr(pin_signing, "DEFAULT_TRUSTED_KEYS_PATH", tmp_path / "trusted-pin-keys.json")
     # Policy gates may open the default pin store; keep it off the workstation.

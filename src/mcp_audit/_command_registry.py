@@ -101,7 +101,7 @@ class LazyGroup(click.Group):
         spec = self.registry.get(cmd_name)
         if spec is None:
             return None
-        if cmd_name in _NEED_BOTH_PLACES and (lost := _lost_place()):
+        if self.registry is COMMANDS and cmd_name in _NEED_BOTH_PLACES and (lost := _lost_place()):
             raise click.ClickException(lost)  # before the import, which already asks for the home
         if isinstance(spec, NamespaceSpec):
             if spec.implementation is None:

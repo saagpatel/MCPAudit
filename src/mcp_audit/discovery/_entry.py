@@ -5,8 +5,7 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from mcp_audit.discovery._config import record_issue
-from mcp_audit.discovery.base import ConfigParseError, is_project_config
+from mcp_audit.discovery.base import ConfigParseError, is_project_config, record_issue
 from mcp_audit.models import ClientType, ServerConfig, TransportType
 
 

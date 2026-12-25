@@ -33,6 +33,15 @@ class _SourceLimitError(ValueError):
     """A source rejected by review's additional acceptance limits."""
 
 
+def _skipped(path: Path, reason: str) -> ScanWarning:
+    return ScanWarning(
+        code="review_source_skipped",
+        message=f"Review source skipped: {path}: {reason}. "
+        "Review the source limits; this source was not audited.",
+        check="config_health",
+    )
+
+
 def _check_structure(text: str) -> None:
     """Bound nesting before decoding JSONC, ignoring strings and comments."""
     depth = containers = index = 0
@@ -208,6 +217,7 @@ def review_sources(
             unread = unread_reason(path)
             if unread:
                 sources.errors.append(ConfigParseError(str(path), client, unread))
+                sources.warnings.append(_skipped(path, unread))
             sources.paths.append((str(path), f"skipped: {unread}" if unread else "absent"))
             continue
         try:
@@ -237,14 +247,7 @@ def review_sources(
             if explicit:
                 raise ValueError(f"Cannot review {path}: {reason}") from None
             if isinstance(exc, _SourceLimitError):
-                sources.warnings.append(
-                    ScanWarning(
-                        code="review_source_skipped",
-                        message=f"Review source skipped: {path}: {reason}. "
-                        "Review the source limits; this source was not audited.",
-                        check="config_health",
-                    )
-                )
+                sources.warnings.append(_skipped(path, reason))
             sources.errors.append(ConfigParseError(str(path), client, reason))
             sources.paths.append((str(path), f"skipped: {reason}"))
         else:
