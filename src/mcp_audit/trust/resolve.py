@@ -112,6 +112,9 @@ def validate_package(package: PackageRef) -> None:
     pattern = _NPM_NAME if package.registry_type == "npm" else _PYPI_NAME
     if not pattern.fullmatch(package.identifier):
         raise TargetError(f"The package identifier is not a plain {package.registry_type} name.")
+    # Docker ends a name at the first "=", so such a name could set another variable.
+    if any("=" in var.name or not var.name.isprintable() for var in package.env):
+        raise TargetError("The package declares an environment variable with a malformed name.")
     if package.version is not None and not _VERSION.fullmatch(package.version):
         raise TargetError("The package version is not an exact version.")
 

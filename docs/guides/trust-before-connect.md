@@ -117,7 +117,7 @@ never the path of the URL.
 Cards, terminal output and pins go through the same credential check as every other
 report. What looks like a credential is shown as `<redacted>`, also in a suggested line.
 The check can hide too much: the value behind a flag such as `--token-file` is hidden
-although it is only a path. A tool whose name is hidden is never suggested under
+although it is only a path, and so is part of a tool name such as `secrets:list`. A tool whose name is hidden is never suggested under
 `allow`. Log lines are switched off while a server is observed, also with
 `--debug`, because they can repeat server text.
 Your home folder's path is removed from error text. Other private details, such as the
@@ -146,7 +146,7 @@ address of a proxy, can remain: read a card before you share it.
 | `TBC-DRIFT` | medium / low | The tool surface differs from the pin passed with `--pin`. |
 | `TBC-TRANSIENT-WRITE` | low | A read-only tool created and removed temporary entries (such as lock files) in a directory during its call. |
 | `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They run only with `--allow-install-scripts`, and their effects are not recorded. |
-| `TBC-STARTUP-WRITE` | info | Files created in its home directory at startup or shutdown. |
+| `TBC-STARTUP-WRITE` | info | Files added, changed or deleted in its home directory at startup or shutdown. |
 | `TBC-PIN-OTHER-SERVER` | info | The `--pin` file belongs to another server; drift was not compared. This does not change the exit code. |
 
 ## Output
@@ -160,7 +160,8 @@ choose another directory.
   server-provided text is escaped.
 - `pin.json`: tool names and descriptions with credentials hidden, the annotations,
   and SHA-256 hashes of each real name, description and input schema (`schema:
-  mcp-audit.trust-pin/1`). A rename shows as drift even if both names are hidden.
+  mcp-audit.trust-pin/1`). The server's real name or address is stored
+  as a hash, too. A rename shows as drift even if both names are hidden.
 
 The card ends with suggested lines to paste yourself after review:
 
@@ -212,7 +213,8 @@ drifted surface never quietly becomes the next baseline.
 
 ## Cleanup
 
-Each run removes its containers and its run image, including after Ctrl-C.
+Each run tries to remove its containers and its run image, also after Ctrl-C. If that
+fails, the card names what can be left; after Ctrl-C there is no card.
 The base images and the small sinkhole image stay cached. Everything the
 command creates carries the label `io.mcp-audit.trust=1`, so leftovers from
 a killed process can be found with:

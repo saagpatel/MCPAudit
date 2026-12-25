@@ -36,7 +36,6 @@ from mcp_audit.trust.sandbox import MAX_ERROR_BYTES, PhaseRecord, checked_text, 
 CLIENT_INFO = Implementation(name="mcp-audit-trust", version=__version__)
 SYNTHETIC_TEXT = "mcpaudit-synthetic"
 MAX_PAGES = 20
-MAX_DESCRIPTION = 600
 _FORBIDDEN = {
     PermissionCategory.DESTRUCTIVE,
     PermissionCategory.FILE_WRITE,
@@ -83,7 +82,7 @@ def convert_tool(tool: SdkTool) -> ToolInfo:
 def summarize_tool(tool: ToolInfo) -> ToolSummary:
     inferred = sorted({f.category.value for f in PermissionAnalyzer().analyze_tool_keywords(tool)})
     injection = sorted({f.pattern_name for f in InjectionDetector().scan_tool(tool)})
-    description = redact_text(tool.description or "")[:MAX_DESCRIPTION] or None
+    description = redact_text(tool.description or "") or None
     hints = tool.annotations
     return ToolSummary(
         name=tool.name,

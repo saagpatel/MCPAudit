@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from mcp.client.stdio import StdioServerParameters
 
 from mcp_audit.cli import main
 from mcp_audit.models import ToolInfo
+from mcp_audit.redaction import redact_text
 from mcp_audit.trust import run
 from mcp_audit.trust.models import (
     EnvVar,
@@ -211,6 +213,17 @@ def test_a_pin_belongs_to_one_server_even_if_its_name_is_hidden() -> None:
     assert pins[0].target == pins[1].target and SECRET not in pins[0].model_dump_json()
     assert compare_pin(pins[0], pins[0]) == []
     assert [mismatch.rule for mismatch in compare_pin(pins[0], pins[1])] == ["TBC-PIN-OTHER-SERVER"]
+    one, same, other = (
+        _pin(Resolution(input=url, kind="url"), "t")
+        for url in (
+            "https://mcp.example.com/a",
+            " https://MCP.example.com:443/a",
+            "https://mcp.example.com/b",
+        )
+    )
+    for first in (one, one.model_copy(update={"server_sha256": None})):
+        assert compare_pin(first, same) == []
+        assert [mismatch.rule for mismatch in compare_pin(first, other)] == ["TBC-PIN-OTHER-SERVER"]
 
 
 def test_a_pin_of_the_first_format_still_compares() -> None:
@@ -261,10 +274,27 @@ def test_a_name_hidden_alone_is_hidden_inside_longer_texts_too() -> None:
         tools=[ToolSummary(name=name, read_only_hint=True)],
         phases=[_phase(name)],
     )
+    observation.tools[0].description = "x" * 580 + f" mcp__p__{name} and more"
+    observation.phases[0].arguments = {f"mcp__p__{name}": 1}
     raw = build_card(_resolved(), observation, [], None)
     assert json.loads(raw.suggestions[1].body)["permissions"]["allow"] == []
     card = shown_card(raw)
-    assert "abcdefghijklmnop" not in card.model_dump_json() + html(card) + terminal(card)
+    assert "abcdef" not in card.model_dump_json() + html(card) + terminal(card)
+    assert len(card.observation.tools[0].description or "") == 600
+    tools = [ToolInfo(name=name, description=f"Alias of mcp__p__{name} here")]
+    pin = build_pin(_resolved(), observation, tools)
+    assert "abcdef" not in shown_pin(pin).model_dump_json()
+
+
+def test_a_rule_that_is_hidden_as_a_whole_is_not_allowed() -> None:
+    res = _resolved()
+    res.server_name = "io.github.example-owner/api_key"
+    name = "=correcthorse"
+    tools = [ToolSummary(name=name, read_only_hint=True)]
+    observation = Observation(mode="container", status="complete", tools=tools, phases=[_phase(name)])
+    assert redact_text(name) == name and redact_text(f"mcp__api_key__{name}") != f"mcp__api_key__{name}"
+    rules = json.loads(build_card(res, observation, [], None).suggestions[1].body)["permissions"]
+    assert rules["allow"] == [] and len(rules["ask"]) == 1
 
 
 def test_a_placeholder_brings_nothing_else_back() -> None:
@@ -372,7 +402,13 @@ async def test_a_client_that_disappears_still_gives_a_card(tmp_path: Path, gone_
 
 
 @pytest.mark.parametrize(
-    ("answer", "left"), [("Error: No such container: x", []), ("daemon says no", ["-server-", "-run:"])]
+    ("answer", "left"),
+    [
+        ("Error: No such container: x", []),
+        ("Error: x: image not known", []),
+        ("daemon says no", ["-server-", "-run:"]),
+        ("dial unix /x/docker.sock: connect: no such file or directory", ["-server-", "-run:"]),
+    ],
 )
 async def test_a_refused_clean_up_is_named_piece_by_piece(
     tmp_path: Path, answer: str, left: list[str]
@@ -382,7 +418,7 @@ async def test_a_refused_clean_up_is_named_piece_by_piece(
     client.chmod(0o755)
     notes: list[str] = []
     sandbox = Sandbox(SandboxConfig(binary=str(client)), notes.append)
-    sandbox._image_made = True
+    sandbox.started = sandbox._image_made = True
     await sandbox.__aexit__()
     assert len(notes) == len(left)
     assert all(piece in note and answer in note for piece, note in zip(left, notes, strict=True))
@@ -444,3 +480,60 @@ def test_error_text_of_the_server_session_is_cleaned_too(
     log = _log(f"proxy http://user:{PASSWORD}@proxy.example.test:3128\nsee {tmp_path}/.docker/config.json\n")
     text = _describe(RuntimeError("x"), log)
     assert PASSWORD not in text and "~/.docker/config.json" in text and str(tmp_path) not in text
+
+
+@pytest.mark.parametrize("failing", ["build", "commit"])
+async def test_a_client_that_stops_early_leaves_a_card_and_no_image(tmp_path: Path, failing: str) -> None:
+    client = tmp_path / "docker"
+    client.write_text(
+        f'#!/bin/sh\necho "$1" >> {tmp_path}/calls\n[ "$1" = {failing} ] && exec 0<&- && exit 1\n'
+        '[ "$1" = image ] && [ "$3" != --format ] && exit 1\n[ "$1" = version ] && echo "1 linux/any"\n'
+        '[ "$1" = run ] && echo \'MCPAUDIT_META={"version": "1.0.0", "bin": "cli.js"}\'\nexit 0\n'
+    )
+    client.chmod(0o755)
+    package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
+    options = TrustOptions(sandbox=SandboxConfig(binary=str(client)))
+    for _ in range(4):  # Whether writing to the client fails is a matter of timing.
+        (tmp_path / "calls").unlink(missing_ok=True)
+        observation, _, _ = await run.observe_container(package, options)
+        assert observation.error is not None and failing in observation.error
+        assert (tmp_path / "calls").read_text().split()[-2:] == ["rm", "rmi"]
+
+
+async def test_nothing_is_said_to_have_run_when_nothing_did(tmp_path: Path) -> None:
+    client = tmp_path / "docker"
+    client.write_text('#!/bin/sh\n[ "$1" = version ] && echo "1 linux/any" && exit 0\nexit 9\n')
+    client.chmod(0o755)
+    package = PackageRef(
+        registry_type="npm", identifier="x", version="1.0.0", env=[EnvVar(name="A=B", required=True)]
+    )
+    options = TrustOptions(sandbox=SandboxConfig(binary=str(client)))
+    observation, _, _ = await run.observe_container(package, options)
+    assert observation.limits == ["Nothing was installed or started."]
+
+
+async def test_settings_and_errors_read_from_the_client_hide_the_home_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HOME", "/Users/made-up")
+    sandbox = Sandbox(SandboxConfig(binary="sh"))
+
+    async def docker(*_: Any, **__: Any) -> subprocess.CompletedProcess[bytes]:
+        mounts = b'[{"Source": "/Users/made-up/x"}]|[]|null|container:y|10001|[]'
+        return subprocess.CompletedProcess([], 0, mounts, b"")
+
+    monkeypatch.setattr(sandbox, "docker", docker)
+    assert "~/x" in (await sandbox.attest())[0]
+
+    async def snapshot() -> PhaseRecord:
+        raise RuntimeError("cannot read /Users/made-up/y")
+
+    observation = Observation(mode="container", status="failed")
+    params = StdioServerParameters(command=sys.executable, args=["-c", ""])
+    await observe_stdio(params, snapshot, ExercisePlan(startup_timeout=2), observation)
+    assert "Startup effects could not be recorded (cannot read ~/y)." in observation.limits
+
+
+def test_a_credential_in_the_client_name_is_not_printed(tmp_path: Path) -> None:
+    result = CliRunner().invoke(main, ["trust", "npm:x@1.0.0", "--runtime", str(tmp_path / SECRET)])
+    assert SECRET not in result.output and str(tmp_path) not in result.output

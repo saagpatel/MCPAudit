@@ -14,8 +14,10 @@ from pathlib import Path
 import pytest
 
 from mcp_audit.trust.models import EnvVar, PackageRef
+from mcp_audit.trust.resolve import Resolver, TargetError, validate_package
 from mcp_audit.trust.run import TrustOptions, observe_container, synthetic_env
 from mcp_audit.trust.sandbox import Sandbox, SandboxConfig
+from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch, registry_routes, server_json
 
 SECRET = "synthetic-proxy-password"
 CLIENT = (
@@ -38,7 +40,8 @@ if flag:
         env.setdefault(key, value)
         env.setdefault(key.lower(), value)
     with (config / "calls.jsonl").open("a") as log:
-        log.write(json.dumps({"verb": args[0], "env": env, "client": dict(os.environ)}) + "\n")
+        leaked = any("synthetic-proxy-password" in value for value in os.environ.values())
+        log.write(json.dumps({"verb": args[0], "env": env, "leaked": leaked}) + "\n")
 if args[0] == "build":
     sys.stdin.buffer.read()
 elif args[0] == "version":
@@ -77,7 +80,7 @@ async def test_client_proxies_reach_no_container(tmp_path: Path, monkeypatch: py
     calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
     assert [call["verb"] for call in calls] == ["run", "build", "run", "run", "exec"]
     for call in calls:
-        assert SECRET not in json.dumps(call)
+        assert SECRET not in json.dumps(call) and not call["leaked"]
         proxies = {key: value for key, value in call["env"].items() if key.lower().endswith("_proxy")}
         assert len(proxies) == 10 and set(proxies.values()) == {""}
 
@@ -101,3 +104,13 @@ async def test_a_failed_install_still_names_the_empty_proxy_variable(tmp_path: P
     observation, _, _ = await observe_container(package, options)
     assert observation.error is not None and "Package install failed" in observation.error
     assert any("HTTPS_PROXY" in limit for limit in observation.limits)
+
+
+@pytest.mark.parametrize("name", ["HTTPS_PROXY=http://proxy.example.test", "A\0B", "A\nB"])
+def test_a_malformed_variable_name_stops_before_any_container(name: str) -> None:
+    server = server_json()
+    server["packages"][0]["environmentVariables"] = [{"name": name, "isRequired": True}]
+    package = Resolver(FakeFetch(registry_routes(server)), REGISTRY).resolve(NAME).package
+    assert package is not None and package.env[0].name == name
+    with pytest.raises(TargetError, match="malformed name"):
+        validate_package(package)

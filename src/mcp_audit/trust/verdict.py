@@ -25,6 +25,7 @@ from mcp_audit.trust.models import (
     Verdict,
     VerdictCard,
 )
+from mcp_audit.trust.resolve import _normal_url
 from mcp_audit.trust.sandbox import HOME
 
 _LOCAL_CLAIM = re.compile(
@@ -362,6 +363,11 @@ def _sha(text: str) -> str:
     return sha256(text.encode()).hexdigest()
 
 
+def _server_identity(server_name: str | None, package: str | None, target: str) -> str:
+    # The same address can be typed in several ways.
+    return server_name or package or _normal_url(target.strip()) or target
+
+
 def build_pin(resolution: Resolution, observation: Observation, tools: list[ToolInfo]) -> TrustPin:
     pinned = [
         PinnedTool(
@@ -391,7 +397,7 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
         target=resolution.input,
         server_name=resolution.server_name,
         package=package_name,
-        server_sha256=_sha(resolution.server_name or package_name or resolution.input),
+        server_sha256=_sha(_server_identity(resolution.server_name, package_name, resolution.input)),
         version=package.version if package else resolution.server_version,
         protocol_version=observation.protocol_version,
         surface_sha256=surface,
@@ -403,7 +409,11 @@ def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
     """Drift between an earlier pin and this run's surface."""
     before_id = previous.server_name or previous.package or previous.target
     after_id = current.server_name or current.package or current.target
-    if (previous.server_sha256 or _sha(before_id)) != (current.server_sha256 or _sha(after_id)):
+    before, after = (
+        pin.server_sha256 or _sha(_server_identity(pin.server_name, pin.package, pin.target))
+        for pin in (previous, current)
+    )
+    if before != after:
         return [
             Mismatch(
                 severity="info",
@@ -413,19 +423,19 @@ def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
         ]
     if previous.surface_sha256 == current.surface_sha256:
         return []
-    before = {t.name_sha256 or _sha(t.name): t for t in previous.tools}
-    after = {t.name_sha256 or _sha(t.name): t for t in current.tools}
+    old_tools = {t.name_sha256 or _sha(t.name): t for t in previous.tools}
+    new_tools = {t.name_sha256 or _sha(t.name): t for t in current.tools}
     found: list[Mismatch] = []
-    for name in sorted(after[key].name for key in after.keys() - before.keys()):
+    for name in sorted(new_tools[key].name for key in new_tools.keys() - old_tools.keys()):
         found.append(
             Mismatch(severity="medium", rule="TBC-DRIFT", tool=name, summary="Tool added since the pin.")
         )
-    for name in sorted(before[key].name for key in before.keys() - after.keys()):
+    for name in sorted(old_tools[key].name for key in old_tools.keys() - new_tools.keys()):
         found.append(
             Mismatch(severity="low", rule="TBC-DRIFT", tool=name, summary="Tool removed since the pin.")
         )
-    for key in sorted(before.keys() & after.keys(), key=lambda key: after[key].name):
-        old, new = before[key], after[key]
+    for key in sorted(old_tools.keys() & new_tools.keys(), key=lambda key: new_tools[key].name):
+        old, new = old_tools[key], new_tools[key]
         changed = [
             label
             for label, differs in (

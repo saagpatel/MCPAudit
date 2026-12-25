@@ -154,6 +154,7 @@ def parse_stat(output: str) -> dict[str, str]:
 
 
 MAX_ERROR_BYTES = 65_536
+_ALREADY_GONE = re.compile(rb"no such (container|image)|image not known", re.IGNORECASE)
 _RUNTIME_LINE = re.compile(r"v?\d[\w.+~-]{0,60} (?P<os>[a-z]{1,16})/[a-z0-9_]{1,16}")
 WITHHELD = "[error output too long to check for credentials, left out]"
 
@@ -324,7 +325,7 @@ class Sandbox:
         self.config = config
         self.note = note  # Takes what has to be said about the clean-up.
         # Messages and cards never show where it is installed.
-        self.name = redact_text(Path(config.binary).name)
+        self.name = Path(config.binary).name
         resolved = shutil.which(config.binary)
         if resolved is None:
             raise RuntimeUnavailable(f"{self.name} is not installed or not on PATH.")
@@ -338,11 +339,13 @@ class Sandbox:
         self.runtime: str | None = None
         self.ipv6 = False
         self._seen = _Seen()
+        self.started = False  # Whether any container was asked for.
         self._image_made = False
 
     async def docker(
         self, *args: str, input: bytes | None = None, timeout: float = 60.0, check: bool = True
     ) -> subprocess.CompletedProcess[bytes]:
+        self.started = self.started or args[0] == "run"
         try:
             with anyio.fail_after(timeout):
                 result = await anyio.run_process([self.binary, *args], input=input, check=False, env=self.env)
@@ -350,6 +353,8 @@ class Sandbox:
             raise SandboxError(f"{self.name} {args[0]} timed out after {timeout:.0f}s.") from None
         except OSError as exc:
             raise SandboxError(f"{self.name} could not be started ({type(exc).__name__}).") from None
+        except ExceptionGroup:  # It ended before it had read its input.
+            raise SandboxError(f"{self.name} {args[0]} stopped too early.") from None
         if check and result.returncode != 0:
             raise SandboxError(f"{self.name} {args[0]} failed: {error_tail(result.stderr, 3)}")
         return result
@@ -376,7 +381,8 @@ class Sandbox:
 
     async def __aexit__(self, *exc: object) -> None:
         with anyio.CancelScope(shield=True):
-            await self._remove("rm", self.server, self.sink, self.installer)
+            if self.started:
+                await self._remove("rm", self.server, self.sink, self.installer)
             if self._image_made:
                 await self._remove("rmi", self.image)
 
@@ -384,7 +390,7 @@ class Sandbox:
         """Remove what was made. A failure goes into the card, because a lost card helps nobody."""
         try:
             result = await self.docker(verb, "-f", *names, check=False, timeout=60)
-            lines = [line for line in result.stderr.splitlines() if b"no such" not in line.lower()]
+            lines = [line for line in result.stderr.splitlines() if not _ALREADY_GONE.search(line)]
             if result.returncode == 0 or (result.stderr.strip() and not lines):
                 return
             reason = error_tail(b"\n".join(lines), 3) or f"exit code {result.returncode}"
@@ -458,6 +464,7 @@ class Sandbox:
             raise SandboxError(f"Package install failed: {error_tail(result.stderr, 4)}.{hint}")
         meta = _meta(result.stdout.decode("utf-8", "replace"))
         command = choose_command(package, meta)
+        self._image_made = True  # Also a commit that fails or times out can leave the image.
         await self.docker(
             "commit",
             "--change",
@@ -470,7 +477,6 @@ class Sandbox:
             self.image,
             timeout=120,
         )
-        self._image_made = True
         await self.docker("rm", "-f", self.installer, check=False)
         digest = await self.docker(
             "image",

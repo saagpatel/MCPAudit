@@ -9,43 +9,33 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any, cast
 
 from mcp_audit.redaction import redact_argv, redact_data, redact_text
-from mcp_audit.trust.models import TrustPin, VerdictCard
+from mcp_audit.trust.models import PinnedTool, ToolSummary, TrustPin, VerdictCard
 from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE
 
 HIDDEN_NOTE = (
     "Text that looks like a credential is shown as <redacted>. Put the real value into a "
     "suggested line that contains it."
 )
+MAX_DESCRIPTION = 600
 _OWN = (LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE)
 # `mcp-token==1.0` is a package and its version, not a token and its value.
 _PYPI_SPEC = re.compile(r"((?:pypi:)?[A-Za-z0-9][A-Za-z0-9._-]*)==([0-9][A-Za-z0-9.+_-]*)")
 
 
 def shown_pin(pin: TrustPin) -> TrustPin:
-    data = _shown(pin.model_dump(mode="json", by_alias=True))
-    data["target"] = _spec(pin.target)
+    raw = _renamed(pin.model_dump(mode="json", by_alias=True), _hidden_names(pin.tools))
+    data = _shown(raw)
+    data["target"] = _spec(raw["target"])
     return TrustPin.model_validate(data)
 
 
 def shown_card(card: VerdictCard) -> VerdictCard:
-    # A tool's name can look harmless inside a longer text, so its own check counts everywhere.
-    names = {tool.name: redact_text(tool.name) for tool in card.observation.tools}
-    hidden = sorted((name for name in names if names[name] != name), key=len, reverse=True)
-
-    def renamed(value: Any) -> Any:
-        if isinstance(value, str):
-            for name in hidden:
-                value = value.replace(name, names[name])
-            return value
-        if isinstance(value, dict):
-            return {key: renamed(item) for key, item in value.items()}
-        return [renamed(item) for item in value] if isinstance(value, list) else value
-
-    raw = renamed(card.model_dump(mode="json", by_alias=True))
+    names = _hidden_names(card.observation.tools)
+    raw = _renamed(card.model_dump(mode="json", by_alias=True), names)
     data = _shown(raw)
     data["target"]["input"] = _spec(raw["target"]["input"])
     if (package := raw["target"]["package"]) is not None:
@@ -53,13 +43,32 @@ def shown_card(card: VerdictCard) -> VerdictCard:
         data["target"]["package"]["launch_arguments"] = _arguments(package["launch_arguments"])
     for suggestion, shown in zip(card.suggestions, data["suggestions"], strict=True):
         if suggestion.format == "json":
-            shown["body"] = _body(renamed(json.loads(suggestion.body)))
+            shown["body"] = _body(_renamed(json.loads(suggestion.body), names))
         else:
-            shown["body"] = redact_text(renamed(suggestion.body))
+            shown["body"] = redact_text(_renamed(suggestion.body, names))
     result = VerdictCard.model_validate(data)
     if result != card:
         result.observation.limits.append(HIDDEN_NOTE)
+    for tool in result.observation.tools:  # Cut only now: half a credential is not recognised.
+        tool.description = tool.description and tool.description[:MAX_DESCRIPTION]
     return result
+
+
+def _hidden_names(tools: Iterable[ToolSummary | PinnedTool]) -> dict[str, str]:
+    """Tool names that have to be hidden, longest first, with what is shown instead."""
+    shown = {tool.name: redact_text(tool.name) for tool in tools}
+    return {name: shown[name] for name in sorted(shown, key=len, reverse=True) if shown[name] != name}
+
+
+def _renamed(value: Any, names: dict[str, str]) -> Any:
+    """A name can look harmless inside a longer text, so its own check counts everywhere."""
+    if isinstance(value, str):
+        for name, shown in names.items():
+            value = value.replace(name, shown)
+        return value
+    if isinstance(value, dict):
+        return {_renamed(key, names): _renamed(item, names) for key, item in value.items()}
+    return [_renamed(item, names) for item in value] if isinstance(value, list) else value
 
 
 def _shown(value: Any) -> Any:
