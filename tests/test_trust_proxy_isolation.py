@@ -15,7 +15,14 @@ from pathlib import Path
 import pytest
 
 from mcp_audit.trust.models import PackageRef
-from mcp_audit.trust.sandbox import Sandbox, SandboxConfig, SandboxError
+from mcp_audit.trust.sandbox import (
+    MAX_ERROR_BYTES,
+    WITHHELD,
+    Sandbox,
+    SandboxConfig,
+    SandboxError,
+    error_tail,
+)
 from mcp_audit.trust.session import _describe
 
 SECRET = "synthetic-proxy-password"
@@ -107,12 +114,34 @@ async def test_runtime_errors_hide_credentials_and_the_home_path(
     assert "~/.docker/config.json" in text and f"{tmp_path}/" not in text and f"{tmp_path}-other/x" in text
 
 
+def _log(text: str) -> io.TextIOWrapper:
+    return io.TextIOWrapper(io.BytesIO(text.encode()), encoding="utf-8")
+
+
+@pytest.mark.parametrize("cutoff", [4000, MAX_ERROR_BYTES])
+def test_a_credential_across_the_cutoff_is_never_shown(cutoff: int) -> None:
+    # The cutoff falls between the label and the value; then right behind the label's line.
+    for gap in ("", "\n"):
+        line = f"api_key={gap}{SECRET}"
+        text = "start\n" + line + "\n" + "x\n" * ((cutoff - len(SECRET) - 1) // 2)
+        for shown in (_describe(RuntimeError("x"), _log(text)), error_tail(text.encode(), 10**6)):
+            assert SECRET not in shown and shown.endswith("x | x")
+    # All on one line: what is kept starts exactly with the value.
+    one_line = f"api_key={SECRET} " + "b" * (cutoff - len(SECRET) - 1)
+    for shown in (_describe(RuntimeError("x"), _log(one_line)), error_tail(one_line.encode(), 3)):
+        assert SECRET not in shown
+        assert cutoff == 4000 or WITHHELD in shown
+
+
+def test_a_short_error_is_shown_in_full() -> None:
+    assert error_tail(b"one\n\ntwo\nthree\nfour\n", 3) == "two | three | four"
+    assert error_tail(b"", 3) == ""
+
+
 def test_error_text_of_the_server_session_is_cleaned_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
-    log = io.StringIO(
-        f"proxy http://user:{SECRET}@proxy.example.test:3128\nsee {tmp_path}/.docker/config.json\n"
-    )
+    log = _log(f"proxy http://user:{SECRET}@proxy.example.test:3128\nsee {tmp_path}/.docker/config.json\n")
     text = _describe(RuntimeError("x"), log)
     assert SECRET not in text and "~/.docker/config.json" in text and str(tmp_path) not in text

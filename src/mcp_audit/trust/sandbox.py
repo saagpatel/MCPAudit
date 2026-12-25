@@ -152,6 +152,10 @@ def parse_stat(output: str) -> dict[str, str]:
     return stats
 
 
+MAX_ERROR_BYTES, MAX_ERROR_LINE = 65_536, 8_192
+WITHHELD = "[a line too long to check for credentials was left out]"
+
+
 def without_private_text(text: str) -> str:
     """Text from the container runtime or a server, without credentials or the home folder's path."""
     text = redact_text(text)
@@ -159,10 +163,19 @@ def without_private_text(text: str) -> str:
     return re.sub(re.escape(home) + r"(?![\w.-])", "~", text) if home else text
 
 
-def _error_tail(stderr: bytes, lines: int) -> str:
-    """The last lines of a runtime error."""
-    text = without_private_text(stderr.decode("utf-8", "replace"))
-    return " | ".join(text.strip().splitlines()[-lines:])
+def error_tail(output: bytes, lines: int) -> str:
+    """The last lines of an error output, cleaned before anything is cut off for display.
+
+    Only the last MAX_ERROR_BYTES are looked at. The line cut there and the one after it may have
+    lost the label that marks a credential, so both are dropped; so is any very long line.
+    """
+    cut = len(output) > MAX_ERROR_BYTES
+    text = without_private_text(output[-MAX_ERROR_BYTES:].decode("utf-8", "replace"))
+    if cut:
+        text = text.partition("\n")[2]
+    shown = [line.strip() for line in text.splitlines() if line.strip()]
+    kept = [line if len(line) <= MAX_ERROR_LINE else WITHHELD for line in shown[cut:]]
+    return " | ".join(kept[-lines:] or [WITHHELD] * cut)
 
 
 def runtime_env() -> dict[str, str]:
@@ -327,7 +340,7 @@ class Sandbox:
         except TimeoutError:
             raise SandboxError(f"{self.name} {args[0]} timed out after {timeout:.0f}s.") from None
         if check and result.returncode != 0:
-            raise SandboxError(f"{self.name} {args[0]} failed: {_error_tail(result.stderr, 3)}")
+            raise SandboxError(f"{self.name} {args[0]} failed: {error_tail(result.stderr, 3)}")
         return result
 
     async def __aenter__(self) -> Sandbox:
@@ -414,7 +427,7 @@ class Sandbox:
                 if not self.config.allow_install_scripts
                 else ""
             )
-            raise SandboxError(f"Package install failed: {_error_tail(result.stderr, 4)}.{hint}")
+            raise SandboxError(f"Package install failed: {error_tail(result.stderr, 4)}.{hint}")
         meta = _meta(result.stdout.decode("utf-8", "replace"))
         command = choose_command(package, meta)
         await self.docker(
