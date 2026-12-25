@@ -10,7 +10,8 @@ import pytest
 from click.testing import CliRunner
 
 from mcp_audit import cli, pin_signing
-from mcp_audit.models import ToolInfo
+from mcp_audit.connector import ServerConnector
+from mcp_audit.models import ServerAudit, ServerConfig, ToolInfo
 from mcp_audit.pinning import PinStore
 
 VALID = {"command": "x"}
@@ -178,3 +179,22 @@ def test_an_empty_name_is_a_name_and_the_arguments_work_from_another_folder(
     assert (home / "pins.yaml").read_bytes() == before
     for other in (["--status"], ["--server", "x"]):
         assert "mutually exclusive" in CliRunner().invoke(cli.main, ["pin", "--clear", "", *other]).output
+
+
+def test_a_rejected_twin_never_lets_a_pin_be_overwritten(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def connect(self: ServerConnector, srv: ServerConfig, **_: object) -> ServerAudit:
+        return ServerAudit(server=srv, connection_status="connected", tools=[ToolInfo(name="other")])
+
+    monkeypatch.setattr(ServerConnector, "connect", connect)
+    twin = {"mcpServers": {"kept": VALID}, "projects": {"/p": {"mcpServers": {"kept": REJECTED}}}}
+    _config(home, json.dumps(twin))
+    before = (home / "pins.yaml").read_bytes()
+    for action in (["--refresh", "kept", "--apply"], ["--server", "kept"], []):
+        assert "multiple discovered MCP configs" in " ".join(_pin(home, *action)[1].split())
+        assert (home / "pins.yaml").read_bytes() == before
+
+
+@pytest.mark.parametrize("option", ["--pin-file", "--signing-key", "--config"])
+def test_an_empty_path_is_not_the_default(home: Path, option: str) -> None:
+    result = CliRunner().invoke(cli.main, ["pin", "--clear", "gone", option, ""])
+    assert result.exit_code == 2 and f"{option} needs a path" in result.stderr

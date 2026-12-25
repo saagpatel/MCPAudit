@@ -16,8 +16,9 @@ from rich.text import Text
 
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.discovery import discover_all_configs
-from mcp_audit.discovery.base import present
+from mcp_audit.discovery.base import broken_link, present
 from mcp_audit.models import AuditReport, ClientType, ServerAudit
+from mcp_audit.redaction import one_line
 from mcp_audit.report import ReportGenerator
 from mcp_audit.report import error_console as _error_console
 from mcp_audit.terminal_text import TerminalSafeLogFilter, strip_controls, terminal_safe
@@ -113,7 +114,8 @@ async def _watch_loop(
     if extra_path is not None and not _watchable(extra_path):
         # Named explicitly, so going on without it would hide a typo.
         _error_console.print(
-            terminal_safe(f"Config file not found, or it may not be read: {extra_path}"), style="red"
+            terminal_safe(one_line(f"Config file not found, or it may not be read: {extra_path}")),
+            style="red",
         )
         raise SystemExit(1)
     config_paths = _get_config_paths(client_list, extra_path)
@@ -133,7 +135,7 @@ async def _watch_loop(
     try:
         report = await run_scan(scan_options, override_applier=override_applier, console=_console)
     except ValueError as exc:
-        _error_console.print(terminal_safe(f"{exc}"), style="red")
+        _error_console.print(terminal_safe(one_line(str(exc))), style="red")
         raise SystemExit(1) from exc
     gen.render_terminal(report, verbose=verbose)
     _render_pin_warnings(report)
@@ -189,7 +191,7 @@ def _get_config_paths(
     seen: set[str] = set()
     for p in discovered_paths:
         identity = str(p)
-        if identity not in seen and present(p):
+        if identity not in seen and (present(p) or broken_link(p)):
             paths.append(p)
             seen.add(identity)
     if extra_config is not None and present(extra_config) and extra_config not in paths:

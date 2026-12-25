@@ -1386,6 +1386,13 @@ def redact_text(value: str) -> str:
     return cached(value) if cached is not None and len(value) <= 1024 else _redact_text(value)
 
 
+def one_line(text: str) -> str:
+    """Text that someone else may have chosen, such as a path: no credentials, all on one line."""
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode() for char in redact_text(text)
+    )
+
+
 def _redact_text(value: str) -> str:
     """Redact likely credential values while preserving useful context.
 

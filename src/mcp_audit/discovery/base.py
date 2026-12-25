@@ -118,4 +118,6 @@ class ConfigDiscoverer(ABC):
                         parse_errors.append(exc)
                     else:
                         logger.warning("%s", exc)
+            elif config_paths is not None and broken_link(path):
+                config_paths.append(path)  # nothing to read, but writing to its target would create it
         return results

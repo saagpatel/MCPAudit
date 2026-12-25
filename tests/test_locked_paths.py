@@ -55,16 +55,37 @@ def _run(*args: str) -> Result:
     return CliRunner().invoke(cli.main, list(args))
 
 
-def test_pin_names_the_config_it_could_not_read(locked: Path) -> None:
-    _config(locked.parent)
-    pins = str(locked.parent / "pins.yaml")
-    for action in ([], ["--server", "a"], ["--refresh", "a"], ["--refresh", "a", "--json"]):
-        result = _run("pin", *action, "--pin-file", pins)
-        assert result.exit_code == 0, result.output
+def test_pin_names_the_config_it_could_not_read_and_replaces_no_pin(locked: Path) -> None:
+    home = locked.parent
+    pins = home / "pins.yaml"
+    # The pin of `a` belongs to a server that only the config in the locked folder names.
+    locked.chmod(0o700)
+    (locked / "mcp.json").write_text('{"mcpServers": {"a": {"command": "the-other-one"}}}')
+    assert "Pinned" in _run("pin", "--pin-file", str(pins)).stdout
+    locked.chmod(0)
+    servers = {"a": {"command": "/usr/bin/true"}, "new": {"command": "/usr/bin/true"}}
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    before = pins.read_bytes()
+    for action, code in (
+        (["--server", "a"], 0),
+        (["--refresh", "a"], 0),
+        (["--refresh", "a", "--json"], 0),
+        (["--refresh", "a", "--apply"], 1),
+        (["--refresh", "a", "--apply", "--json"], 1),
+    ):
+        result = _run("pin", *action, "--pin-file", str(pins))
+        assert result.exit_code == code, result.output
         assert str(locked / "mcp.json") in result.stderr and "PermissionError" in result.stderr
-        if "--json" in action:
+        if action[-1] == "--json" and code == 0:
             json.loads(result.stdout)
-    assert "Pinned 1 tool(s) for 'a'" in _run("pin", "--pin-file", pins).stdout
+        assert pins.read_bytes() == before
+    result = _run("pin", "--pin-file", str(pins))
+    assert "Kept the pin of 'a'" in result.stdout and "Pinned 1 tool(s) for 'new'" in result.stdout
+    assert "the-other-one" in pins.read_text()
+    # Read in full again, the name is in two configs.
+    locked.chmod(0o700)
+    assert "multiple discovered" in " ".join(_run("pin", "--pin-file", str(pins)).stdout.split())
+    assert "the-other-one" in pins.read_text()
 
 
 def test_discover_names_it(locked: Path) -> None:
@@ -129,6 +150,29 @@ def test_watch_stops_when_the_named_config_may_not_be_read(
     result = _run("watch", "--config", str(locked.parent / name), "--json", str(locked.parent / "out.json"))
     assert result.exit_code == 1 and "may not be read" in " ".join(result.output.split())
     assert not (locked.parent / "out.json").exists()
+
+
+@pytest.mark.parametrize("linked", ["file", "folder"])
+def test_watch_does_not_create_the_missing_target_of_a_linked_config(
+    locked: Path, monkeypatch: pytest.MonkeyPatch, linked: str
+) -> None:
+    home = locked.parent
+    _config(home)
+    locked.chmod(0o700)
+    out = home / "missing" / "mcp.json"
+    if linked == "file":
+        out.parent.mkdir()
+        (locked / "mcp.json").symlink_to(out)
+    else:
+        locked.rename(home / "moved")
+        locked.symlink_to(out.parent)
+    monkeypatch.setitem(sys.modules, "watchfiles", SimpleNamespace(awatch=None))
+    result = _run("watch", "--json", str(out))
+    if linked == "folder":
+        locked.unlink()
+        (home / "moved").rename(locked)
+    assert result.exit_code == 2 and "aliases an input file" in " ".join(result.output.split())
+    assert not out.exists()
 
 
 def test_a_server_command_in_a_locked_folder_does_not_stop_the_others(locked: Path) -> None:

@@ -77,12 +77,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `discover` and `pin` name a config in a folder that may not be opened, as `check`
   already did, and `watch` goes on with the others. Before, all three stopped with a
   traceback on Python 3.11 to 3.13; on 3.14 they passed over it without a word.
-- `pin` names every config it could not read. It still pins the servers of the others.
+- `pin` names every config it could not read in full. Meanwhile it pins only servers that
+  have no pin yet, and `pin --refresh NAME --apply` is refused, because the unread config
+  may name another server of the same name.
+- `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as
+  they already do for two valid entries, so the shared pin is not overwritten.
+- An empty `--pin-file`, `--signing-key` or `--config` of `pin` is refused instead of
+  meaning the default.
 - On Python 3.11 to 3.13 a very long launch argument stopped `pin` with a traceback, and
   a server command in a folder that may not be opened stopped `check` and `discover`.
 - `pin --config` with a missing or unusable file gives a message instead of a traceback.
 - `watch` writes no report while a config is in a folder that may not be opened, as
   `check` already did: that config could be a link to the file the report would replace.
+  It also refuses to write a report to the missing target of a linked config.
   `watch --config FILE` stops with exit code 1 if that file is missing or may not be read.
 - `pin --clear ''` removes the pin of a server with an empty name. Before, it pinned
   every server.
