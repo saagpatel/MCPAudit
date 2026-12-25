@@ -16,6 +16,8 @@ logger.addFilter(TerminalSafeLogFilter())
 class WindsurfDiscoverer(ConfigDiscoverer):
     """Discovers MCP servers from Windsurf's config file."""
 
+    client = ClientType.WINDSURF
+
     def config_paths(self) -> list[Path]:
         return [Path.home() / ".codeium" / "windsurf" / "mcp_config.json"]
 

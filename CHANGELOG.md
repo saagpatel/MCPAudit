@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **`pin --clear-stale --apply` no longer deletes anything.** It stops with exit code 1.
+  `pin --clear-stale` only lists stale pins. Remove each by name with
+  `mcp-audit pin --clear NAME`. Scripts that use `--apply` there must change.
+- On 3.x do not use `pin --clear-stale --apply`; use `pin --clear NAME` for each server
+  you removed. 3.x treats a server as removed when its config file cannot be read or its
+  entry is malformed, and deletes its baseline and signing expectation.
+- **`pin` stops with exit code 1 while a config cannot be read in full**, and changes no
+  pin: `pin`, `pin --server`, `--refresh` with and without `--apply`, `--stale` and
+  `--clear-stale`. Up to 3.0.0 it went on with the configs it could read and could replace
+  the pin of another server of the same name. The message names each config: broken JSON,
+  an empty file, a repeated key, a link that leads nowhere, a folder that may not be
+  opened. Repair it, or use one config only with `--config FILE --config-only`.
+  `pin --clear NAME`, `--status` and the key commands still work. One rejected entry, such
+  as one with an unsupported `type`, takes out only its own name.
+- `pin --stale` and `pin --clear-stale` still list servers pinned with `--config` unless
+  you pass the same file again, and servers named only in a project file such as
+  `.mcp.json` of another folder. Check each name before you remove it.
+
 ### Added
 
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
@@ -38,6 +58,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `pin`, `pin --server`, `pin --refresh`, `pin --stale` and `pin --clear-stale` stop with
+  exit code 1 and change nothing while a config cannot be read in full; see the upgrade
+  notes.
+- `pin --clear-stale` only lists stale pins and changes nothing. With `--apply` it is
+  refused with exit code 1, because no comparison with the configs it can read tells for
+  certain which pins nobody needs. Remove each pin by name with `pin --clear NAME`.
+  In `--json`, every stale pin has `clear_args`: the list of arguments for `mcp-audit`
+  that removes it, with the full paths of the `--pin-file` and `--signing-key` you gave.
+  It is a list, not text for a shell.
 - **Breaking behavior:** MCP `serve` lookup tools no longer connect to servers
   by default. Static results include a coverage warning. Pass `connect=true`
   to restore live probing of workstation-scope servers, which can start
@@ -54,6 +83,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Discovery reports a client config behind a link that leads nowhere, one in a folder that
+  may not be opened, and client folders that cannot be found out. Before, the servers
+  there were missing without a word, or the command stopped with a traceback.
+- `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as
+  they already do for two valid entries, so the shared pin is not overwritten.
+- `pin --config` with a missing or unusable file gives a message instead of a traceback.
+  The message repeats no password from the argument.
+- An empty `--pin-file`, `--signing-key` or `--config` of `pin` is refused instead of
+  meaning the default.
+- `pin --clear ''` removes the pin of a server with an empty name. Before, it pinned
+  every server.
+- `pin` skips a server whose name no command could hold, such as one with a NUL, because
+  its pin could not be removed by name.
 - Package references follow each runner's option grammar
   (`--verify-artifacts`, MCP025/MCP026, and the checkup's auto-updating
   launch count). `uv run --with pkg==1.0 server.py` resolves `pkg` as a
