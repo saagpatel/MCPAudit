@@ -39,7 +39,7 @@ What `--running` finds is only listed and never passed to the scanner. A
 server that is also in a config file still follows the rules above.
 
 - `--running` can only find processes whose command line mentions MCP. A server that does not is missed.
-- A process is named only by the package after `npx`, `uvx` or `npm exec`, the module after `python -m`, a script, or the program itself, and only when that name mentions MCP. The nearest telling folder of a script counts too if it mentions MCP itself. No other folder name and no other part of a command line is shown.
+- A process is named only by the package after `npx`, `uvx` or `npm exec`, the module after `python -m`, a script, or the program itself, and only when that name mentions MCP. The nearest telling folder of a script counts too if it mentions MCP itself. `ps` does not show where a path with a space ends, so a folder name that mentions MCP and has a space after it can show as the program. No other folder name and no other part of a command line is shown.
 - Other processes that mention MCP, such as `docker run`, are one count. Many may not be servers. Known clients, such as the Claude and Codex programs, are left out of it.
 - A process that a listed one started, directly or not, is part of that one and is not listed again. MCPAudit's own process, and the launchers right above it that run `mcp-audit`, are left out.
 - `host_managed` is `true` when a known client started the process, and `null` when that is not known.
