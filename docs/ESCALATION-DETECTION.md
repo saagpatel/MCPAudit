@@ -148,7 +148,9 @@ mcp-audit pin --refresh <server> --apply
 
 The MCP server exposed by `mcp-audit serve` includes a `get_escalation_findings`
 tool that runs a fresh scan with `escalation_check=True` and returns findings as
-JSON. It requires an existing pin baseline.
+JSON. It requires an existing pin baseline and a live tool listing. The default
+scan is static. Pass `connect=true` to probe workstation-scope servers, which
+can start configured stdio programs or contact configured endpoints.
 
 ## False-Positive Notes
 

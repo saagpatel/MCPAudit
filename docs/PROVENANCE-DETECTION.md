@@ -139,7 +139,9 @@ mcp-audit pin --refresh <server> --apply
 
 `mcp-audit serve` exposes a `get_provenance_findings` tool that runs a fresh scan
 with `provenance_check=True` and returns findings as JSON. It requires a pin
-baseline that includes a config snapshot.
+baseline that includes a config snapshot. The comparison runs in the default
+static scan. `connect=true` also probes workstation-scope servers, which can
+start configured stdio programs or contact configured endpoints.
 
 ## False-Positive Notes
 

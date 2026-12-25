@@ -272,7 +272,9 @@ async def test_serve_report_and_finding_tools_redact_synthetic_report(
     config = make_server_config(name="fixture-server", args=["--token", "fixture-token-secret"])
     report = _report_with_secret_finding(config)
 
-    async def fake_scan(options: ScanOptions, *, servers: list[ServerConfig] | None = None) -> AuditReport:
+    async def fake_scan(
+        options: ScanOptions, *, servers: list[ServerConfig] | None = None, **_: object
+    ) -> AuditReport:
         return report
 
     monkeypatch.setattr(server_module, "_scan", fake_scan)
