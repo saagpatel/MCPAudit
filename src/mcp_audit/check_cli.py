@@ -17,7 +17,7 @@ from rich.console import Console
 
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.checkup import generate_card, load_previous, sticker
-from mcp_audit.engine import ScanOptions, run_scan
+from mcp_audit.engine import OPT_IN_CONNECT_CLIENTS, ScanOptions, connect_refusal, run_scan
 from mcp_audit.models import ClientType, ScanWarning
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
 from mcp_audit.report import ReportGenerator
@@ -178,8 +178,7 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
         click.option(
             "--connect-sources",
             is_flag=True,
-            help="With --connect-all, also connect to Codex servers and to those extension servers whose "
-            "manifest holds no ${...} placeholder (most hold one).",
+            help="Also connect to Codex servers with --connect-all.",
         ),
         click.option("--skip-connect", is_flag=True, hidden=True),
         click.option("--config-only", is_flag=True, hidden=True),
@@ -210,7 +209,9 @@ def _print_sources(out: Console, paths: list[tuple[str, str]]) -> None:
 @click.option(
     "--connect-all", is_flag=True, help="Connect to the reviewed fleet; project servers require opt-in."
 )
-@click.option("--server", "server_id", metavar="CLIENT:SCOPE:NAME", help="Exact identity from inspect.")
+@click.option(
+    "--server", "server_id", metavar="CLIENT:SCOPE:NAME[@PROFILE]", help="Exact identity from inspect."
+)
 @click.option("--scan-compatible-sources", is_flag=True, hidden=True)
 @click.option("--json", "json_stdout", is_flag=True, help="Emit only AuditReport JSON on stdout.")
 @click.option("--output-json", type=click.Path(path_type=Path), help="Write AuditReport JSON to FILE.")
@@ -339,6 +340,8 @@ def check(
             "--scan-compatible-sources requires --include-discovered and cannot be combined with "
             "--config, --project, --config-only, --connect or --connect-all."
         )
+    if scan_compatible_sources and OPT_IN_CONNECT_CLIENTS.intersection(clients):
+        raise click.UsageError("--scan-compatible-sources reads only the clients that scan reads.")
     if config_only and (config is None or include_discovered):
         raise click.UsageError(
             "--config-only requires --config and cannot be combined with --include-discovered."
@@ -480,12 +483,18 @@ def check(
         servers = sources.servers
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
-            # Another client's broken file says nothing about the selected server.
-            if len(selected) != 1 or any(error.client == selected[0].client for error in sources.errors):
+            # Another client's broken file, or another server's rejected entry, does not concern this one.
+            if len(selected) != 1 or any(
+                error.client == selected[0].client and error.concerns(selected[0].name)
+                for error in sources.errors
+            ):
                 raise ValueError(
-                    "Selection must match exactly one server with no config diagnostics for its client. "
-                    "Use inspect."
+                    "Selection must match exactly one server with no config diagnostics for it or for a "
+                    "whole file of its client. Use inspect."
                 )
+            refusal = connect_refusal(selected[0])
+            if refusal:
+                raise ValueError(f"Cannot connect to {server_id}: {refusal}")
             servers = selected
             out.print(terminal_safe(f"Connecting to {server_id} from {servers[0].config_path}."))
         elif connect_all:

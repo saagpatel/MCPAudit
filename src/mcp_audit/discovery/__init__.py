@@ -8,7 +8,6 @@ from mcp_audit.discovery.claude_code import ClaudeCodeDiscoverer
 from mcp_audit.discovery.claude_desktop import ClaudeDesktopDiscoverer
 from mcp_audit.discovery.codex import CodexDiscoverer
 from mcp_audit.discovery.cursor import CursorDiscoverer
-from mcp_audit.discovery.extension import ExtensionDiscoverer
 from mcp_audit.discovery.vscode import VSCodeDiscoverer
 from mcp_audit.discovery.windsurf import WindsurfDiscoverer
 from mcp_audit.models import ClientType, ServerConfig
@@ -30,7 +29,6 @@ _DISCOVERERS: dict[ClientType, type[ConfigDiscoverer]] = {
 # source here never widens what those commands connect to.
 _SOURCE_DISCOVERERS: dict[ClientType, type[ConfigDiscoverer]] = {
     ClientType.CODEX: CodexDiscoverer,
-    ClientType.CLAUDE_EXTENSION: ExtensionDiscoverer,
 }
 
 

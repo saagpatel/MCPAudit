@@ -12,6 +12,7 @@ from mcp_audit.discovery._config import decode_config
 from mcp_audit.discovery._entry import parse_server_map
 from mcp_audit.discovery.base import ConfigParseError
 from mcp_audit.discovery.claude_code import parse_mapping
+from mcp_audit.discovery.codex import unread_layers
 from mcp_audit.models import ClientType, ScanWarning, ServerConfig
 
 MAX_CONFIG_BYTES = 1_048_576
@@ -218,6 +219,17 @@ def review_sources(
             and cursor_project != Path.home() / ".cursor" / "mcp.json"
         ):
             candidates.append((cursor_project, ClientType.CURSOR, False))
+        if ClientType.CODEX in selected_clients and not scan_compatible:
+            for layer in unread_layers(project):
+                reason = "Codex also uses this file, but it is not read here"
+                sources.paths.append((str(layer), f"not read: {reason}"))
+                sources.warnings.append(
+                    ScanWarning(
+                        code="codex_config_not_read",
+                        message=f"{reason}: {layer}. It can add, change or switch off Codex servers.",
+                        check="config_health",
+                    )
+                )
     seen: set[Path] = set()
     seen_servers: set[tuple[str, str, str, str | None]] = set()
     for path, client, explicit in candidates:

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from mcp_audit.discovery.base import ConfigParseError
 from mcp_audit.models import (
+    ClientType,
     ConfigHealthFinding,
     ConfigHealthSeverity,
     ServerConfig,
@@ -84,8 +85,13 @@ def config_health_findings(
             )
         )
 
-    duplicates = duplicate_server_config_counts(servers)
-    repeated = [server for server in servers if server.name in duplicates]
+    # A Codex profile entry is a variant of one server, not a second server.
+    named: dict[object, ServerConfig] = {}
+    for index, server in enumerate(servers):
+        named.setdefault((server.client, server.name) if server.client == ClientType.CODEX else index, server)
+    distinct = list(named.values())
+    duplicates = duplicate_server_config_counts(distinct)
+    repeated = [server for server in distinct if server.name in duplicates]
     for name, count in sorted(duplicates.items()):
         findings.append(
             ConfigHealthFinding(
@@ -280,6 +286,8 @@ def _config_command_line(server: ServerConfig) -> str:
 def _missing_local_binary(server: ServerConfig, paths: dict[str, Path] | None = None) -> bool:
     if server.transport != TransportType.STDIO or not server.command:
         return False
+    if server.launch_blocker:
+        return False  # the path is relative to a folder that is not known here
     command = server.command.strip()
     if "/" in command or "\\" in command:
         path = paths.get(command) if paths is not None else None

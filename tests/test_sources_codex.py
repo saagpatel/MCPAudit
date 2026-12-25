@@ -1,0 +1,266 @@
+"""Codex as a source: profiles, switches, withheld names, limits and the connect gate."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from mcp_audit import cli
+from mcp_audit.discovery.codex import MAX_PROFILE_FILES, NAME_WITHHELD
+from mcp_audit.models import ClientType
+from mcp_audit.review_discovery import MAX_CONFIG_BYTES, ReviewSources, review_sources, server_identity
+from tests.sources_helpers import make_home, record_connections
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    h = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(h))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    make_home(h)
+    monkeypatch.chdir(tmp_path)
+    return h
+
+
+def _read(client: ClientType) -> ReviewSources:
+    return review_sources(clients=(client,))
+
+
+def test_codex_user_and_profile_servers_are_listed(home: Path) -> None:
+    found = {
+        server_identity(s).removeprefix("codex:workstation:"): s for s in _read(ClientType.CODEX).servers
+    }
+    assert set(found) == {"alpha_tool", "remote", "profile_only@deep"}
+    assert (found["profile_only@deep"].profile, found["alpha_tool"].profile) == ("deep", None)
+    remote = found["remote"]
+    assert remote.enabled is False
+    assert remote.url == "https://remote.example.test/mcp"
+    assert "REMOTE_BEARER" in remote.env_keys and remote.headers_keys == ["X-Fixture"]
+    assert found["alpha_tool"].env_keys == ["FIXTURE_API_KEY"]
+    assert "codex-env-value" not in repr(found) and "header-value" not in repr(found)
+
+
+def test_oversize_and_linked_codex_files_are_refused(home: Path, tmp_path: Path) -> None:
+    config = home / ".codex" / "config.toml"
+    config.write_text("# " + "x" * MAX_CONFIG_BYTES + "\n")
+    sources = _read(ClientType.CODEX)
+    assert any(f"{MAX_CONFIG_BYTES}-byte limit" in status for _, status in sources.paths)
+    target = tmp_path / "real.toml"
+    target.write_text('[mcp_servers.x]\ncommand = "x"\n')
+    config.unlink()
+    config.symlink_to(target)
+    sources = _read(ClientType.CODEX)
+    assert "x" not in {s.name for s in sources.servers if s.profile is None}
+    assert any("symlink skipped" in status for path, status in sources.paths if path.endswith("config.toml"))
+
+
+def test_bad_toml_reports_type_only(home: Path) -> None:
+    (home / ".codex" / "config.toml").write_text("[mcp_servers.x\ncommand = 'leak-me-not'\n")
+    sources = _read(ClientType.CODEX)
+    assert sources.errors and "leak-me-not" not in sources.errors[0].reason
+
+
+def _legacy(home: Path) -> None:
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": {"legacy": {"command": "legacy-fixture"}}}))
+
+
+def test_connect_all_never_reaches_new_sources_unasked(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _legacy(home)
+    seen = record_connections(monkeypatch)
+    result = CliRunner().invoke(cli.main, ["check", "--include-discovered", "--connect-all", "--json"])
+    assert result.exit_code in (0, 1), result.output
+    assert seen == ["claude_code:legacy"]
+    assert "source_not_connected" in result.output
+
+
+@pytest.mark.parametrize("switch", ['"false"', "0", "1"])
+def test_a_codex_switch_that_is_not_a_boolean_counts_as_off(
+    home: Path, monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    (home / ".codex" / "config.toml").write_text(f'[mcp_servers.odd]\ncommand = "odd"\nenabled = {switch}\n')
+    sources = _read(ClientType.CODEX)
+    assert {s.name: s.enabled for s in sources.servers}["odd"] is False
+    assert [error.server_name for error in sources.errors] == ["odd"]
+    seen = record_connections(monkeypatch)
+    CliRunner().invoke(cli.main, ["check", "--connect-all", "--connect-sources", "--json"])
+    assert "codex:profile_only@deep" in seen and "codex:odd" not in seen
+
+
+def test_a_broken_file_of_the_selected_client_still_blocks(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (home / ".codex" / "bad.config.toml").write_text("[broken")
+    seen = record_connections(monkeypatch)
+    result = CliRunner().invoke(cli.main, ["check", "--connect", "--server", "codex:workstation:alpha_tool"])
+    assert result.exit_code == 1 and "no config diagnostics" in result.output
+    assert seen == []
+
+
+def test_client_options_keep_the_policy_result_of_the_older_set(home: Path, tmp_path: Path) -> None:
+    _legacy(home)
+    policy = tmp_path / "policy.yaml"
+    policy.write_text("allow_servers: [legacy]\n")
+    base = ["check", "--policy", str(policy)]
+    assert CliRunner().invoke(cli.main, base).exit_code == 2
+    assert CliRunner().invoke(cli.main, [*base, "--client", "claude_code"]).exit_code == 0
+
+
+def _main(home: Path, text: str) -> None:
+    (home / ".codex" / "config.toml").write_text(text)
+
+
+def _profile(home: Path, text: str) -> None:
+    (home / ".codex" / "deep.config.toml").write_text(text)
+
+
+OFF = '[mcp_servers.tool]\ncommand = "tool"\nenabled = false\n'
+ALL = ["check", "--connect-all", "--connect-sources", "--json"]
+
+
+@pytest.mark.parametrize(
+    ("main", "profile", "started"),
+    [
+        (OFF, '[mcp_servers.tool]\nargs = ["x"]\n', []),
+        (OFF, "[mcp_servers.tool]\nenabled = true\n", ["codex:tool@deep"]),
+        ('[mcp_servers.tool]\ncommand = "tool"\n', "[mcp_servers.tool]\nenabled = false\n", ["codex:tool"]),
+        ("[broken", '[mcp_servers.tool]\ncommand = "tool"\nenabled = true\n', []),
+        ("mcp_servers = 5", '[mcp_servers.tool]\ncommand = "tool"\n', []),
+        (None, '[mcp_servers.tool]\ncommand = "tool"\n', ["codex:tool@deep"]),
+    ],
+)
+def test_a_profile_is_read_over_the_main_file(
+    home: Path, monkeypatch: pytest.MonkeyPatch, main: str | None, profile: str, started: list[str]
+) -> None:
+    (home / ".codex" / "config.toml").unlink()
+    if main is not None:
+        _main(home, main)
+    _profile(home, profile)
+    seen = record_connections(monkeypatch)
+    CliRunner().invoke(cli.main, ALL)
+    assert seen == started
+
+
+def test_a_partial_profile_gives_no_false_findings(home: Path) -> None:
+    _main(home, '[mcp_servers.tool]\ncommand = "tool"\n[mcp_servers.tool.env]\nBASE = "1"\n')
+    _profile(home, '[mcp_servers.tool.env]\nMORE = "2"\n')
+    variant = next(s for s in _read(ClientType.CODEX).servers if s.profile)
+    assert (variant.command, variant.env_keys) == ("tool", ["BASE", "MORE"])
+    report = json.loads(CliRunner().invoke(cli.main, ["check", "--json"]).stdout)
+    assert report["config_health_findings"] == []
+
+
+def test_a_switched_off_server_is_refused_before_connecting(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _main(home, OFF + '[mcp_servers.moved]\ncommand = "bin/moved"\ncwd = "/srv/moved"\n')
+    seen = record_connections(monkeypatch)
+    for name, reason in (("tool", "switched off"), ("moved", "working folder")):
+        args = ["check", "--connect", "--server", f"codex:workstation:{name}"]
+        result = CliRunner().invoke(cli.main, args)
+        assert result.exit_code == 1 and reason in " ".join(result.output.split())
+        assert "Connecting to" not in result.output
+    report = json.loads(CliRunner().invoke(cli.main, ALL).stdout)
+    assert "codex:moved" not in seen and seen == ["codex:profile_only@deep"]
+    assert "missing_local_binary" not in {f["finding_type"] for f in report["config_health_findings"]}
+    messages = " ".join(w["message"] for w in report["warnings"])
+    assert "working folder (cwd)" in messages and "Use --connect-sources" not in messages
+
+
+def test_a_secret_in_a_name_field_is_withheld(home: Path, tmp_path: Path) -> None:
+    _main(
+        home,
+        '[mcp_servers.http]\nurl = "https://h.example.test/mcp"\nbearer_token_env_var = "sk-LEAK1-value"\n'
+        'env_http_headers = { X-Team = "TEAM_VAR", X-Key = "Bearer LEAK2" }\n'
+        'http_headers_helper_env_vars = ["HELPER_VAR"]\n'
+        '[mcp_servers.local]\ncommand = "local"\n'
+        'env_vars = ["PLAIN", { name = "TABLED", source = "local" }, "LEAK3=value", "AKIAIOSFODNN7EXAMPLE"]\n'
+        '[mcp_servers.bad]\ncommand = "bad"\nenv_vars = [5]\n',
+    )
+    sources = _read(ClientType.CODEX)
+    found = {s.name: s for s in sources.servers}
+    assert found["http"].headers_keys == ["X-Team", "X-Key"]
+    assert found["http"].env_keys == [NAME_WITHHELD, "TEAM_VAR", "HELPER_VAR"]
+    assert found["local"].env_keys == ["PLAIN", "TABLED", NAME_WITHHELD]
+    assert {e.server_name for e in sources.errors} == {"http", "local", "bad"}
+    html = tmp_path / "r.html"
+    texts = [CliRunner().invoke(cli.main, ["inspect", *flag]).output for flag in (["--details"], ["--json"])]
+    texts.append(CliRunner().invoke(cli.main, ["check", "--json", "--html", str(html)]).output)
+    for text in (*texts, html.read_text()):
+        assert "LEAK" not in text and "AKIA" not in text
+
+
+def test_codex_home_is_followed_and_other_layers_are_named(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    system, project = tmp_path / "etc", tmp_path / "project"
+    for folder in (system, project / ".codex", tmp_path / "moved"):
+        folder.mkdir(parents=True)
+        (folder / "config.toml").write_text('[mcp_servers.other]\ncommand = "other"\n')
+    monkeypatch.setattr("mcp_audit.discovery.codex.SYSTEM_FOLDER", system)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "moved"))
+    sources = review_sources(clients=(ClientType.CODEX,), project=project / "sub")
+    assert [s.name for s in sources.servers] == ["other"]
+    unread = {path for path, status in sources.paths if status.startswith("not read")}
+    assert unread == {str(system / "config.toml"), str(project / ".codex" / "config.toml")}
+    assert [w.code for w in sources.warnings] == ["codex_config_not_read"] * 2
+
+
+def test_every_source_left_out_is_reported(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for index in range(MAX_PROFILE_FILES + 2):
+        (home / ".codex" / f"p{index:03}.config.toml").write_text("")
+    # "deep" is one more than the loop made.
+    assert [e.reason for e in _read(ClientType.CODEX).errors] == [
+        "3 profile files over the 64 limit not read"
+    ]
+    monkeypatch.setattr("mcp_audit.discovery.codex.os.listdir", lambda _: ["bad\udcff.config.toml"])
+    result = CliRunner().invoke(cli.main, ["inspect", "--client", "codex"])
+    assert result.exit_code == 0 and "not valid UTF-8" in " ".join(result.output.split())
+
+    def refuse(path: object) -> None:
+        raise PermissionError("no")
+
+    monkeypatch.setattr("mcp_audit.discovery.codex.os.listdir", refuse)
+    assert any("cannot be listed" in error.reason for error in _read(ClientType.CODEX).errors)
+
+
+def test_inspect_marks_profile_and_disabled_servers(home: Path) -> None:
+    rows = {
+        row["identity"]: row
+        for row in json.loads(CliRunner().invoke(cli.main, ["inspect", "--json"]).output)["servers"]
+    }
+    profile = rows["codex:workstation:profile_only@deep"]
+    assert (profile["always_on"], profile["profile"]) == (False, "deep")
+    assert rows["codex:workstation:remote"]["enabled"] is False
+    text = " ".join(CliRunner().invoke(cli.main, ["inspect"]).output.split())
+    assert "not always on (profile deep)" in text and "disabled" in text
+
+
+def test_commands_refuse_what_they_do_not_read(home: Path) -> None:
+    result = CliRunner().invoke(cli.main, ["discover", "--client", "codex"])
+    assert result.exit_code == 1 and "inspect --client codex" in " ".join(result.output.split())
+    scan_mode = ["check", "--include-discovered", "--scan-compatible-sources", "--client", "codex"]
+    for args in (scan_mode, ["check", "--connect-sources"]):
+        assert CliRunner().invoke(cli.main, args).exit_code == 2
+
+
+def test_sarif_names_the_profile(home: Path, tmp_path: Path) -> None:
+    _profile(home, '[mcp_servers.wrapped]\ncommand = "sh"\nargs = ["-c", "x"]\n')
+    sarif = tmp_path / "r.sarif"
+    CliRunner().invoke(cli.main, ["check", "--sarif", str(sarif), "--sarif-profile", "extended"])
+    assert "codex:workstation:wrapped@deep" in sarif.read_text()
+
+
+BAD_ENTRY = {"command": "x", "type": "carrier-pigeon"}
+
+
+def test_a_rejected_entry_blocks_only_itself(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    servers = {"good": {"command": "good"}, "bad": BAD_ENTRY}
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    seen = record_connections(monkeypatch)
+    connect = ["check", "--connect", "--server", "claude_code:workstation:"]
+    for name in ("good", "bad"):
+        CliRunner().invoke(cli.main, [*connect[:-1], connect[-1] + name])
+    assert seen == ["claude_code:good"]

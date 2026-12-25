@@ -575,8 +575,7 @@
         "cursor",
         "vscode",
         "windsurf",
-        "codex",
-        "claude_extension"
+        "codex"
       ],
       "title": "ClientType",
       "type": "string"
@@ -2833,6 +2832,19 @@
           ],
           "default": null,
           "title": "Profile"
+        },
+        "launch_blocker": {
+          "anyOf": [
+            {
+              "const": "cwd",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Launch Blocker"
         }
       },
       "required": [

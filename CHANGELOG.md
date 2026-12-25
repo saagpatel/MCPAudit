@@ -9,16 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `inspect`, `check` and `checkup` now read two more sources unless `--config` names one file:
-  Codex servers from `~/.codex/config.toml` and its `*.config.toml` profile files, and Claude
-  Desktop extension servers from `Claude Extensions/*/manifest.json`.
-  Profile servers are marked as not always on, switched-off servers as disabled. A Codex or
-  extension server that its source switches off is never started, and a switch that cannot be
-  read counts as off. A file, folder or entry that is left out is reported.
-  `--connect-all` connects to these sources only with the new `--connect-sources`, and never to
-  an extension whose launch holds a `${...}` placeholder. `scan`, `watch`, `discover` and the MCP
-  server do not read the new sources; `discover` and `watch` refuse them as a client.
-  `inspect --json` servers gain `always_on`, `profile` and `enabled`.
+- `inspect`, `check` and `checkup` now read Codex servers unless `--config` names one file: from
+  `config.toml` and its `*.config.toml` profile files in `CODEX_HOME` or `~/.codex`. A profile is
+  read over the main file, as Codex does it, and its servers are marked as not always on.
+  A server that is switched off is never started; a switch or main file that cannot be read counts
+  as off. A server that sets `cwd` is never started either. `--connect-all` connects to Codex
+  servers only with the new `--connect-sources`. Files, folders and entries that are left out are
+  reported, and so are a project's `.codex/config.toml`, `/etc/codex/config.toml` and
+  `managed_config.toml`, which are not read. `scan`, `watch`, `discover` and the MCP server do not
+  read Codex; `discover` and `watch` refuse it as a client. `inspect --json` servers gain
+  `always_on`, `profile` and `enabled`. See `docs/SOURCES.md`.
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
   install it. `TARGET` is an MCP Registry name, an npm or PyPI package, or a
   remote URL. It resolves `server.json` and checks its namespace and package
@@ -48,13 +48,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Policy results can change on upgrade.** `inspect`, `check` and `checkup` now read Codex and
-  Claude Desktop extension servers by default. Those servers, switched-off ones included, count
-  for `allow_servers`, for configuration-health findings and for exit codes. To keep the earlier
-  set, name the clients: `--client claude_code --client claude_desktop --client cursor
+- **Policy results can change on upgrade.** `inspect`, `check` and `checkup` now read Codex servers
+  by default. Those servers, switched-off ones and profile entries included, count for every rule
+  that looks at each server: `allow_servers`, `require.pins`, `max_risk`, `deny.permissions` and
+  every `fail_on` rule, `fail_on.config_health`, `fail_on.coverage` and the fleet rules
+  `fail_on.trifecta` and `fail_on.shadowing` among them. So exit codes can change. To keep the
+  earlier set, name the clients: `--client claude_code --client claude_desktop --client cursor
   --client vscode --client windsurf`.
-- `check --connect --server ID` is now blocked only by diagnostics of that server's own client,
-  not by another client's broken file.
+- `check --connect --server ID` is now blocked only by a diagnostic for that server or for a whole
+  file of its client. Another client's broken file, or one rejected entry of another server, no
+  longer blocks it.
 - **Breaking behavior:** MCP `serve` lookup tools no longer connect to servers
   by default. Static results include a coverage warning. Pass `connect=true`
   to restore live probing of workstation-scope servers, which can start
