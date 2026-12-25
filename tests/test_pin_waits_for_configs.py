@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from contextlib import AbstractContextManager
 from pathlib import Path
 
 import pytest
@@ -140,15 +139,14 @@ def test_only_a_key_repeated_near_servers_refuses(home: Path, file: str, inside:
     [
         (["--clear-stale", "--apply", "--config", ""], 2),
         *[([*action, "--clear", ""], 2) for action in ([], ["--status"], ["--stale"], ["--clear-stale"])],
-        (["--clear-stale", "--apply", "--server", ""], 1),
-        (["--clear-stale", "--apply", "--refresh", ""], 1),
-        (["--server", ""], 1),
+        *[([option, ""], 2) for option in ("--server", "--refresh")],
     ],
 )
 def test_an_empty_option_is_not_no_option(home: Path, action: list[str], expected: int) -> None:
     _add(home, "")
     before = (home / "pins.yaml").read_bytes()
     assert _pin(home, *action)[0] == expected and (home / "pins.yaml").read_bytes() == before
+    assert not (home / "connected").exists()
 
 
 @pytest.mark.parametrize(
@@ -262,7 +260,7 @@ def _add(home: Path, *names: str) -> None:
 
 @pytest.mark.parametrize("action", ["--stale", "--clear-stale"])
 def test_every_name_is_shown_complete_and_its_command_clears_it_alone(
-    home: Path, monkeypatch: pytest.MonkeyPatch, action: str
+    home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, action: str
 ) -> None:
     monkeypatch.setenv("COLUMNS", "40")
     names = ["deploy  helper", "github-enterprise-prod", "github-enterprise-test", "a\x80b", "[b]x[/b]"]
@@ -276,11 +274,14 @@ def test_every_name_is_shown_complete_and_its_command_clears_it_alone(
     (home / "mcp-audit").write_text("#!/bin/sh\nprintf '%s\\0' \"$@\"\n")
     (home / "mcp-audit").chmod(0o700)
     environment = {"PATH": f"{home}:/usr/bin:/bin", "REGION": "west"}
-    for name, line in zip(sorted(names), [line for line in lines if "mcp-audit pin" in line], strict=True):
+    hard = ["", "a\x80b", "a\u200bb", "line\nbreak"]
+    typed = [name for name in sorted(names) if name not in hard]
+    assert sum("Only `pin --clear-stale --apply`" in line for line in lines) == len(hard)
+    for name, line in zip(typed, [line for line in lines if "mcp-audit pin" in line], strict=True):
         run = subprocess.run(["/bin/sh", "-c", line], env=environment, capture_output=True, check=True)
         assert CliRunner().invoke(cli.main, run.stdout.decode().split("\0")[:-1]).exit_code == 0
         assert name not in _names(home)
-    assert _names(home) == others
+    assert _names(home) == sorted(others + hard)
     for hidden in ("me:made-up-password@host", "line\nbreak"):
         (home / hidden).mkdir()
         (home / hidden / "pins.yaml").write_text("servers: {old: {tools: {}}}")
@@ -289,7 +290,12 @@ def test_every_name_is_shown_complete_and_its_command_clears_it_alone(
         for option in ("--stale", "--status", "--clear-stale"):
             args = ["pin", option, "--json", "--pin-file", f"{home / hidden}/pins.yaml"]
             out += CliRunner().invoke(cli.main, args).stdout
-        assert "made-up-password" not in out
+        (home / hidden / "pins.yaml").write_text("servers: [")
+        for args in (["--status"], ["--clear", "old"]):
+            result = CliRunner().invoke(cli.main, ["pin", *args, "--pin-file", f"{home / hidden}/pins.yaml"])
+            out += result.output
+        assert "cannot parse pin file" in " ".join(out.split()) and "Failed to parse" in caplog.text
+        assert "made-up-password" not in "".join((out + caplog.text).split())
 
 
 @pytest.mark.parametrize("command", [["pin"], ["baseline", "pin"]])
@@ -310,29 +316,16 @@ def test_an_unknown_home_is_not_one_without_servers(
         assert CliRunner().invoke(cli.main, [*command, *action, *file]).exit_code == 0
 
 
-def test_a_text_that_matches_two_pins_or_none_removes_nothing(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    lock, before = pinning._file_lock, (home / "pins.yaml").read_bytes()
-    data = yaml.safe_load(before)
+def test_a_text_that_matches_no_pin_removes_nothing(home: Path) -> None:
+    data = yaml.safe_load((home / "pins.yaml").read_text())
     data["servers"]["nothing"] = None
     (home / "pins.yaml").write_text(yaml.safe_dump(data))
     assert _pin(home, "--clear", "nothing")[0] == 0
     before = (home / "pins.yaml").read_bytes()
-    for text in ("github-enterpr...", "Kept", "nothing"):
+    for text in ("github-enterpr...", "Kept", "nothing", "'kept'"):
         code, out, err = _pin(home, "--clear", text)
         assert code == 1 and not out and "No pin matches" in err
     assert (home / "pins.yaml").read_bytes() == before
-
-    def late(path: Path) -> AbstractContextManager[None]:
-        monkeypatch.setattr(pinning, "_file_lock", lock)
-        _add(home, "'kept'")  # by another process, just before the lock is held
-        return lock(path)
-
-    monkeypatch.setattr(pinning, "_file_lock", late)
-    code, _, err = _pin(home, "--clear", "'kept'")
-    assert code == 1 and "Two pins match" in err and _names(home) == ["'kept'", "gone", "kept"]
-    assert _pin(home, "--clear", ascii("'kept'"))[0] == 0 and _names(home) == ["gone", "kept"]
 
 
 def test_a_pin_made_anew_after_the_list_stays(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -340,6 +333,8 @@ def test_a_pin_made_anew_after_the_list_stays(home: Path, monkeypatch: pytest.Mo
     server = ServerConfig(name="again", client=ClientType.CURSOR, config_path="x", command="old")
     PinStore(path=home / "pins.yaml").pin_server("again", [], server)
     _add(home, "lost")
+    tool = ToolInfo(name="t", input_schema={"const": True})
+    PinStore(path=home / "pins.yaml").pin_server("typed", [tool])
     listed = PinStore.stale_baselines
 
     def then_pin(store: PinStore, names: set[str]) -> list[pinning.StalePinStatus]:
@@ -347,12 +342,14 @@ def test_a_pin_made_anew_after_the_list_stays(home: Path, monkeypatch: pytest.Mo
         new = server.model_copy(update={"command": "new"})
         PinStore(path=home / "pins.yaml").pin_server("again", [], new)
         PinStore(path=home / "pins.yaml").remove_server("lost")
+        text = (home / "pins.yaml").read_text()
+        (home / "pins.yaml").write_text(text.replace("const: true", "const: 1"))
         return stale
 
     monkeypatch.setattr(PinStore, "stale_baselines", then_pin)
     code, out, err = _pin(home, "--clear-stale", "--apply", "--json")
     assert code == 0 and json.loads(out)["removed_servers"] == ["gone"] and "Left out 'again'" in err
-    assert _names(home) == ["again", "kept"] and json.loads(out)["pinned_server_count"] == 4
+    assert _names(home) == ["again", "kept", "typed"] and json.loads(out)["pinned_server_count"] == 5
 
 
 def test_a_removal_that_stops_halfway_leaves_one_name_to_clear(
@@ -363,12 +360,10 @@ def test_a_removal_that_stops_halfway_leaves_one_name_to_clear(
     def fail(*_: object) -> None:
         raise pin_signing.PinSigningError("disk full")
 
-    monkeypatch.setenv("COLUMNS", "40")
     with monkeypatch.context() as broken:
         broken.setattr(pin_signing, "_write_json", fail)
         code, _, err = _pin(home, "--clear-stale", "--apply")
-    command = f"mcp-audit pin --clear gone --pin-file {home / 'pins.yaml'}"
-    assert code == 1 and "'gone'" in err and command in err.splitlines()
+    assert code == 1 and "'gone'" in err and "mcp-audit pin" not in err
     assert _names(home) == ["kept", "more"]
     assert pin_signing.expected_servers(home / "trusted.json") == {"gone", "kept", "more"}
     assert _pin(home, "--clear", "gone")[0] == 0 and _pin(home, "--clear", "gone")[0] == 1

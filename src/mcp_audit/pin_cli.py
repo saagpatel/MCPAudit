@@ -172,15 +172,13 @@ def pin_command(
     """Pin tool schemas for drift detection on subsequent scans."""
     if extra_config == "":  # such as an unset shell variable
         raise click.UsageError("--config needs a path. No pins were changed.")
-    if clear_server == "":
-        raise click.UsageError("--clear needs a name. No pins were changed.")
+    if "" in (server_name, clear_server, refresh_server):
+        raise click.UsageError("--server, --clear and --refresh need a name. No pins were changed.")
     if config_only and not extra_config:
         raise click.UsageError("--config-only requires --config.")
 
-    named = [name is not None for name in (server_name, clear_server, refresh_server)]
-    selected_actions = sum((*named, clear_stale, status, stale))
     if ctx.invoked_subcommand is not None:
-        if selected_actions or apply_refresh:
+        if any((server_name, clear_server, clear_stale, status, stale, refresh_server, apply_refresh)):
             raise click.UsageError("Pin actions cannot be combined with a pin subcommand.")
         if unsigned:
             raise click.UsageError("--unsigned applies only to pin writes, not key-management commands.")
@@ -207,23 +205,34 @@ def pin_command(
             unsigned=unsigned,
         )
 
-    if json_status and not (status or stale or clear_stale or refresh_server is not None):
+    if json_status and not (status or stale or clear_stale or refresh_server):
         raise click.ClickException(
             "--json can only be used with --status, --stale, --clear-stale, or --refresh."
         )
 
+    selected_actions = sum(
+        bool(action)
+        for action in (
+            server_name,
+            clear_server,
+            clear_stale,
+            status,
+            stale,
+            refresh_server,
+        )
+    )
     if selected_actions > 1:
         raise click.ClickException(
             "--server, --clear, --clear-stale, --status, --stale, and --refresh are mutually exclusive."
         )
 
-    if apply_refresh and not (refresh_server is not None or clear_stale):
+    if apply_refresh and not (refresh_server or clear_stale):
         raise click.ClickException("--apply can only be used with --refresh or --clear-stale.")
 
     try:
-        if clear_server is not None:
-            removed = store.clear(clear_server)
-            console.print(terminal_safe(f"Removed pins for server {removed!a}."), style="green")
+        if clear_server:
+            store.clear(clear_server)
+            console.print(terminal_safe(f"Removed pins for server {clear_server!a}."), style="green")
             return
 
         if status:
@@ -238,7 +247,7 @@ def pin_command(
             _render_pin_clear_stale(store, json_status, apply_refresh, extra_config, config_only)
             return
 
-        if refresh_server is not None:
+        if refresh_server:
             refresh_args = (
                 refresh_server,
                 store,
@@ -274,8 +283,7 @@ def pin_command(
     except PinNameError as exc:
         raise click.ClickException(str(exc)) from exc
     except PinSigningError as exc:
-        # Never wrapped: it can hold a command to copy.
-        click.echo("\n".join(terminal_safe(line).plain for line in str(exc).split("\n")), err=True)
+        error_console.print(terminal_safe(str(exc)), style="red")
         raise SystemExit(1) from exc
 
 
@@ -348,7 +356,7 @@ async def _run_pin(
     matched = False
     skipped_ambiguous: set[str] = set()
     for audit in report.audits:
-        if server_name is not None and audit.server.name != server_name:
+        if server_name and audit.server.name != server_name:
             continue
         matched = True
         if audit.server.name in duplicate_names:
@@ -391,7 +399,7 @@ async def _run_pin(
             style="green",
         )
 
-    if server_name is not None and not matched:
+    if server_name and not matched:
         error_console.print(
             terminal_safe(f"Server '{server_name}' not found — nothing was pinned."), style="red"
         )
@@ -1082,10 +1090,7 @@ def _configured_pin_server_names(extra_config: str | None, config_only: bool) ->
 
 
 def _echo_stale(store: PinStore, stale: list[StalePinStatus], *, removed: bool = False) -> None:
-    """Each name and the command that clears it, complete and on lines of their own.
-
-    A wrapped, cut or badly quoted name can be taken for another pin.
-    """
+    """Each name and the command that clears it, complete: a cut one can be taken for another pin."""
     for status in stale:
         click.echo(ascii(status.server_name))
         last_pin = _datetime_or_unknown(status.newest_pinned_at)

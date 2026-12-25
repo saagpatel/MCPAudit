@@ -28,7 +28,7 @@ from mcp_audit.models import (
     SurfaceFieldChange,
     ToolInfo,
 )
-from mcp_audit.redaction import redact_data, redact_url, report_path
+from mcp_audit.redaction import hide_paths, paths_to_hide, redact_data, redact_url, report_path
 from mcp_audit.terminal_text import TerminalSafeLogFilter
 
 try:
@@ -107,11 +107,11 @@ class PinFileError(Exception):
     def __init__(self, path: str, reason: str) -> None:
         self.path = path
         self.reason = reason
-        super().__init__(f"cannot parse pin file {path}: {reason}")
+        super().__init__(f"cannot parse pin file {report_path(path)}: {reason}")
 
 
 class PinNameError(ValueError):
-    """The name to clear matches no pin, or more than one."""
+    """The name to clear matches no pin."""
 
 
 class _NoAliasSafeLoader(yaml.SafeLoader):
@@ -191,6 +191,10 @@ class StalePinStatus(ServerPinStatus):
     reason: str = "server not found in discovered MCP client configs"
     remediation: str = "If intentionally removed, run `mcp-audit pin --clear <server>`."
     entry: object = dataclass_field(default=None, repr=False)  # as listed, to be compared before a removal
+
+
+def _entry_text(entry: object) -> str:
+    return str(yaml.dump(entry, Dumper=_NoAliasSafeDumper, sort_keys=True))
 
 
 class PinStore:
@@ -1099,8 +1103,8 @@ class PinStore:
 
         return findings
 
-    def clear(self, argument: str) -> str:
-        """Remove the one server of that name, or shown in that form by --stale; return its name.
+    def clear(self, server_name: str) -> None:
+        """Remove the server of exactly this name, or raise if there is none.
 
         A name counts while a pin, the manifest or the trust store holds it, so that a
         removal that stopped halfway can be finished.
@@ -1110,20 +1114,15 @@ class PinStore:
         with _file_lock(self._path):
             self._data = self._load(strict=True)
             known = {*self.pinned_servers(), *self._manifest()[1], *expected_servers(self._trusted_keys_path)}
-            matches = sorted(ascii(name) for name in known if argument in (name, ascii(name)))
-            if len(matches) != 1:
-                found = (
-                    f"Two pins match: {' and '.join(matches)}" if matches else f"No pin matches {argument!a}"
-                )
-                raise PinNameError(f"{found}. No pins were changed.")
-            (name,) = (name for name in known if ascii(name) == matches[0])
-            self._remove(name)
-            return name
+            if server_name not in known:
+                raise PinNameError(f"No pin matches {server_name!a}. No pins were changed.")
+            self._remove(server_name)
 
     def clear_command(self, name: str) -> str:
-        """The shell command that clears exactly this pin, or a sentence if a path in it may not be shown."""
-        plain = isinstance(name, str) and name and name.isascii() and name.isprintable()
-        command = f"mcp-audit pin --clear {shlex.quote(name if plain else ascii(name))}"
+        """The shell command that clears exactly this pin, or a sentence if it cannot be shown exactly."""
+        if not (isinstance(name, str) and name and name.isprintable()):
+            return "Only `pin --clear-stale --apply` removes it: its name cannot be typed."
+        command = f"mcp-audit pin --clear {shlex.quote(name)}"
         for option, path, given in (
             ("--pin-file", str(self._path), self._path != DEFAULT_PIN_PATH),
             ("--signing-key", str(self._signing_key), self._explicit_key),
@@ -1139,7 +1138,9 @@ class PinStore:
         with _file_lock(self._path):
             self._data = self._load(strict=True)
             servers: dict[str, Any] = self._data.get("servers", {})
-            if status.server_name not in servers or servers[status.server_name] != status.entry:
+            now = servers.get(status.server_name)
+            # As text: for Python true and 1 are equal.
+            if status.server_name not in servers or _entry_text(now) != _entry_text(status.entry):
                 return False
             self._remove(status.server_name)
             return True
@@ -1179,8 +1180,8 @@ class PinStore:
             forget_server(server_name, self._trusted_keys_path)
         except (OSError, PinSigningError) as exc:
             raise PinSigningError(
-                f"The pin of {server_name!a} is removed, but the trust store still remembers it. "
-                f"To finish:\n{self.clear_command(server_name)}"
+                f"The pin of {server_name!a} is removed, but the trust store still remembers the name. "
+                "Pinning the server again settles that; otherwise run `pin --clear` with this name once more."
             ) from exc
 
     def pinned_servers(self) -> list[str]:
@@ -1411,12 +1412,14 @@ class PinStore:
             return dict(raw) if isinstance(raw, dict) else {}
         except Exception as exc:
             if strict:
-                raise PinFileError(str(self._path), f"{type(exc).__name__}: {exc}") from exc
+                path = str(self._path)
+                reason = hide_paths(str(exc), paths_to_hide([path]))
+                raise PinFileError(path, f"{type(exc).__name__}: {reason}") from exc
             self._read_error = _describe_parse_error(exc)
             logger.warning(
                 "Failed to parse pin file %s (%s) — treating as empty for reading; "
                 "pin mutations will refuse to overwrite it",
-                self._path,
+                report_path(self._path),
                 self._read_error,  # sanitized: str(exc) can echo a source line containing a secret
             )
             return {}

@@ -228,7 +228,8 @@ unless you pass it again, and so do servers named only in a project file of anot
 `pin --stale` and `pin --clear-stale` show every name in quotes on a line of its own, with a
 code such as `\x80` for each character outside ASCII, so that no two names look alike. To
 clear one pin, copy the command below its name, which is quoted for the shell. `--clear`
-exits with code 1 if no pin matches, or if the text matches two pins.
+takes only the exact name and exits with code 1 if no pin matches. A name that cannot be
+typed, such as one with a line break, has no command: only `pin --clear-stale --apply` removes it.
 
 Prefer `--clear` for removed servers and `--refresh` for changed servers. MCPAudit
 keeps bulk stale cleanup dry-run by default because deleting multiple baselines

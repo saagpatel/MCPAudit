@@ -18,13 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`check` can newly exit 2 under `fail_on.config_health`**: a config behind a link that
   leads nowhere is now a finding, and so are, with `--scan-compatible-sources`, two
   different entries of one name in one VS Code file. `pin` and `check_server` refuse it.
-- **`pin --clear NAME` exits 1 if no pin matches**, or if the text matches two pins; it
-  printed "Removed" and exited 0.
+- **`pin --clear NAME` exits 1 if no pin matches**; it printed "Removed" and exited 0.
 - `pin --stale` and `--clear-stale` print each name complete, in quotes and on a line of its
-  own instead of in a table, with the command that clears it. `--json` keeps its fields.
+  own instead of in a table, with the command that clears it. Only `--clear-stale` removes a name
+  that cannot be typed. `--json` keeps its fields.
   A login in the path of the pin file is not shown.
-- `pin --config ""` and `pin --clear ""`, such as from an unset shell variable, exit 2; they
-  counted as not given. `pin --server ""` no longer means every server.
+- `pin` with an empty `--config`, `--server`, `--clear` or `--refresh`, such as from an unset
+  shell variable, exits 2; it counted as not given.
 
 ### Changed
 

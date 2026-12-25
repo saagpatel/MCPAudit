@@ -113,8 +113,8 @@ class LazyGroup(click.Group):
             try:
                 command = getattr(_import_command_module(spec.module), spec.attribute)
             except RuntimeError as exc:
-                if lost:  # the import already asks for the home
-                    raise click.ClickException(lost) from exc
+                if message := _lost_place():  # the import already asks for the home
+                    raise click.ClickException(message) from exc
                 raise
         if not isinstance(command, click.Command):
             raise TypeError(f"registry entry {cmd_name!r} is not a Click command")
