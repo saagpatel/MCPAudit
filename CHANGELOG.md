@@ -55,12 +55,13 @@ before. Report fields, exit codes and `schema_version` do not change.
   without a warning.
 
   Accepted values are `stdio`, `http`, `streamable-http` and `sse`, spelled exactly
-  so; leaving `type` out still works. While a rejected entry is in a config,
-  `check --connect --server` exits 1 and the `serve` tool `check_server` returns an
-  error, for every server that discovery covers, not only the rejected one. `pin`,
-  `list_discovered_servers` and the `get_*_findings` tools leave the entry out
-  without a warning. Run `mcp-audit check` to find such entries, then correct their
-  `type`.
+  so; leaving `type` out still works. `check --connect --server` exits 1
+  while a rejected entry is in one of the configs it reviews, whichever server you
+  name. The `serve` tool `check_server` returns an error for every server while any
+  discovered config has one, the entries of other Claude Code projects included.
+  `pin`, `list_discovered_servers` and the `get_*_findings` tools leave the entry out
+  without a warning. `mcp-audit discover` names each config file with such an entry;
+  correct its `type` there.
 - Detectors find more in this release, so a policy on injection, SSRF, egress or
   severity can newly fail on an unchanged server.
 - `mcp-audit trust` and `check --canary-observe` are experimental. Their output,
@@ -74,23 +75,27 @@ before. Report fields, exit codes and `schema_version` do not change.
   ownership markers. Packages are installed in one throwaway container with
   normal network access, then run in a second with all capabilities dropped and
   a network sinkhole that records DNS, TCP and UDP attempts without letting them
-  out. Neither has host mounts or credentials.
+  out (IPv6 may be blocked without being recorded). Neither has host mounts or
+  credentials.
   Tools declared read-only are eligible for calls with synthetic inputs, and
   `--safe-tool` makes a tool without that hint eligible too. Safety checks and the
-  call budget can still leave an eligible tool uncalled; the card says which and why.
+  call budget can still leave an eligible tool uncalled; `card.json` and `card.html`
+  say which and why.
   The command writes a verdict card (terminal, `card.json`, `card.html`), suggested launch,
   permission, egress and write lines, and a `pin.json` for later `--pin` drift
   checks. Remote servers are listed from outside only. See
   [docs/guides/trust-before-connect.md](docs/guides/trust-before-connect.md).
 - Experimental: `check --canary-check --canary-observe` (macOS, stdio) runs canary calls inside a
-  `sandbox-exec` trap that confines direct writes to temporary folders and
-  outbound network to a refusing, host-logging proxy (other loopback ports are
-  denied). Tools whose served
+  `sandbox-exec` trap that confines direct writes to temporary folders and blocks
+  outbound network, except to a refusing proxy that logs the host. Direct
+  connections that ignore the proxy settings are blocked but not recorded. Tools
+  whose served
   `readOnlyHint=true` is contradicted by writes seen on a call and its immediate
-  repeat, with the server quiet around each, are reported as MCP055
+  repeat, with the server quiet around each, can be reported as MCP055
   (`annotation_findings[]` with `basis: "observed"`), with per-call evidence in
   `canary.observed_calls[]`. One-off effects, writes shared across tools,
-  permission errors and errored calls without effects are inconclusive, never
+  repeated changes to the same files when only one tool was exercised, writes by
+  every exercised tool, permission errors and errored calls without effects are inconclusive, never
   MCP055; errored or unscannable calls without effects are left out when judging
   whether every exercised tool wrote. A trap folder the server locked is unlocked
   before removal, and anything left behind is named in a canary warning. Network requests by tools declaring `openWorldHint=false` are listed in a
