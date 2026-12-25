@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 
 from mcp_audit.models import ClientType, ServerConfig
+from mcp_audit.redaction import report_path
 from mcp_audit.terminal_text import TerminalSafeLogFilter
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,7 @@ class ConfigParseError(Exception):
         self.reason = reason
         self.finding_type = finding_type
         self.server_name = server_name
-        super().__init__(f"could not parse {client.value} config {path}: {reason}")
+        super().__init__(f"could not parse {client.value} config {report_path(path)}: {reason}")
 
 
 class ConfigDiscoverer(ABC):

@@ -7,6 +7,7 @@ from mcp_audit.discovery._config import read_config
 from mcp_audit.discovery._entry import parse_server_map
 from mcp_audit.discovery.base import ConfigDiscoverer, ConfigParseError
 from mcp_audit.models import ClientType, ServerConfig
+from mcp_audit.redaction import report_path
 from mcp_audit.terminal_text import TerminalSafeLogFilter
 
 logger = logging.getLogger(__name__)
@@ -65,7 +66,9 @@ def parse_mapping(
                 )
     if sniff_format and not found:
         raise ConfigParseError(
-            config_path, client, f"no server map found in {config_path} (unsupported client config format)"
+            config_path,
+            client,
+            f"no server map found in {report_path(config_path)} (unsupported client config format)",
         )
     return results
 

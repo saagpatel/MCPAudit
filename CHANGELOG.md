@@ -30,8 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   half a character give a message or a finding instead of a traceback.
 - Error and written-file messages of `check`, `inspect` and `watch` no longer show a login in a
   `--config` or report path that names no existing file. Neither do the change lines of `watch`
-  or config pointers into a Claude Code project. An existing config can still appear by its full
-  name.
+  or config pointers into a Claude Code project.
+- A login in a folder name, such as `user:password@host`, is no longer shown when a config or
+  project below it is named, in messages, `inspect`, every report format, `watch` and the answers
+  of `serve`. In reports only that folder name is shortened, to `<redacted>@host`; the rest of
+  the path and all other paths stay exactly as they were.
 - `check --html` and `--card` leave an existing report intact if the new one cannot be encoded.
 - Servers of the same name in one config keep separate review actions and `watch` change lines.
 - A client folder that is a link to itself or to a place below a file no longer stops reports.
