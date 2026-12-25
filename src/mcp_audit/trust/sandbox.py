@@ -153,8 +153,10 @@ def parse_stat(output: str) -> dict[str, str]:
     return stats
 
 
+CLEANUP_SECONDS = 60.0
 MAX_ERROR_BYTES = 65_536
 _ALREADY_GONE = re.compile(rb"no such (container|image)|image not known", re.IGNORECASE)
+_DIGEST_LINE = re.compile(r"[\w./:-]{1,255}@sha256:[0-9a-f]{64}")
 _RUNTIME_LINE = re.compile(r"v?\d[\w.+~-]{0,60} (?P<os>[a-z]{1,16})/[a-z0-9_]{1,16}")
 WITHHELD = "[error output too long to check for credentials, left out]"
 
@@ -382,17 +384,21 @@ class Sandbox:
         return self
 
     async def __aexit__(self, *exc: object) -> None:
-        with anyio.CancelScope(shield=True):
-            if self.started:
-                for name in (self.server, self.sink, self.installer):
-                    await self._remove("rm", name)
-            if self._image_made:
-                await self._remove("rmi", self.image)
+        left = [("rm", name) for name in (self.server, self.sink, self.installer) if self.started]
+        left += [("rmi", self.image)] if self._image_made else []
+        # One limit for all of it: a client that hangs would hang every time.
+        with anyio.move_on_after(CLEANUP_SECONDS, shield=True):
+            while left:
+                await self._remove(*left[0])
+                del left[0]
+        if left:
+            names = ", ".join(name for _, name in left)
+            self.note(f"Cleaning up took too long, so some of these can be left: {names}.")
 
     async def _remove(self, verb: str, name: str) -> None:
         """Remove what was made. A failure goes into the card, because a lost card helps nobody."""
         try:
-            result = await self.docker(verb, "-f", name, check=False, timeout=60)
+            result = await self.docker(verb, "-f", name, check=False, timeout=2 * CLEANUP_SECONDS)
             lines = [line for line in result.stderr.splitlines() if line.strip()]
             if result.returncode == 0 or (lines and all(map(_ALREADY_GONE.search, lines))):
                 return
@@ -489,11 +495,13 @@ class Sandbox:
             base,
             check=False,
         )
+        # As with the version: only a line of the expected form, whatever else was printed.
+        lines = digest.stdout.decode("utf-8", "replace").splitlines()
         version = meta.get("version")
         return Prepared(
             image=self.image,
             base_image=base,
-            base_digest=digest.stdout.decode().strip() or None,
+            base_digest=next(filter(_DIGEST_LINE.fullmatch, lines), None),
             command=command,
             version=version if isinstance(version, str) else package.version,
         )
@@ -504,7 +512,16 @@ class Sandbox:
         exists = await self.docker("image", "inspect", tag, check=False)
         if exists.returncode != 0:
             await self.docker(
-                "build", "--quiet", *_NO_PROXY_BUILD_ARGS, "--tag", tag, "-", input=context, timeout=300
+                "build",
+                "--quiet",
+                "--label",
+                LABEL,
+                *_NO_PROXY_BUILD_ARGS,
+                "--tag",
+                tag,
+                "-",
+                input=context,
+                timeout=300,
             )
         await self.docker(
             "run",
@@ -590,7 +607,7 @@ class Sandbox:
         )
         if result.returncode != 0:
             return ["Server container settings could not be read back."]
-        parts = result.stdout.decode().strip().split("|", 5)
+        parts = result.stdout.decode("utf-8", "replace").strip().split("|", 5)
         if len(parts) != 6:
             return ["Server container settings could not be parsed."]
         mounts, drop, add, network, user, secopt = parts
@@ -658,7 +675,7 @@ class Sandbox:
         truncated = max(0, len(new) - MAX_CHANGES_PER_PHASE)
         logs = await self.docker("logs", self.sink, check=False)
         running = await self.docker("inspect", "--format", "{{.State.Running}}", self.sink, check=False)
-        if logs.returncode != 0 or running.stdout.decode().strip() != "true":
+        if logs.returncode != 0 or running.stdout.strip() != b"true":
             raise SandboxError(
                 "The network recorder stopped or could not be read; observation is incomplete."
             )
@@ -712,6 +729,8 @@ def _meta(stdout: str) -> dict[str, object]:
         if line.startswith("MCPAUDIT_META="):
             try:
                 value = json.loads(line.removeprefix("MCPAUDIT_META="))
+                # The package chose this text. Half a character would fit into no output.
+                value = json.loads(json.dumps(value, ensure_ascii=False).encode("utf-8", "replace"))
             except ValueError:
                 break
             if isinstance(value, dict):

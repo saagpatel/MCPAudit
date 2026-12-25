@@ -635,14 +635,14 @@ def _package(raw: object) -> PackageRef | None:
     kind = _str(data.get("registryType")) or "other"
     env = [
         EnvVar(
-            name=str(e["name"]),
+            name=name,
             required=e.get("isRequired") is True,
             secret=e.get("isSecret") is True,
             has_default=e.get("default") is not None or e.get("value") is not None,
             description=_str(e.get("description")),
         )
         for e in map(_dict, _list(data.get("environmentVariables")))
-        if _str(e.get("name"))
+        if (name := _str(e.get("name")))
     ]
     return PackageRef(
         registry_type=cast(Any, kind if kind in {"npm", "pypi", "oci"} else "other"),

@@ -64,7 +64,8 @@ inputs are the target you name and public registry metadata.
    - its home directory is `/scratch` inside the container
 
    Declared environment variables that are required get inert placeholder
-   values. Optional ones stay unset.
+   values. Optional ones stay unset. The proxy variables, such as `HTTPS_PROXY`,
+   are always there and empty, declared or not.
 4. **Talk MCP.** The client negotiates protocol `2026-07-28` and falls back to
    the `2025-11-25` handshake. It lists tools, prompts and resources, then
    calls only tools that declare `readOnlyHint: true` and pass the same
@@ -215,6 +216,7 @@ a killed process can be found with:
 
 ```sh
 docker ps -a --filter label=io.mcp-audit.trust=1
+docker images --filter label=io.mcp-audit.trust=1
 ```
 
 ## Live test lane

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,7 @@ from mcp_audit.trust.models import (
     Observation,
     PackageRef,
 )
+from mcp_audit.trust.resolve import Resolver
 from mcp_audit.trust.run import TrustOptions
 from mcp_audit.trust.sandbox import (
     MAX_ERROR_BYTES,
@@ -378,3 +381,48 @@ def test_the_home_path_is_hidden_without_the_variable(monkeypatch: pytest.Monkey
     monkeypatch.setattr("os.path.expanduser", lambda _: "/Users/made-up")
     text = without_private_text("see /Users/made-up/x and %2FUsers%2Fmade-up%2Fx")
     assert text == "see ~/x and ~%2Fx"
+
+
+@pytest.mark.parametrize("odd", ["digest", "version", "variable"])
+async def test_odd_output_and_metadata_still_give_a_clean_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, odd: str
+) -> None:
+    monkeypatch.setenv("HOME", "/Users/made-up")
+    digest = "node@sha256:" + "a" * 64
+    printed = f"warning: /Users/made-up/.docker password={SECRET}\n".encode() + b"\xff\n" * (odd == "digest")
+    (tmp_path / "digest").write_bytes(printed + digest.encode() + b"\n")
+    meta = {"version": "1.0.0\ud800" if odd == "version" else "1.0.0", "bin": "cli.js"}
+    (tmp_path / "meta").write_text("MCPAUDIT_META=" + json.dumps(meta))
+    client = tmp_path / "docker"
+    client.write_text(
+        f'#!/bin/sh\n[ "$2" = --detach ] && exit 1\ncase "$1" in version) echo "1 linux/any";; '
+        f"run) cat {tmp_path}/meta;; image) cat {tmp_path}/digest;; esac\n"
+    )
+    client.chmod(0o755)
+    server = server_json()
+    name = "K\ud800" if odd == "variable" else "K"
+    server["packages"][0]["environmentVariables"] = [{"name": name, "isRequired": True}]
+    package = Resolver(FakeFetch(registry_routes(server)), REGISTRY).resolve(NAME).package
+    assert package is not None
+    observation, _, _ = await run.observe_container(
+        package, TrustOptions(sandbox=SandboxConfig(binary=str(client)))
+    )
+    shown = observation.model_dump_json() + package.model_dump_json()
+    assert digest in (observation.image or "")
+    assert SECRET not in shown and "/Users/made-up" not in shown
+
+
+async def test_a_client_that_hangs_is_waited_for_only_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("mcp_audit.trust.sandbox.CLEANUP_SECONDS", 0.5)
+    client = tmp_path / "docker"
+    client.write_text("#!/bin/sh\nexec sleep 20\n")
+    client.chmod(0o755)
+    notes: list[str] = []
+    sandbox = Sandbox(SandboxConfig(binary=str(client)), notes.append)
+    sandbox.started = sandbox._image_made = True
+    begun = time.monotonic()
+    await sandbox.__aexit__()
+    assert time.monotonic() - begun < 5 and len(notes) == 1
+    assert all(name in notes[0] for name in (sandbox.server, sandbox.sink, sandbox.installer, sandbox.image))
