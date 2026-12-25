@@ -59,9 +59,16 @@ before. Report fields, exit codes and `schema_version` do not change.
   while a rejected entry is in one of the configs it reviews, whichever server you
   name. The `serve` tool `check_server` returns an error for every server while any
   discovered config has one, the entries of other Claude Code projects included.
-  `pin`, `list_discovered_servers` and the `get_*_findings` tools leave the entry out
-  without a warning. `mcp-audit discover` names each config file with such an entry;
-  correct its `type` there.
+  A `pin` or `pin --server` run, `list_discovered_servers` and the `get_*_findings`
+  tools leave the entry out without a warning. `mcp-audit discover` names each config
+  file with such an entry; correct its `type` there.
+- Before you run `pin --clear-stale --apply` on 3.x, fix every config problem that
+  `mcp-audit discover` reports. 3.x treats a server as removed when its config file
+  cannot be read or its entry is malformed, and deletes its baseline and signing
+  expectation. 4.0.0 keeps the pin of every name a config it reads still mentions,
+  rejected entries included, and `--stale` and `--clear-stale` stop with exit code 1
+  while a config cannot be read in full. Project files such as `.mcp.json` are still
+  read only in the current folder.
 - Detectors find more in this release, so a policy on injection, SSRF, egress or
   severity can newly fail on an unchanged server.
 - `mcp-audit trust` and `check --canary-observe` are experimental. Their output,
@@ -125,6 +132,11 @@ before. Report fields, exit codes and `schema_version` do not change.
   Under `fail_on.coverage` or `fail_on.config_health` a run that passed before
   can now fail. Policies that judge servers or their findings no longer see the
   entry, so a run that failed before can now pass; see the upgrade notes.
+- `pin --clear-stale --apply` no longer deletes the baseline and signing expectation
+  of a server whose config entry is rejected. `--stale` and `--clear-stale` stop with
+  exit code 1, and change nothing, while a config cannot be read in full.
+- `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as
+  they already do for two valid entries, so the shared pin is not overwritten.
 - Checks that never ran stay `not_run` when a config could not be parsed.
 - A malformed resource URI no longer fails the whole server audit.
 - SSRF checks follow anchor and percent-encoded `$ref` targets.

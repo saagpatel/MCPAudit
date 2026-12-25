@@ -16,9 +16,10 @@ from rich.text import Text
 
 from mcp_audit.canonical import compact_json_bytes
 from mcp_audit.confighealth import duplicate_server_config_counts
-from mcp_audit.discovery import discover_all_configs
+from mcp_audit.discovery import ConfigParseError, discover_all_configs
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import (
+    AuditReport,
     DriftFinding,
     DriftStatus,
     EscalationFinding,
@@ -27,11 +28,16 @@ from mcp_audit.models import (
     ServerAudit,
     ServerConfig,
 )
+from mcp_audit.redaction import redact_text
 from mcp_audit.report import error_console
 from mcp_audit.terminal_text import strip_controls, terminal_safe
 
 console = Console()
 
+_PROJECT_FILES_NOTE = (
+    "Project files such as .mcp.json are read only in the current folder, so a server that only another "
+    "folder's file names is in this list too."
+)
 _LEGACY_V1_NOTE = (
     "Legacy v1 baseline is not compared: every current tool is shown as new, as for a "
     "first pin. Review the full surface with `mcp-audit pin --refresh SERVER`, then apply "
@@ -344,7 +350,7 @@ async def _run_pin(
         console=console,
         _allow_sharding=False,
     )
-    duplicate_names = _duplicate_server_names(report.audits)
+    duplicate_names = _duplicate_server_names(report.audits) | _rejected_server_names(report)
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
 
     matched = False
@@ -469,7 +475,7 @@ async def _run_pin_refresh(
             return
         console.print(terminal_safe(f"Server '{server_name}' not found."), style="yellow")
         return
-    if len(matching_audits) > 1:
+    if len(matching_audits) > 1 or server_name in _rejected_server_names(report):
         error = _ambiguous_pin_message(server_name)
         if json_status:
             click.echo(_pin_refresh_json(server_name, 0, [], applied=False, error=error))
@@ -679,6 +685,15 @@ def _refresh_security_deltas(
 
 def _duplicate_server_names(audits: list[ServerAudit]) -> set[str]:
     return set(duplicate_server_config_counts([audit.server for audit in audits]))
+
+
+def _rejected_server_names(report: AuditReport) -> set[str]:
+    """Names of rejected entries. One can share its name, and so its pin, with a valid entry."""
+    return {
+        finding.server_name
+        for finding in report.config_health_findings
+        if finding.finding_type == "malformed_server_entry" and finding.server_name
+    }
 
 
 def _ambiguous_pin_message(server_name: str) -> str:
@@ -1023,19 +1038,61 @@ def _status_verification(signing: dict[str, object]) -> str:
     return label
 
 
+def _unreachable_configs() -> list[str]:
+    """Config locations that discovery passes over without an error although something may be there."""
+    from mcp_audit.discovery import _DISCOVERERS
+
+    problems: list[str] = []
+    for client, discoverer in _DISCOVERERS.items():
+        try:
+            paths = discoverer().config_paths()
+        except (OSError, RuntimeError):
+            problems.append(f"{client.value} config locations cannot be resolved")
+            continue
+        for path in paths:
+            try:
+                path.lstat()
+                path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                if path.is_symlink():
+                    problems.append(f"{path}: link leads nowhere")
+            except OSError as exc:
+                problems.append(f"{path}: cannot be opened ({type(exc).__name__})")
+    return problems
+
+
 def _configured_pin_server_names(extra_config: str | None, config_only: bool) -> set[str]:
+    """Every server name the configs mention, rejected entries included.
+
+    Refuses when a config or a part of one was not read: a pin whose server is only
+    there would look stale, and cleaning would delete its baseline for good.
+    """
     from mcp_audit.engine import _parse_extra_config
 
-    if config_only:
-        configs = []
-    else:
-        configs = discover_all_configs(None)
+    errors: list[ConfigParseError] = []
+    problems = [] if config_only else _unreachable_configs()
+    configs = [] if config_only else discover_all_configs(None, errors)
     if extra_config:
         try:
-            configs.extend(_parse_extra_config(Path(extra_config)))
+            configs.extend(_parse_extra_config(Path(extra_config), errors))
         except ValueError as exc:
             raise click.ClickException(str(exc)) from exc
-    return {server.name for server in configs}
+    names = {server.name for server in configs}
+    for error in errors:
+        if error.finding_type == "malformed_server_entry" and error.server_name is not None:
+            names.add(error.server_name)
+            note = f"'{error.server_name}' in {error.path} is rejected ({error.reason}); its pin is kept."
+            click.echo(strip_controls(redact_text(note)), err=True)
+        else:
+            problems.append(f"{error.path}: {error.reason}")
+    if problems:
+        raise click.ClickException(
+            strip_controls(
+                "Cannot tell which pins are stale, because not every config was read. No pins were changed. "
+                "Fix this first, then rerun:\n  " + "\n  ".join(redact_text(item) for item in problems)
+            )
+        )
+    return names
 
 
 def _render_pin_stale(
@@ -1102,6 +1159,7 @@ def _render_pin_stale(
 
     console.print(table)
     console.print("[yellow]Review only; no pins were changed.[/yellow]")
+    console.print(_PROJECT_FILES_NOTE)
 
 
 def _render_pin_clear_stale(
@@ -1175,6 +1233,7 @@ def _render_pin_clear_stale(
     console.print(table)
 
     if not apply_clear:
+        console.print(_PROJECT_FILES_NOTE)
         console.print("[yellow]Review complete; no pins were changed. Rerun with --apply to clear.[/yellow]")
         return
 
