@@ -175,6 +175,8 @@ class VerdictCard(BaseModel):
     verdict: Verdict
     headline: str
     suggestions: list[Suggestion] = Field(default_factory=list)
+    # The surface_sha256 of the pin that this run made, if any.
+    pin_surface_sha256: str | None = None
 
     model_config = {"populate_by_name": True}
 
@@ -191,6 +193,8 @@ class TrustPin(BaseModel):
     schema_: str = Field(default=PIN_SCHEMA, alias="schema")
     created_at: str
     target: str
+    # What pins are compared by: a registry can stop naming the server.
+    target_sha256: str
     server_name: str | None = None
     package: str | None = None
     version: str | None = None

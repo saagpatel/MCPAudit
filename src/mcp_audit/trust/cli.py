@@ -241,12 +241,15 @@ def trust(
         failure = (
             f"Error: Not every file could be written ({type(exc).__name__}). Choose a folder with --out."
         )
+    moved_note = "The output folder was moved during the run, and the files are in it."
     if as_json:
         click.echo(json.dumps(json.loads(payload), indent=2))
+        if moved and written:
+            click.echo(moved_note, err=True)
     else:
         paths = ", ".join(str(path) for path in written) or "nothing"
         if moved and written:
-            paths = "The output folder was moved during the run, and the files are in it."
+            paths = moved_note
         # An output that is not UTF-8 gets "?" for what it cannot print, never an error.
         encoding = click.get_text_stream("stdout").encoding or "utf-8"
         text = f"{terminal(card)}\n\nWritten: {paths}"

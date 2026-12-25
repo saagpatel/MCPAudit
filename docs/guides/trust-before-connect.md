@@ -153,7 +153,7 @@ ended with 0 ends with 3. It ends with 2 if a link has replaced the output folde
 | `TBC-TRANSIENT-WRITE` | low | A read-only tool created and removed temporary entries (such as lock files) in a directory during its call. |
 | `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They run only with `--allow-install-scripts`, and their effects are not recorded. |
 | `TBC-STARTUP-WRITE` | info | Files created in its home directory at startup or shutdown. |
-| `TBC-PIN-OTHER-SERVER` | info | The `--pin` file belongs to another server; drift was not compared. This does not change the exit code. |
+| `TBC-PIN-OTHER-SERVER` | info | The `--pin` file belongs to another target; drift was not compared. This does not change the exit code. |
 
 ## Output
 
@@ -169,8 +169,10 @@ the target without its version, so the same target always gets the same folder. 
   description, input schema and annotation set (`schema:
   mcp-audit.trust-pin/1`).
 
-Only you can read these files (mode `0600`). Two runs of one target at the same time can leave
-the card of one and the pin of the other.
+On macOS and Linux only you can read these files (mode `0600`); on Windows the folder's
+permissions decide. Two runs of one target at the same time can leave the card of one and the
+pin of the other: they belong together if the card's `pin_surface_sha256` is the pin's
+`surface_sha256`. It is `null` if the run made no pin.
 
 The card ends with suggested lines to paste yourself after review:
 

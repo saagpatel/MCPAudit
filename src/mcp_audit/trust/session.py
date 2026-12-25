@@ -217,10 +217,11 @@ async def _inspect(client: Client, observation: Observation, tools: list[ToolInf
     observation.protocol_era = session.era
     observation.server_info = session.server_info
     listed = [convert_tool(t) for t in await _list_all(client.list_tools, "tools")]
-    if len({tool.name for tool in listed}) < len(listed):
-        observation.limits.append("The server lists a tool name twice, so nothing it lists was used.")
-        raise DuplicateToolName
     observation.tools = [summarize_tool(t) for t in listed]
+    if len({tool.name for tool in listed}) < len(listed):
+        # The tools stay as evidence, but nothing is called, suggested or pinned.
+        observation.limits.append("The server lists a tool name twice, so no tool was called.")
+        raise DuplicateToolName
     tools.extend(listed)
     observation.tools_listed = True
     capabilities = client.server_capabilities

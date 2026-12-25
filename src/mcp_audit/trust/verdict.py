@@ -242,7 +242,7 @@ def suggestions(
     if not observation.tools_listed:
         # "No attempts seen" would read as good news about a server that never ran.
         body = "Nothing was observed that a rule could rest on: the server did not run, or its tools "
-        return [*result, Suggestion(title=_NO_RULE, format="text", body=body + "were not listed.")]
+        return [*result, Suggestion(title=_NO_RULE, format="text", body=body + "were not soundly listed.")]
     # Another name could be a pattern, as * is.
     plain: list[ToolSummary] = []
     odd: list[str] = []
@@ -411,6 +411,7 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
     return TrustPin(
         created_at=utc_now(),
         target=resolution.input,
+        target_sha256=resolution.target_sha256,
         server_name=resolution.server_name,
         package=f"{package.registry_type}:{package.identifier}" if package else None,
         version=package.version if package else resolution.server_version,
@@ -422,15 +423,12 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
 
 def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
     """Drift between an earlier pin and this run's surface."""
-    before_id = previous.server_name or previous.package
-    after_id = current.server_name or current.package
-    if before_id != after_id:
+    if previous.target_sha256 != current.target_sha256:
         return [
             Mismatch(
                 severity="info",
                 rule="TBC-PIN-OTHER-SERVER",
-                summary=f"The --pin file is for {before_id or 'an unnamed server'}, "
-                f"not {after_id or 'this one'}; drift was not compared.",
+                summary="The --pin file is for another target; drift was not compared.",
             )
         ]
     if previous.surface_sha256 == current.surface_sha256:

@@ -116,17 +116,17 @@ async def observe_container(
         try:
             await sandbox.stop_server()
             record = await sandbox.snapshot()
-            if not (observation.tools_listed or record.changes or record.network):
-                return observation, tools, command  # "Nothing" would read as good news here.
-            observation.phases.append(
-                Phase(
-                    name="shutdown",
-                    file_changes=record.changes,
-                    file_changes_truncated=record.truncated,
-                    network=record.network,
-                    rewrites_checked=record.rewrites_checked,
+            # After a failed listing, "nothing" would read as good news.
+            if observation.tools_listed or record.changes or record.network:
+                observation.phases.append(
+                    Phase(
+                        name="shutdown",
+                        file_changes=record.changes,
+                        file_changes_truncated=record.truncated,
+                        network=record.network,
+                        rewrites_checked=record.rewrites_checked,
+                    )
                 )
-            )
         except SandboxError as exc:
             observation.status = "partial" if observation.status == "complete" else observation.status
             observation.limits.append(f"Shutdown was not recorded: {exc}")
@@ -190,4 +190,6 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
     sound = observation.tools_listed and not observation.refused
     pin = build_pin(resolution, observation, tools) if sound else None
     drift = compare_pin(options.previous_pin, pin) if options.previous_pin and pin else []
-    return TrustResult(card=build_card(resolution, observation, drift, command), pin=pin)
+    card = build_card(resolution, observation, drift, command)
+    card.pin_surface_sha256 = pin.surface_sha256 if pin else None
+    return TrustResult(card=card, pin=pin)
