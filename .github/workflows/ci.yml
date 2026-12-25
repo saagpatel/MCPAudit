@@ -76,17 +76,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Coverage makes 3.11 and 3.12 about twice as slow as 3.14, so they get more parts.
+        # Coverage makes 3.11 and 3.12 slower than 3.14. The slowest test file alone takes about six
+        # minutes there, so more parts would not finish sooner.
         # The number of parts is repeated in `test`, which fails when the two differ.
         include:
-          - {python-version: "3.11", part: 1, parts: 4}
-          - {python-version: "3.11", part: 2, parts: 4}
-          - {python-version: "3.11", part: 3, parts: 4}
-          - {python-version: "3.11", part: 4, parts: 4}
-          - {python-version: "3.12", part: 1, parts: 4}
-          - {python-version: "3.12", part: 2, parts: 4}
-          - {python-version: "3.12", part: 3, parts: 4}
-          - {python-version: "3.12", part: 4, parts: 4}
+          - {python-version: "3.11", part: 1, parts: 3}
+          - {python-version: "3.11", part: 2, parts: 3}
+          - {python-version: "3.11", part: 3, parts: 3}
+          - {python-version: "3.12", part: 1, parts: 3}
+          - {python-version: "3.12", part: 2, parts: 3}
+          - {python-version: "3.12", part: 3, parts: 3}
           - {python-version: "3.13", part: 1, parts: 3}
           - {python-version: "3.13", part: 2, parts: 3}
           - {python-version: "3.13", part: 3, parts: 3}
@@ -94,10 +93,6 @@ jobs:
           - {python-version: "3.14", part: 2, parts: 2}
 
     steps:
-      # Uploaded at the end whatever happens, so a failed rerun replaces an earlier passing result.
-      - name: Start without a result
-        run: mkdir -p "$RUNNER_TEMP/part" && touch "$RUNNER_TEMP/part/started"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -125,7 +120,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 .github/scripts/test_parts.py select "$PART" "$PARTS" > "$RUNNER_TEMP/files.txt"
+          mkdir -p "$RUNNER_TEMP/part"
+          uv run python .github/scripts/test_parts.py select "$PART" "$PARTS" > "$RUNNER_TEMP/files.txt"
           mapfile -t files < "$RUNNER_TEMP/files.txt"
           uv run pytest "${files[@]}" -v --cov=mcp_audit --cov=mcp_audit_labs --cov-branch \
             --junitxml="$RUNNER_TEMP/part/part-$PART-unit.xml" 2>&1 | tee "$RUNNER_TEMP/unit-pytest.log"
@@ -171,12 +167,10 @@ jobs:
         if: matrix.part == 1
         run: uv run python scripts/smoke_named_server.py --executable "$PWD/.venv/bin/mcp-audit"
 
-      # Reached only when every step above passed: `test` takes this file as the sign of that.
-      - name: Mark the part as passed with its coverage data
+      - name: Keep the coverage data with the results
         run: mv .coverage "$RUNNER_TEMP/part/coverage.$PART"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
         with:
           name: test-part-${{ matrix.python-version }}-${{ matrix.part }}
           path: ${{ runner.temp }}/part
@@ -198,12 +192,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {python-version: "3.11", parts: 4}
-          - {python-version: "3.12", parts: 4}
+          - {python-version: "3.11", parts: 3}
+          - {python-version: "3.12", parts: 3}
           - {python-version: "3.13", parts: 3}
           - {python-version: "3.14", parts: 2}
 
     steps:
+      # One failed part of any version turns all four checks red; its own check names it.
+      - name: Require every part to have passed
+        env:
+          RESULT: ${{ needs.test-part.result }}
+        run: test "$RESULT" = success
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

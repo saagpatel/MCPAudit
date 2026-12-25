@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
+import sys
+from collections import Counter
 from pathlib import Path
 from types import ModuleType
 
@@ -31,52 +34,52 @@ def test_every_file_is_in_exactly_one_part(parts: int) -> None:
     assert sorted(file for part in chosen for file in part) == sorted(files)
 
 
-def test_executed_counts_distinct_cases_per_file(tmp_path: Path) -> None:
-    report = tmp_path / "part-1-unit.xml"
-    report.write_text(
-        '<testsuites><testsuite><testcase classname="tests.test_a" name="test_x[1]" />'
-        '<testcase classname="tests.test_a.TestA" name="test_x" />'
-        '<testcase classname="tests.test_a.TestA" name="test_x" />'
-        '<testcase classname="tests.test_ab" name="test_x" /></testsuite></testsuites>',
+def test_a_node_id_matches_the_case_in_a_real_report(tmp_path: Path) -> None:
+    test_file = tmp_path / "test_sample.py"
+    test_file.write_text(
+        "import pytest\n"
+        "class TestA:\n"
+        "    @pytest.mark.parametrize('v', ['a::b', 'x[1]', '\\x1b', 'é y'])\n"
+        "    def test_x(self, v): pass\n"
+        "def test_y(): pass\n",
         encoding="utf-8",
     )
-    assert PARTS.executed(report, ["tests/test_a.py", "tests/test_ab.py"]) == {
-        "tests/test_a.py": 2,
-        "tests/test_ab.py": 1,
-    }
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_sample.py"]
+    listed = subprocess.run(
+        [*command, "--collect-only"], cwd=tmp_path, capture_output=True, text=True, check=True
+    )
+    subprocess.run([*command, "--junitxml=report.xml"], cwd=tmp_path, capture_output=True, check=True)
+    cases = Counter(PARTS.junit_case(line) for line in listed.stdout.partition("\n\n")[0].splitlines())
+    assert cases.total() == 5
+    assert PARTS.executed(tmp_path / "report.xml") == cases
+
+
+X, Y, Z = ("tests.test_a", "test_x"), ("tests.test_a", "test_y"), ("tests.test_a", "test_z")
 
 
 @pytest.mark.parametrize(
     ("reports", "problem"),
     [
-        ({1: [{"a.py": 2}], 2: [{"b.py": 1}]}, None),
-        ({1: [{"a.py": 2}]}, "part 2 of 2 did not pass"),
-        ({1: [{"a.py": 2}], 2: [{}]}, "b.py: 0 of 1 collected tests ran"),
-        ({1: [{"a.py": 1}], 2: [{"b.py": 1}]}, "a.py: 1 of 2 collected tests ran"),
-        ({1: [{"a.py": 2}], 2: [{"b.py": 1, "a.py": 2}]}, "a.py ran in more than one session: parts [1, 2]"),
-        ({1: [{"a.py": 2}], 2: [{"b.py": 1}], 3: [{"c.py": 1}]}, "c.py: 1 of 0 collected tests ran"),
+        ({1: [X], 2: [Y]}, None),
+        ({1: [X, Y]}, "part 2 of 2 left no report"),
+        ({1: [X], 2: []}, "tests.test_a::test_y ran 0 times, expected 1"),
+        ({1: [X, Y], 2: [Y]}, "tests.test_a::test_y ran 2 times, expected 1"),
+        ({1: [X], 2: [Z]}, "tests.test_a::test_y ran 0 times, expected 1"),
+        ({1: [X], 2: [Y, Z]}, "tests.test_a::test_z ran 1 times, expected 0"),
+        ({1: [X], 2: [], 3: [Y]}, "part 3 exists, but only 2 were expected"),
     ],
 )
-def test_the_gate_names_what_is_missing(
-    reports: dict[int, list[dict[str, int]]], problem: str | None
-) -> None:
-    found = PARTS.problems({"a.py": 2, "b.py": 1}, reports, 2)
+def test_the_gate_names_what_is_wrong(reports: dict[int, list[tuple[str, str]]], problem: str | None) -> None:
+    counted = {part: Counter(cases) for part, cases in reports.items()}
+    found = PARTS.problems(Counter([X, Y]), counted, 2)
     assert found == [] if problem is None else problem in found
 
 
-def test_a_failed_part_counts_as_missing(tmp_path: Path) -> None:
-    report = '<testsuite><testcase classname="tests.test_a" name="test_x" /></testsuite>'
-    for part in (1, 2):
-        folder = tmp_path / f"test-part-3.12-{part}"
-        folder.mkdir()
-        (folder / f"part-{part}-unit.xml").write_text(report, encoding="utf-8")
-    (tmp_path / "test-part-3.12-1/coverage.1").touch()
-    assert PARTS.passed_reports(tmp_path, ["tests/test_a.py"]) == {1: [{"tests/test_a.py": 1}]}
-
-
-def test_the_required_check_runs_after_a_failed_part() -> None:
+def test_the_required_check_fails_after_a_failed_part() -> None:
     # GitHub counts a skipped required check as passed, so `test` may not be skipped with its parts.
-    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
-    assert jobs["test"]["needs"] == "test-part"
-    assert jobs["test"]["if"] == "${{ !cancelled() }}"
-    assert jobs["test"]["name"] == "test (${{ matrix.python-version }})"
+    job = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["test"]
+    assert job["name"] == "test (${{ matrix.python-version }})"
+    assert (job["needs"], job["if"]) == ("test-part", "${{ !cancelled() }}")
+    first = job["steps"][0]
+    assert first["env"] == {"RESULT": "${{ needs.test-part.result }}"}
+    assert first["run"] == 'test "$RESULT" = success'
