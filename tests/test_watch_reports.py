@@ -114,7 +114,7 @@ def test_another_spelling_of_the_same_file_is_refused(tmp_path: Path) -> None:
 def test_check_looks_again_right_before_it_writes(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config, out = home / "mcp.json", home / "out.json"
     config.write_text(ONE)
-    real = check_cli.run_scan
+    real = engine.run_scan
 
     async def scan(*args: Any, **kwargs: Any) -> Any:
         out.hardlink_to(config)
@@ -161,11 +161,12 @@ def test_watch_goes_on_while_the_named_config_cannot_be_used(
         return len(json.loads(out.read_text())["audits"])
 
     before: list[int] = []
-    events: list[Callable[[], object]] = [
-        extra.unlink,
-        lambda: extra.write_text("{"),
-        lambda: (before.append(servers()), extra.write_text(ONE)),
-    ]
+
+    def repair() -> None:
+        before.append(servers())
+        extra.write_text(ONE)
+
+    events: list[Callable[[], object]] = [extra.unlink, lambda: extra.write_text("{"), repair]
     result = _watch(monkeypatch, events, "--config", str(extra), "--json", str(out))
     text = _text(result)
     assert result.exit_code == 0 and text.count("still watching") == 2, text
@@ -319,7 +320,7 @@ def test_watch_shows_no_login_in_a_server_name_or_a_project_key(
     config.write_text(EMPTY)
     key = "user:made-up-password@host/r"
     both = {"mcpServers": {SECRET_URL: shell}, "projects": {key: {"mcpServers": {"a": shell}}}}
-    events = [lambda: config.write_text(json.dumps(both))]
+    events: list[Callable[[], object]] = [lambda: config.write_text(json.dumps(both))]
     text = _text(_watch(monkeypatch, events, "--verbose", "--json", SECRET_URL))
     assert "(new server)" in text and "JSON report written to" in text and "made-up-password" not in text
     pointers = [a["server"]["config_pointer"] for a in json.loads(Path(SECRET_URL).read_text())["audits"]]

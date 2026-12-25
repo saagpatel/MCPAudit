@@ -13,8 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selected client looks for its config even if no file is there yet, a new file whose name
   differs from a protected one only in case, and, in `watch`, the missing target of a linked
   client config and any destination while a client folder may not be opened. Two new reports
-  whose names differ only in case are refused too. `check` looks a second time right before it writes, so it can now
-  exit 2 after the scan.
+  whose names differ only in case are refused too. `check` looks a second time right before it
+  writes, so it can now exit 2 after the scan.
 - `watch --config FILE` exits 1 if that file is missing at the start. Before, it exited 0
   when there was no other config to watch. If the only client config is a link whose target
   is missing, `watch` now waits for the target instead of exiting 0.
@@ -29,8 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An unusable override file, a server command such as `~unknown-user/x` and a server name with
   half a character give a message or a finding instead of a traceback.
 - Error and written-file messages of `check`, `inspect` and `watch` no longer show a login in a
-  `--config` or report path. Neither do the change lines of `watch` or config pointers into a
-  Claude Code project. `inspect` and `check --details` still list an existing config by its full name.
+  `--config` or report path that names no existing file. Neither do the change lines of `watch`
+  or config pointers into a Claude Code project. An existing config can still appear by its full
+  name.
 - `check --html` and `--card` leave an existing report intact if the new one cannot be encoded.
 - Servers of the same name in one config keep separate review actions and `watch` change lines.
 - A client folder that is a link to itself or to a place below a file no longer stops reports.
