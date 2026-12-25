@@ -74,6 +74,19 @@ logger = logging.getLogger(__name__)
 OPT_IN_CONNECT_CLIENTS = frozenset({ClientType.CODEX, ClientType.CLAUDE_EXTENSION})
 
 
+def connect_refusal(server: ServerConfig) -> str | None:
+    """Why this server is never started, even when it is chosen by name."""
+    if server.enabled is False:
+        return "it is switched off in its source, or its switch cannot be read. Switch it on there first."
+    if server.launch_blocker == "cwd":
+        return "its source sets a working folder (cwd), which MCPAudit does not apply."
+    if server.launch_blocker == "placeholder":
+        return "its launch settings hold a ${...} placeholder that only Claude Desktop can fill in."
+    if server.launch_blocker == "relative_path":
+        return "its launch uses a path relative to the extension's folder, which MCPAudit does not apply."
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class ScanOptions:
     """Configuration for one :func:`run_scan` invocation.
@@ -692,17 +705,9 @@ async def _analyze_server(context: _ScanContext, idx: int, srv: ServerConfig) ->
         srv.scope == "project" or srv.project_path is not None
     ) and not opts.connect_project_configs
     # Servers from sources added after the first five are reviewed statically
-    # unless the caller chose to connect to them. Some are never started: one
-    # its source declares off (only these sources record that), and an extension
-    # whose launch holds a ${...} placeholder, which only Claude Desktop fills in.
-    not_connected = None
-    if srv.enabled is False:
-        not_connected = "it is switched off in its source. Switch it on there first."
-    elif srv.client == ClientType.CLAUDE_EXTENSION and any(
-        "${" in value for value in (srv.command or "", *srv.args, srv.url or "")
-    ):
-        not_connected = "its launch holds a ${...} placeholder that only Claude Desktop can fill in."
-    elif srv.client in OPT_IN_CONNECT_CLIENTS and not opts.connect_sources:
+    # unless the caller chose to connect to them. Some are never started.
+    not_connected = connect_refusal(srv)
+    if not_connected is None and srv.client in OPT_IN_CONNECT_CLIENTS and not opts.connect_sources:
         not_connected = "its source is not connected by default. Use --connect-sources to opt in."
     skip_connect = opts.skip_connect or project_skipped or not_connected is not None
     if not_connected and not opts.skip_connect and not project_skipped:

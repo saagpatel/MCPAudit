@@ -2413,6 +2413,30 @@
       "title": "SchemaFinding",
       "type": "object"
     },
+    "SeenServers": {
+      "description": "What looking for seen servers did. None of it is a finding, so it changes no grade or estimate.",
+      "properties": {
+        "running": {
+          "default": false,
+          "title": "Running",
+          "type": "boolean"
+        },
+        "unnamed_processes": {
+          "default": 0,
+          "title": "Unnamed Processes",
+          "type": "integer"
+        },
+        "errors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Errors",
+          "type": "array"
+        }
+      },
+      "title": "SeenServers",
+      "type": "object"
+    },
     "ServerAudit": {
       "description": "Complete audit result for a single MCP server.",
       "properties": {
@@ -2833,6 +2857,23 @@
           ],
           "default": null,
           "title": "Profile"
+        },
+        "launch_blocker": {
+          "anyOf": [
+            {
+              "enum": [
+                "cwd",
+                "placeholder",
+                "relative_path"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Launch Blocker"
         }
       },
       "required": [
@@ -3435,6 +3476,17 @@
       },
       "title": "Suppressed",
       "type": "array"
+    },
+    "seen_servers": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SeenServers"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

@@ -20,9 +20,11 @@ longer has a separate execution or rendering path. The frozen option classifier
 runs before source reads. `would-silently-shrink` prints its reason and a
 shell-quoted replacement command on stderr, labelled **not exact**, then exits
 2 without scanning or writing artifacts. For example, bare `scan` suggests
-`mcp-audit check --include-discovered --connect-all`; the suggestion requires
-manual review and is never executed automatically. Unsafe argument values are
-withheld from both lines.
+`mcp-audit check --include-discovered --connect-all`, which tries to
+start or contact every workstation server of the clients that `scan` read, but no
+project, Codex or extension server; the suggestion
+requires manual review and is never executed automatically. Unsafe argument
+values are withheld from both lines.
 
 `preserved` and explicitly `narrowed` forms print one translation notice on
 stderr, then parse and invoke the printed argv through `check`. Their stdout,
@@ -459,12 +461,16 @@ unless `--include-discovered` is explicit. Saved overrides are not loaded for
 explicit-file checks unless selected; remembered preferences are not loaded.
 An explicit policy evaluates evidence without
 enabling extra checks. Single-server connections require
-`--connect --server CLIENT:SCOPE:NAME` and exactly one matching entry with no
-collected config diagnostics. Fleet connections require `--connect-all`, which
+`--connect --server CLIENT:SCOPE:NAME` (with `@PROFILE` for a Codex profile entry)
+and exactly one matching entry. A diagnostic for that entry or for a whole file of its
+client refuses the connection; other clients' diagnostics and other servers' rejected
+entries do not. A Codex or extension server that is switched off, or whose launch
+MCPAudit cannot apply, is refused before connecting. Fleet connections require `--connect-all`, which
 conflicts with `--connect` and `--server`. The fleet uses the same source selection
-as static review, retains skipped project audits and their warnings, and connects
-project servers only with `--connect-project-configs`. That opt-in requires either
-connection mode. `--max-concurrency` and per-session `--timeout` apply to the fleet;
+as static review, retains skipped project audits and their warnings, connects
+project servers only with `--connect-project-configs`, and connects Codex and extension
+servers only with `--connect-sources` (`source_not_connected` warns for each one left out).
+Both opt-ins require either connection mode. `--max-concurrency` and per-session `--timeout` apply to the fleet;
 queue wait is excluded from the timeout. Eligible large fleets use the same CLI
 sharding path as legacy `scan`. No report fields or schema version change. Setup and
 artifact-write errors exit 1; artifact path validation errors exit 2 before any
@@ -523,6 +529,8 @@ the warning fields in `properties`. Coverage warnings, including
 `project_config_not_connected`, are returned by every successful `serve` tool
 response. `scan_mcp_servers`, `check_server`, and the `get_*_findings` tools
 include them in their JSON `warnings` key; `check_server` retains its audit fields.
+A `config_not_audited` warning names each config file or entry that was rejected
+(`scan_mcp_servers` lists these as `config_health_findings` in its report instead).
 `get_high_risk_servers` and `list_discovered_servers` retain their legacy JSON
 lists in the first text block and in `structuredContent.result` (a JSON string).
 Their MCP responses add `structuredContent.warnings`, containing the structured

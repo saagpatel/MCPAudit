@@ -9,24 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `inspect`, `check` and `checkup` now read two more sources unless `--config` names one file:
-  Codex servers from `~/.codex/config.toml` and its `*.config.toml` profile files, and Claude
-  Desktop extension servers from `Claude Extensions/*/manifest.json`.
-  Profile servers are marked as not always on, switched-off servers as disabled. A Codex or
-  extension server that its source switches off is never started, and a switch that cannot be
-  read counts as off. A file, folder or entry that is left out is reported.
-  `--connect-all` connects to these sources only with the new `--connect-sources`, and never to
-  an extension whose launch holds a `${...}` placeholder. `scan`, `watch`, `discover` and the MCP
-  server do not read the new sources; `discover` and `watch` refuse them as a client.
-  `inspect --json` servers gain `always_on`, `profile` and `enabled`.
-- `inspect`, `check` and `checkup` take `--from-claude-cli` (runs `claude mcp list`) and
-  `--running` (runs `ps`). Both are off unless given. `claude mcp list` may start and contact the
-  servers of Claude Code. What they find is listed as "seen": a name, the source and whether a
-  known client started it. No part of a command line is kept except a recognized package or
-  server name. A process that mentions MCP in another form is listed as "(unnamed)". Lines that
-  were not understood or went over a limit are counted. Seen servers are never passed to the
-  scanner and never connected to; `run_scan` refuses anything that is not a `ServerConfig`.
-  See `docs/SOURCES.md`.
+- `inspect`, `check` and `checkup` now read Codex servers unless `--config` names one file: from
+  `config.toml` and its `*.config.toml` profile files in `CODEX_HOME` or `~/.codex`. A profile is
+  read over the main file, as Codex does it, and its servers are marked as not always on.
+  A server that is switched off is never started; a switch or main file that cannot be read counts
+  as off. A server that sets `cwd` is never started either. `--connect-all` connects to Codex
+  servers only with the new `--connect-sources`. Files, folders and entries that are left out are
+  reported, and so are a project's `.codex/config.toml`, `/etc/codex/config.toml` and
+  `managed_config.toml`, which are not read. `scan`, `watch`, `discover` and the MCP server do not
+  read Codex; `discover` and `watch` refuse it as a client. `inspect --json` servers gain
+  `always_on`, `profile` and `enabled`. See `docs/SOURCES.md`.
+- `inspect`, `check` and `checkup` also read Claude Desktop extensions from
+  `Claude Extensions/*/manifest.json`, with `platform_overrides` for this platform and the on/off
+  switch from `Claude Extensions Settings/<id>.json`. The rules for Codex servers hold for them:
+  they count for policy, they need `--connect-sources`, and one that is switched off is never
+  started. An extension is also never started when its launch settings hold a `${...}` placeholder,
+  a relative path or `cwd`, because only Claude Desktop can apply those. Most extensions do.
+- `pin` and the serve tools `check_server`, `list_discovered_servers`, `get_high_risk_servers` and
+  `get_*_findings` warn about config files and entries that were rejected (`config_not_audited`).
+- `inspect`, `check` and `checkup` take `--running`, which runs `ps` and lists named MCP servers as
+  "seen". A name is only ever the package, module, script or program name at a known position; a
+  folder name counts only when it mentions MCP itself. Other processes that mention MCP are one
+  count. Failures, limits and lines that were not understood are reported in `seen_servers`, a new
+  report field that is left out unless the flag was used, and change no grade. Seen servers are
+  never passed to the scanner; `run_scan` refuses anything that is not a `ServerConfig`.
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
   install it. `TARGET` is an MCP Registry name, an npm or PyPI package, or a
   remote URL. It resolves `server.json` and checks its namespace and package
@@ -57,12 +63,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Policy results can change on upgrade.** `inspect`, `check` and `checkup` now read Codex and
-  Claude Desktop extension servers by default. Those servers, switched-off ones included, count
-  for `allow_servers`, for configuration-health findings and for exit codes. To keep the earlier
-  set, name the clients: `--client claude_code --client claude_desktop --client cursor
+  Claude Desktop extension servers by default. Those servers, switched-off ones and profile entries included, count for every rule
+  that looks at each server: `allow_servers`, `require.pins`, `max_risk`, `deny.permissions` and
+  every `fail_on` rule, `fail_on.config_health`, `fail_on.coverage` and the fleet rules
+  `fail_on.trifecta` and `fail_on.shadowing` among them. So exit codes can change. To keep the
+  earlier set, name the clients: `--client claude_code --client claude_desktop --client cursor
   --client vscode --client windsurf`.
-- `check --connect --server ID` is now blocked only by diagnostics of that server's own client,
-  not by another client's broken file.
+- `check --connect --server ID` is now blocked only by a diagnostic for that server or for a whole
+  file of its client. Another client's broken file, or one rejected entry of another server, no
+  longer blocks it. The serve tool `check_server` also ignores rejected entries of other servers.
 - **Breaking behavior:** MCP `serve` lookup tools no longer connect to servers
   by default. Static results include a coverage warning. Pass `connect=true`
   to restore live probing of workstation-scope servers, which can start
@@ -152,6 +161,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- npm artifact checks now follow the strongest algorithm in the published
+  integrity value. Before, any matching hash was enough, so a matching SHA-1
+  could hide a sha512 mismatch.
+- `--download-artifacts` pin capture now warns when SHA-1 is the only npm hash
+  it can check. Such bytes are still baselined (the stored baseline is sha256),
+  but the warning says the check against the publisher's hash rests on SHA-1.
 - The PyPI and MCP Registry publish jobs pin uv to CI's version (`0.13.0`)
   instead of installing the latest uv at publish time.
 

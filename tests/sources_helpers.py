@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from mcp_audit.discovery.extension import extensions_root
+import pytest
+
+from mcp_audit.connector import ServerConnector
+from mcp_audit.discovery.extension import extensions_root, settings_path
+from mcp_audit.models import ServerConfig
 
 CODEX_MAIN = """
 [mcp_servers.alpha_tool]
@@ -32,29 +36,29 @@ def make_home(home: Path) -> Path:
     codex.mkdir(parents=True)
     (codex / "config.toml").write_text(CODEX_MAIN)
     (codex / "deep.config.toml").write_text(CODEX_PROFILE)
-    ext = extensions_root()
-    settings = ext.parent / "Claude Extensions Settings"
-    settings.mkdir(parents=True)
-    for ext_id, name, on in (
-        ("ext.on", "on-ext", True),
-        ("ext.off", "off-ext", False),
-        ("ext.unset", "unset-ext", None),
-    ):
-        (ext / ext_id).mkdir(parents=True)
-        manifest = {
-            "name": name,
-            "server": {
-                "type": "node",
-                "mcp_config": {
-                    "command": "node",
-                    "args": ["server.js"],
-                    "env": {"EXT_SECRET": "ext-env-value"},
-                },
-            },
-        }
-        (ext / ext_id / "manifest.json").write_text(json.dumps(manifest))
-        if on is not None:
-            (settings / f"{ext_id}.json").write_text(json.dumps({"isEnabled": on}))
-    (ext / "ext.broken").mkdir()
-    (ext / "ext.broken" / "manifest.json").write_text("{not json")
     return home
+
+
+def add_extension(ext_id: str, server: object, switch: str | None = None) -> Path:
+    """Write one made-up extension under the current HOME; ``switch`` is the text of its settings file."""
+    manifest = extensions_root() / ext_id / "manifest.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps({"name": ext_id, "server": server}))
+    if switch is not None:
+        settings = settings_path(manifest)
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(switch)
+    return manifest
+
+
+def record_connections(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Replace the connector and return the list of servers a run would have started."""
+    seen: list[str] = []
+    real = ServerConnector.skip_connect_audit
+
+    async def fake_connect(self: ServerConnector, srv: ServerConfig, **_: object):  # type: ignore[no-untyped-def]
+        seen.append(f"{srv.client.value}:{srv.name}" + (f"@{srv.profile}" if srv.profile else ""))
+        return real(self, srv)
+
+    monkeypatch.setattr(ServerConnector, "connect", fake_connect)
+    return seen

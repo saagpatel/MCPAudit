@@ -171,9 +171,10 @@ programs or contact configured endpoints.
 
 ```bash
 # Detect tool-name shadowing across all configured MCP servers
+# Tries to start or contact every workstation server, but no project server.
 mcp-audit check --include-discovered --connect-all --shadow-check
 
-# Export JSON + SARIF and gate CI
+# Export JSON + SARIF and gate CI. Reaches the same servers as above.
 mcp-audit check --include-discovered --connect-all --shadow-check --output-json mcp-audit.json --sarif mcp-audit.sarif \
   --policy examples/policies/shadowing-aware-ci.yaml
 ```

@@ -15,6 +15,8 @@ from pydantic import (
     model_validator,
 )
 
+from mcp_audit.source_models import SeenServers
+
 if TYPE_CHECKING:
     from mcp_audit.taxonomy import FindingMetadata
 
@@ -264,6 +266,9 @@ class ReferencedFinding(BaseModel):
         return finding_url("MCP009" if isinstance(self, DriftFinding) else "MCP010")
 
 
+_SOURCE_FIELDS = ("enabled", "profile", "launch_blocker")
+
+
 class ServerConfig(BaseModel):
     """Represents a single MCP server entry from a client config file."""
 
@@ -282,12 +287,15 @@ class ServerConfig(BaseModel):
     headers_keys: list[str] = Field(default_factory=list)  # Header key names for HTTP, NEVER values
     enabled: bool | None = None  # None = the source does not say; False = declared off
     profile: str | None = None  # Codex profile name; None = always on for its client
+    launch_blocker: Literal["cwd", "placeholder", "relative_path"] | None = (
+        None  # why a connection could start the wrong program
+    )
 
     @model_serializer(mode="wrap")
     def _omit_unset_source_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         """Keep reports from before the source fields byte-identical until a source sets them."""
         data: dict[str, Any] = handler(self)
-        for key in ("enabled", "profile"):
+        for key in _SOURCE_FIELDS:
             if data.get(key) is None:
                 data.pop(key, None)
         return data
@@ -1552,6 +1560,7 @@ class AuditReport(BaseModel):
     coverage: dict[str, CheckCoverage] = Field(default_factory=dict)
     review_summary: ReviewSummary | None = None
     suppressed: list[SuppressedFinding] = Field(default_factory=list)
+    seen_servers: SeenServers | None = None  # set when `ps` was asked for
 
     def ensure_review_summary(self) -> ReviewSummary:
         """Freeze once at first presentation/export, after scan and policy evaluation."""
@@ -1565,6 +1574,8 @@ class AuditReport(BaseModel):
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         self.ensure_review_summary()
         result: dict[str, Any] = handler(self)
+        if result.get("seen_servers") is None:
+            result.pop("seen_servers", None)  # other reports stay byte-identical
         return result
 
     @computed_field(repr=False)  # type: ignore[prop-decorator]
@@ -1593,6 +1604,8 @@ class AuditReport(BaseModel):
         """
         from mcp_audit.redaction import redact_identifiers
 
+        if data.get("seen_servers") is None:
+            data.pop("seen_servers", None)  # unset stays unset, as in serialized reports
         if identifiers:
             names = {audit.server.name for audit in self.audits if audit.server.name}
             names.update(f.server_name for f in self.config_health_findings if f.server_name)
@@ -1622,7 +1635,7 @@ def _copy_redacted_model(
     """Copy validated models whose redacted fields already have their final types."""
     if isinstance(source, ServerConfig):
         data.update(client=source.client, transport=source.transport)
-        for key in ("enabled", "profile"):  # serialized output omits them while unset
+        for key in _SOURCE_FIELDS:  # serialized output omits them while unset
             if data.get(key) is None:
                 data.pop(key, None)
     if isinstance(source, ServerAudit):

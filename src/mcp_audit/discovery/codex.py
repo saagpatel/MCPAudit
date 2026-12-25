@@ -1,14 +1,16 @@
-"""Codex MCP server discoverer (~/.codex/config.toml and ~/.codex/*.config.toml).
+"""Codex MCP server discoverer (config.toml and *.config.toml in CODEX_HOME or ~/.codex).
 
 Servers live in ``[mcp_servers.<name>]`` tables. A ``*.config.toml`` file is a
 profile: it applies only when Codex is started with that profile, so its
-servers are marked as not always on. Only names, commands and key names are
-kept; environment and header values are never stored.
+servers are marked as not always on. Codex merges a profile over the main file,
+so each profile entry is read the same way here. Only names, commands and key
+names are kept; environment and header values are never stored.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -17,13 +19,25 @@ from mcp_audit.discovery._config import record_issue
 from mcp_audit.discovery._entry import parse_server_map
 from mcp_audit.discovery.base import ConfigDiscoverer, ConfigParseError
 from mcp_audit.models import ClientType, ServerConfig
+from mcp_audit.redaction import redact_text
 
 MAX_PROFILE_FILES = 64
+SYSTEM_FOLDER = Path("/etc/codex")
 _PROFILE_SUFFIX = ".config.toml"
 
 
 def codex_home() -> Path:
-    return Path.home() / ".codex"
+    """``CODEX_HOME`` when it is set, as Codex does it."""
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def unread_layers(project: Path) -> list[Path]:
+    """Present Codex files that can change its servers and that are not read here."""
+    home = codex_home()
+    layers = [SYSTEM_FOLDER / "config.toml"]
+    layers += [folder / "managed_config.toml" for folder in (home, SYSTEM_FOLDER)]
+    layers += [folder / ".codex" / "config.toml" for folder in (project, *project.parents)]
+    return [path for path in layers if path != home / "config.toml" and os.path.lexists(path)]
 
 
 def profile_name(path: Path) -> str | None:
@@ -37,6 +51,14 @@ def profile_name(path: Path) -> str | None:
 _ENV_NAME_FIELDS = ("bearer_token_env_var", "env_http_headers", "env_vars", "http_headers_helper_env_vars")
 
 
+NAME_WITHHELD = "(name withheld)"
+
+
+def _safe_name(name: str) -> str:
+    """People paste secrets where a variable name belongs, so only a plain name is shown."""
+    return name if re.fullmatch(r"[A-Z_][A-Z0-9_]*", name) and redact_text(name) == name else NAME_WITHHELD
+
+
 def _env_names(value: object) -> list[object]:
     """Names in one name, a list of names or ``{name = "X"}`` tables, or a header-to-name table."""
     if isinstance(value, dict):
@@ -46,24 +68,44 @@ def _env_names(value: object) -> list[object]:
     return [value]
 
 
-def parse_codex_text(
-    text: str, path: Path, parse_errors: list[ConfigParseError] | None = None
-) -> list[ServerConfig]:
-    """Parse one Codex TOML file; a bad entry is reported and its siblings kept."""
+def _server_table(text: str, path: Path) -> dict[str, Any]:
     try:
-        data = tomllib.loads(text)
+        table = tomllib.loads(text).get("mcp_servers", {})
     except (tomllib.TOMLDecodeError, RecursionError) as exc:
         # Parser messages can quote the source line, so keep only the type.
         raise ConfigParseError(str(path), ClientType.CODEX, f"invalid TOML: {type(exc).__name__}") from exc
-    table = data.get("mcp_servers")
-    if table is None:
-        return []
     if not isinstance(table, dict):
         raise ConfigParseError(str(path), ClientType.CODEX, "mcp_servers is not a table")
+    return table
+
+
+def _merged(base: object, over: object) -> object:
+    """Codex's own rule: tables merge key by key, any other value is replaced."""
+    if not isinstance(base, dict) or not isinstance(over, dict):
+        return over
+    return {**base, **{key: _merged(base.get(key), value) for key, value in over.items()}}
+
+
+def parse_codex_text(
+    text: str,
+    path: Path,
+    parse_errors: list[ConfigParseError] | None = None,
+    *,
+    main: dict[str, Any] | None = None,
+) -> list[ServerConfig]:
+    """Parse one Codex TOML file; a bad entry is reported and its siblings kept.
+
+    ``main`` is the server table of the main file for a profile, or None when that
+    file cannot be read: nobody then knows what is switched off, so the profile's
+    servers count as off.
+    """
+    profile = profile_name(path)
+    table = _server_table(text, path)
+    if profile:
+        table = {name: _merged((main or {}).get(name), entry) for name, entry in table.items()}
     entries: dict[str, Any] = {}
     updates: dict[str, dict[str, Any]] = {}
     env_names: dict[str, list[str]] = {}
-    profile = profile_name(path)
     for name, raw in table.items():
         if not isinstance(raw, dict):
             entries[name] = raw  # reported as malformed by parse_server_map
@@ -76,20 +118,26 @@ def parse_codex_text(
             entry["headers"] = odd[0] if odd else {key: None for item in headers for key in item}
         entries[name] = entry
         fields = {key: _env_names(raw[key]) for key in _ENV_NAME_FIELDS if key in raw}
-        env_names[name] = [item for found in fields.values() for item in found if isinstance(item, str)]
+        env_names[name] = [_safe_name(i) for found in fields.values() for i in found if isinstance(i, str)]
         bad = [key for key, found in fields.items() if not all(isinstance(item, str) for item in found)]
+        if NAME_WITHHELD in env_names[name]:
+            bad.append("a variable name (withheld, not in the form of a name)")
         updates[name] = {"profile": profile} if profile else {}
+        if "cwd" in raw:
+            updates[name]["launch_blocker"] = "cwd"
         if "enabled" in raw:
             # A switch that cannot be read counts as off, so nothing starts on a guess.
             updates[name]["enabled"] = raw["enabled"] is True
             if not isinstance(raw["enabled"], bool):
                 bad.append("enabled (treated as off)")
+        if profile and main is None:
+            updates[name]["enabled"] = False
         if bad:
             record_issue(
                 ConfigParseError(
                     str(path),
                     ClientType.CODEX,
-                    f"unexpected value type for {', '.join(bad)}",
+                    f"unexpected value for {', '.join(bad)}",
                     finding_type="malformed_server_entry",
                     server_name=name,
                 ),
@@ -110,7 +158,15 @@ class CodexDiscoverer(ConfigDiscoverer):
         home = codex_home()
         profiles: list[Path] = []
         try:
-            profiles = sorted(home / name for name in os.listdir(home) if profile_name(Path(name)))
+            for name in sorted(os.listdir(home)):
+                if profile_name(Path(name)) is None:
+                    continue
+                shown = os.fsencode(name).decode("utf-8", "replace")
+                if shown == name:
+                    profiles.append(home / name)
+                else:
+                    reason = "file name is not valid UTF-8; file not read"
+                    self.skipped.append(ConfigParseError(str(home / shown), ClientType.CODEX, reason))
         except FileNotFoundError:
             pass
         except OSError as exc:
@@ -125,4 +181,14 @@ class CodexDiscoverer(ConfigDiscoverer):
         from mcp_audit.review_discovery import _read_bounded
 
         # Read errors go to review_sources, which reports each one.
-        return parse_codex_text(_read_bounded(path, explicit=False, structure=False), path, parse_errors)
+        text = _read_bounded(path, explicit=False, structure=False)
+        main: dict[str, Any] | None = {}
+        if profile_name(path):
+            main_path = path.parent / "config.toml"
+            try:
+                main = _server_table(_read_bounded(main_path, explicit=False, structure=False), main_path)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, ConfigParseError):
+                main = None  # reported when the main file itself is read
+        return parse_codex_text(text, path, parse_errors, main=main)
