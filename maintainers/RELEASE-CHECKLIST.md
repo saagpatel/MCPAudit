@@ -484,10 +484,13 @@ changing the six-file contract:
   manifest and before the first upload, `actions/attest` signs SLSA v1 build
   provenance for the six files and one SBOM attestation per distribution.
   The provenance predicate is written by `scripts/release_provenance.py` and
-  names the approved release commit (`release-source`) and the controls commit
-  (`release-controls`) as separate resolved dependencies, plus the approved
-  manifest digest and the run that built the bytes; the action's default would
-  record only `github.sha`. Dry runs never attest. Every publishing run,
+  names the commit of the signing run (`signing-workflow`), the approved release
+  commit (`release-source`) and the controls commit (`release-controls`) as
+  separate resolved dependencies, plus the approved manifest digest and the run
+  that built the bytes; the action's default would record only `github.sha`.
+  The signing run must stay first: GitHub refuses the attestation unless the
+  first entry has the ref and commit of the signing certificate. Dry runs never
+  attest, so they cannot show such a refusal. Every publishing run,
   resumes included, attests: a resume can follow a dry run or an original run
   that stopped during attestation, and re-attesting the same digests is
   harmless. A resume whose original run predates this workflow has no
