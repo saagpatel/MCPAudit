@@ -226,21 +226,25 @@ async def _tools(client: Client, **asked: Any) -> ListToolsResult:
         raise
 
 
-async def _listed(client: Client, observation: Observation, **asked: Any) -> list[ToolInfo]:
-    listed = [convert_tool(t) for t in await _list_all(partial(_tools, client, **asked), "tools")]
+async def _listed(client: Client, observation: Observation, **asked: Any) -> list[SdkTool]:
+    listed: list[SdkTool] = await _list_all(partial(_tools, client, **asked), "tools")
     if len({tool.name for tool in listed}) < len(listed):
         observation.limits.append("The server lists a tool name twice, so nothing it lists was used.")
         raise UnsoundList
     return listed
 
 
-async def _inspect(client: Client, observation: Observation, tools: list[ToolInfo]) -> None:
-    """Fill the caller's list, so that a failure after the listing doesn't lose the tools."""
+async def _inspect(client: Client, observation: Observation, tools: list[ToolInfo]) -> list[SdkTool]:
+    """Fill the caller's list, so that a failure after the listing doesn't lose the tools.
+
+    Returns the definitions as listed, with the fields that a report doesn't use.
+    """
     session = observe_session(client)
     observation.protocol_version = session.negotiated_version
     observation.protocol_era = session.era
     observation.server_info = session.server_info
-    listed = await _listed(client, observation)
+    definitions = await _listed(client, observation)
+    listed = [convert_tool(tool) for tool in definitions]
     observation.tools = [summarize_tool(t) for t in listed]
     tools.extend(listed)
     observation.tools_listed = True
@@ -256,6 +260,7 @@ async def _inspect(client: Client, observation: Observation, tools: list[ToolInf
             observation.resources = len(await _list_all(client.list_resources, "resources"))
         except Exception as exc:  # noqa: BLE001 - recorded as a coverage gap
             observation.limits.append(f"Resource listing failed ({type(exc).__name__}).")
+    return definitions
 
 
 async def _record(observation: Observation, phase: Phase, snapshot: Snapshot, settle: float) -> None:
@@ -401,9 +406,9 @@ async def observe_remote(
                     client_info=CLIENT_INFO,
                 ) as client,
             ):
-                await _inspect(client, observation, tools)
+                first = await _inspect(client, observation, tools)
                 last = await _listed(client, observation, cache_mode="bypass")
-                if {tool.name: tool for tool in last} != {tool.name: tool for tool in tools}:
+                if {tool.name: tool for tool in last} != {tool.name: tool for tool in first}:
                     observation.proof["running"] = "The list of tools changed during the run."
                     raise UnsoundList
                 observation.proof["running"] = ""  # The session was still open at the end.

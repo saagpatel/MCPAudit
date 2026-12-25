@@ -305,6 +305,7 @@ def _understood(record: dict[str, object]) -> bool:
 def sink_log_gap(output: str) -> str:
     """What keeps the recorder's whole log from being complete, or "": lines 1 to n and an end that says n."""
     number, record = 0, {}
+    opened: set[int] = set()
     for number, line in enumerate(output.splitlines(), start=1):
         try:
             record = json.loads(line)
@@ -318,6 +319,11 @@ def sink_log_gap(output: str) -> str:
             return "lost an attempt that it could not handle"
         if record.get("kind") != "end" and not _understood(record):
             return "has a line that is not understood"
+        if record.get("kind") in {"tcp", "tcp_detail"}:
+            # Each connection has one opening line and then at most one with its details.
+            if (record["conn"] in opened) != (record["kind"] == "tcp_detail"):
+                return "has details without their attempt, or an attempt twice"
+            opened ^= {record["conn"]}
     if record.get("kind") != "end" or record.get("count") != number:
         return "has no proper end"
     if record.get("waiting") is not False:
@@ -822,15 +828,21 @@ class Sandbox:
         if stats is None:  # The server is stopped. The listing doesn't say what is a link now.
             folders = {posixpath.dirname(path) for path, c in current.items() if c.change != "deleted"}
             for path in (f"{HOME}/{place}" for place in (*HARMLESS, ".npm")):
-                kept = path in current and current[path].change != "deleted" and path not in folders
-                if kept and await self._is_link(path):
+                if path not in current or current[path].change == "deleted" or path in folders:
+                    continue
+                link, listed = await self._is_link(path), path not in self._seen.changes
+                before = self._seen.stats.get(path)
+                if link is None or (link and not listed and before is None):
+                    # A gap. Reported as a write it would accuse the server, or a tool, of nothing seen.
+                    raise SandboxError("It could not be read whether a folder in the home became a link.")
+                if link and (listed or not str(before).startswith("symbolic")):
                     new = [c for c in new if c.path != path]
                     new.append(current[path].model_copy(update={"link": True}))
         # Writes outside home come first, so that the limit cuts them last.
         new.sort(key=lambda c: (c.in_home, c.entries_only, c.path))
         self._seen.changes.update({path: c.change for path, c in current.items()})
-        if stats:
-            self._seen.stats.update(stats)
+        # What was not checked now is unknown in the next phase, too: a change in between is not its doing.
+        self._seen.stats = {} if stats is None else stats
         truncated = max(0, len(new) - MAX_CHANGES)
         logs = await self.docker("logs", self.sink_id, check=False)
         running = await self.docker("inspect", "--format", "{{.State.Running}}", self.sink_id, check=False)
@@ -845,8 +857,8 @@ class Sandbox:
             changes=new[:MAX_CHANGES], truncated=truncated, network=events, rewrites_checked=complete
         )
 
-    async def _is_link(self, path: str) -> bool:
-        """Whether a path of the stopped server is a link; also True if that can't be read."""
+    async def _is_link(self, path: str) -> bool | None:
+        """Whether a path of the stopped server is a link; None if that can't be read."""
         command, start = [self.binary, "cp", f"{self.server_id}:{path}", "-"], b""
         try:
             with anyio.fail_after(60):
@@ -864,8 +876,8 @@ class Sandbox:
             with tarfile.open(fileobj=io.BytesIO(start), mode="r:") as tar:
                 first = tar.next()
         except (OSError, tarfile.TarError):  # TimeoutError is an OSError, too.
-            return True
-        return first is None or first.issym()
+            return None
+        return first.issym() if first is not None else None
 
     async def recorder_gap(self) -> str:
         """Stop the network recorder after the last snapshot and check its log as a whole."""

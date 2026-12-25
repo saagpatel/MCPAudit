@@ -141,7 +141,8 @@ async def observe_container(
             record = await sandbox.snapshot()
             observation.phases.append(
                 Phase(
-                    name="shutdown",
+                    # After a session that broke off, nobody can say what belongs to the shutdown.
+                    name="shutdown" if observation.status == "complete" else "the rest of the run",
                     file_changes=record.changes,
                     file_changes_truncated=record.truncated,
                     network=record.network,

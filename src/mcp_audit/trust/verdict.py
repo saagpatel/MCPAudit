@@ -168,6 +168,10 @@ def _by_kind(changes: list[FileChange]) -> dict[str, list[FileChange]]:
     }
     kinds = ("outside", "lasting", "other", "home", "harmless")
     found: dict[str, list[FileChange]] = {kind: [] for kind in kinds}
+    if any(
+        change.change == "deleted" and str(PurePosixPath(change.path).parent) == HOME for change in changes
+    ):
+        folders.add(HOME)  # What was removed from the home explains why it is listed itself.
     for change in changes:
         if not change.in_home or change.path not in folders:
             found[_kind(change)].append(change)

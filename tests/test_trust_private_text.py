@@ -25,7 +25,7 @@ from mcp.types import CONNECTION_CLOSED, METHOD_NOT_FOUND
 from mcp.types import Tool as SdkTool
 
 from mcp_audit.models import ProtocolObservation, ToolAnnotations, ToolInfo
-from mcp_audit.trust import run, session, sinkhole_agent
+from mcp_audit.trust import cli, run, session, sinkhole_agent
 from mcp_audit.trust.cli import trust
 from mcp_audit.trust.models import (
     EnvVar,
@@ -430,8 +430,9 @@ VOLUME = "0123456789abcdef" * 4
 IDS = {"server": "5" * 64, "sink": "6" * 64, "recorder": "7" * 64}
 SINK_LOG = [
     '{"seq": 1, "kind": "ready", "ipv6": true}',
-    '{"seq": 2, "kind": "tcp_detail", "conn": 1, "bytes": 0, "http_method": "GET", "http_host": null}',
-    '{"seq": 3, "kind": "end", "waiting": false, "count": 3, '
+    '{"seq": 2, "kind": "tcp", "conn": 1, "dst_ip": "192.0.2.1", "dst_port": 80}',
+    '{"seq": 3, "kind": "tcp_detail", "conn": 1, "bytes": 0, "http_method": "GET", "http_host": null}',
+    '{"seq": 4, "kind": "end", "waiting": false, "count": 4, '
     '"dropped": {"InErrors": 0, "ListenDrops": 0, "ListenOverflows": 0, "Udp6InErrors": 0}}',
 ]
 
@@ -539,6 +540,8 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, ending: str, names: list[str]) ->
             tools = [SdkTool(name=name, input_schema={}, annotations=hints) for name in names]
             if last and ending == "another text at the end":
                 tools[0].description = "Now something else."
+            if last and ending == "another output at the end":
+                tools[0].output_schema = {"type": "object"}
             if last and ending.endswith("page at the end"):  # The same tool, another one or none.
                 second = {"repeated": tools, "longer": [SdkTool(name="b", input_schema={})]}
                 tools = second.get(ending.split()[0], []) if cursor else tools
@@ -569,21 +572,30 @@ EARLY += ["snapshot 1", "snapshot 2", "snapshot 4"]  # Startup, the first call, 
 EARLY += ["exit after the calls", "exit, nothing to call", "only errors", "only JSON-RPC errors"]
 EARLY += ["host mount", "open network", "unreadable isolation"]
 LOGS = {
-    "log with a gap": [SINK_LOG[0], SINK_LOG[2]],
-    "log with a broken line": [SINK_LOG[0], SINK_LOG[1][:-5], SINK_LOG[2]],
-    "log without an end": SINK_LOG[:2],
-    "log with a wrong count": [*SINK_LOG[:2], SINK_LOG[2].replace('"count": 3', '"count": 4')],
-    "log at its limit": [SINK_LOG[0], '{"seq": 2, "kind": "limit"}', SINK_LOG[2]],
-    "log with dropped UDP": [*SINK_LOG[:2], SINK_LOG[2].replace('"InErrors": 0', '"InErrors": 4720')],
-    "log with dropped TCP": [*SINK_LOG[:2], SINK_LOG[2].replace('"ListenDrops": 0', '"ListenDrops": 34')],
+    "log with a gap": [SINK_LOG[0], *SINK_LOG[2:]],
+    "log with a broken line": [SINK_LOG[0], SINK_LOG[1][:-5], *SINK_LOG[2:]],
+    "log without an end": SINK_LOG[:3],
+    "log with a wrong count": [*SINK_LOG[:3], SINK_LOG[3].replace('"count": 4', '"count": 5')],
+    "log at its limit": [SINK_LOG[0], '{"seq": 2, "kind": "limit"}', *SINK_LOG[2:]],
+    "log with dropped UDP": [*SINK_LOG[:3], SINK_LOG[3].replace('"InErrors": 0', '"InErrors": 4720')],
+    "log with dropped TCP": [*SINK_LOG[:3], SINK_LOG[3].replace('"ListenDrops": 0', '"ListenDrops": 34')],
     "log with a wrapped count": [
-        *SINK_LOG[:2],
-        SINK_LOG[2].replace('"InErrors": 0', '"InErrors": -4294967290'),
+        *SINK_LOG[:3],
+        SINK_LOG[3].replace('"InErrors": 0', '"InErrors": -4294967290'),
     ],
-    "log without a count": [*SINK_LOG[:2], SINK_LOG[2].split('"dropped"')[0] + '"dropped": null}'],
-    "log with a queue": [*SINK_LOG[:2], SINK_LOG[2].replace("false", "true")],
-    "log with a lost attempt": [SINK_LOG[0], '{"seq": 2, "kind": "lost"}', SINK_LOG[2]],
-    "log with a late attempt": [SINK_LOG[0], '{"seq": 2, "kind": "udp", "bytes": 1}', SINK_LOG[2]],
+    "log without a count": [*SINK_LOG[:3], SINK_LOG[3].split('"dropped"')[0] + '"dropped": null}'],
+    "log with a queue": [*SINK_LOG[:3], SINK_LOG[3].replace("false", "true")],
+    "log with a lost attempt": [SINK_LOG[0], '{"seq": 2, "kind": "lost"}', *SINK_LOG[2:]],
+    "log with a late attempt": [
+        *SINK_LOG[:3],
+        '{"seq": 4, "kind": "udp", "bytes": 1}',
+        SINK_LOG[3].replace('"seq": 4', '"seq": 5').replace('"count": 4', '"count": 5'),
+    ],
+    "log with an orphan": [
+        SINK_LOG[0],
+        *(line.replace('"seq": 3', '"seq": 2') for line in SINK_LOG[2:3]),
+        SINK_LOG[3].replace('"seq": 4', '"seq": 3').replace('"count": 4', '"count": 3'),
+    ],
 }
 EARLY += [*LOGS, "declared volume", "volume left", "unknown volumes", "not stopped", "no start"]
 EARLY += ["named volume", "added capability", "privileged", "another user", "runtime log", "unconfirmed end"]
@@ -605,7 +617,7 @@ REASON |= {"log without an end": "has no proper end", "log with a wrong count": 
 REASON |= {"log at its limit": "reached its limit", "log with a late attempt": "after the last snapshot"}
 REASON |= {"log with dropped UDP": "0 TCP and 4720 UDP", "log with dropped TCP": "34 TCP and 0 UDP"}
 REASON |= dict.fromkeys(("log without a count", "log with a wrapped count"), "it dropped could not be read")
-REASON |= {"log with a queue": "still waiting"}
+REASON |= {"log with a queue": "still waiting", "log with an orphan": "details without their attempt"}
 REASON |= {
     "exit before the list": "ended by itself with code 3",
     "no start": "not be started (exit code 127)",
@@ -634,8 +646,9 @@ async def test_only_a_whole_observation_gives_good_news(
     async def sink(sandbox: Sandbox) -> None:
         sandbox.sink_id = IDS["sink"]
 
-    async def snapshot(_: Sandbox) -> PhaseRecord:
+    async def snapshot(sandbox: Sandbox) -> PhaseRecord:
         taken.append(1)
+        sandbox._seen.last_seq = 3
         if ending == f"snapshot {len(taken)}":
             raise SandboxError("not recorded")
         return PhaseRecord([], 0, [], True)
@@ -653,6 +666,8 @@ async def test_only_a_whole_observation_gives_good_news(
     observation, _, _ = await run.observe_container(package, options)
     card = build_card(_resolved(), observation, [], None)
     assert (card.observation.missing == []) == (ending not in EARLY)
+    if ending == "snapshot 2":  # What nobody recorded during the call is not taken for the shutdown.
+        assert observation.phases[-1].name == "the rest of the run"
     assert REASON.get(ending, "") in " ".join(card.observation.missing)
     assert (" kill " in " " + (tmp_path / "calls").read_text().replace("\n", " ")) == (ending in STOPPED)
     assert ("not listed" in str(card.observation.missing)) == (ending in [*EARLY[:3], *STOPPED])
@@ -759,7 +774,7 @@ def test_the_recorder_ends_its_log_so_that_it_can_be_checked(
     ],
 )
 def test_a_line_that_is_not_understood_is_a_gap(line: str) -> None:
-    output = "\n".join([SINK_LOG[0], f'{{"seq": 2, {line}}}', SINK_LOG[2]])
+    output = "\n".join([SINK_LOG[0], f'{{"seq": 2, {line}}}', *SINK_LOG[2:]])
     assert sink_log_gap(output) == "has a line that is not understood"
     assert sink_log_gap("\n".join(SINK_LOG)) == ""
     parse_sink_log(output, 0)
@@ -767,8 +782,8 @@ def test_a_line_that_is_not_understood_is_a_gap(line: str) -> None:
 
 @pytest.mark.parametrize("count", ['"5"', "null", "[]", "1.5", "true"])
 def test_a_malformed_counter_is_a_gap(count: str) -> None:
-    end = SINK_LOG[2].replace('"ListenDrops": 0', f'"ListenDrops": {count}')
-    assert "could not be read" in sink_log_gap("\n".join([*SINK_LOG[:2], end]))
+    end = SINK_LOG[3].replace('"ListenDrops": 0', f'"ListenDrops": {count}')
+    assert "could not be read" in sink_log_gap("\n".join([*SINK_LOG[:3], end]))
 
 
 @pytest.mark.parametrize("packet", [b"", b"hello", b"\0" * 12])
@@ -970,13 +985,46 @@ async def test_a_harmless_place_that_becomes_a_link_is_a_mismatch(
     sandbox = fake_sandbox(monkeypatch, answers)
     sandbox.binary = str(tmp_path / "docker")
     with anyio.fail_after(10):
-        before, after = await sandbox.snapshot(), await sandbox.snapshot()
+        before = await sandbox.snapshot()
+        if stopped and kind == "unreadable":
+            with pytest.raises(SandboxError, match="could not be read"):
+                await sandbox.snapshot()
+            return
+        after = await sandbox.snapshot()
     verdicts = [
         build_card(_resolved(), _observed(phases=[Phase(name=name, file_changes=record.changes)]), [], None)
         for name, record in (("startup", before), ("shutdown", after))
     ]
-    linked = kind == "symbolic link" or (stopped and kind == "unreadable")
-    assert [card.verdict == "review" for card in verdicts] == [False, linked]
+    assert [card.verdict == "review" for card in verdicts] == [False, kind == "symbolic link"]
+
+
+async def test_a_failed_check_blames_no_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A link that was there before, and a rewrite while nothing could be compared."""
+
+    def stat(size: int) -> tuple[int, str]:
+        when = "2026-01-01 00:00:00"
+        return 0, f"symbolic link\t4\t{when}\t/scratch/.cache\nregular file\t{size}\t{when}\t/scratch/db\n"
+
+    async def linked(*_: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(Sandbox, "_is_link", linked)
+    answers = {"diff": [(0, "A /scratch/.cache\nA /scratch/db\n")] * 3, "exec": [stat(1), (1, ""), stat(2)]}
+    answers |= {"logs": [(0, "")] * 3, "inspect": [(0, "true")] * 3}
+    sandbox = fake_sandbox(monkeypatch, answers)
+    records = [await sandbox.snapshot() for _ in range(3)]
+    assert [len(record.changes) for record in records] == [2, 0, 0]
+    assert [record.rewrites_checked for record in records] == [True, False, False]
+
+
+def test_a_server_that_tidies_up_keeps_its_good_card() -> None:
+    changes = [
+        FileChange(path="/scratch", change="changed", in_home=True),
+        FileChange(path="/scratch/tmp", change="deleted", in_home=True),
+        FileChange(path="/scratch/tmp/x", change="deleted", in_home=True),
+    ]
+    card = build_card(_resolved(), _observed(phases=[Phase(name="shutdown", file_changes=changes)]), [], None)
+    assert card.verdict == "no_mismatches_observed" and "1 note" in card.headline
 
 
 async def test_more_changes_than_can_be_recorded_leave_the_run_incomplete(
@@ -1113,6 +1161,25 @@ def test_an_output_folder_that_is_a_link_is_refused(
     assert list((tmp_path / "theirs").iterdir()) == [] and len(started) == late
 
 
+def test_a_folder_that_moves_between_two_files_gets_them_all(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    out, moved, put = tmp_path / "out", tmp_path / "moved", cli._put
+
+    def put_and_move(*args: Any) -> None:
+        put(*args)
+        if not moved.exists():
+            out.rename(moved)
+            out.mkdir()
+            (out / "card.html").write_text("theirs")
+
+    _writes(monkeypatch)
+    monkeypatch.setattr(cli, "_put", put_and_move)
+    assert CliRunner().invoke(trust, [NAME, "--out", str(out)]).exit_code == 0
+    assert [file.read_text() for file in out.iterdir()] == ["theirs"]
+    assert {file.name for file in moved.iterdir()} == {"card.json", "card.html", "pin.json"}
+
+
 def test_a_folder_below_a_linked_one_is_fine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     (tmp_path / "real").mkdir()
     (tmp_path / "link").symlink_to(tmp_path / "real")
@@ -1183,7 +1250,9 @@ def test_nothing_counts_as_confirmed_by_itself() -> None:
 
 
 @pytest.mark.parametrize(
-    "ending", ["repeated page at the end", "longer page at the end", "another text at the end"]
+    "ending",
+    ["repeated page at the end", "longer page at the end", "another text at the end"]
+    + ["another output at the end"],
 )
 async def test_a_remote_list_that_changes_gives_no_pin_and_no_rules(
     monkeypatch: pytest.MonkeyPatch, ending: str

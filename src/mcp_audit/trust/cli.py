@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import warnings
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -60,16 +61,40 @@ def _outputs(folders: list[Path], pin: Path | None) -> tuple[Path, Path, Path]:
     return card_file, page_file, pin_file
 
 
-def _put(path: Path, text: str) -> None:
+def _open(folders: list[Path]) -> int | None:
+    """Make and open the output folder. All files go to this very folder, whatever its name stands for later.
+
+    Without files relative to an open folder (Windows) it is None, and each file goes by its full name.
+    """
+    if not {os.open, os.mkdir, os.rename, os.unlink} <= os.supports_dir_fd:
+        folders[-1].mkdir(parents=True, exist_ok=True)
+        return None
+    folders[0].mkdir(parents=True, exist_ok=True)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    opened = os.open(folders[0], flags)
+    for folder in folders[1:]:
+        try:
+            with suppress(FileExistsError):
+                os.mkdir(folder.name, dir_fd=opened)
+            inner = os.open(folder.name, flags, dir_fd=opened)
+        finally:
+            os.close(opened)
+        opened = inner
+    return opened
+
+
+def _put(folder: int | None, path: Path, text: str) -> None:
     """Replace a file, or the link in its place, by a new file that only its owner can read."""
-    temporary = path.with_name(f".{path.name}.{secrets.token_hex(16)}")
-    opened = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    target = path if folder is None else Path(path.name)
+    temporary = target.with_name(f".{path.name}.{secrets.token_hex(16)}")
+    opened = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
     try:
         with open(opened, "w", encoding="utf-8") as file:
             file.write(text)
-        os.replace(temporary, path)
+        os.replace(temporary, target, src_dir_fd=folder, dst_dir_fd=folder)
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        with suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=folder)
         raise
 
 
@@ -204,15 +229,21 @@ def trust(
     written: list[Path] = []
     failure, refused = None, False
     try:
-        # Again, because a link can have changed during the run.
-        card_file, page_file, pin_file = _outputs(folders, pin_path)
-        folders[-1].mkdir(parents=True, exist_ok=True)
-        files = {card_file: payload + "\n", page_file: html(card)}
-        if result.pin is not None:
-            files[pin_file] = result.pin.model_dump_json(by_alias=True, indent=2) + "\n"
-        for path, text in files.items():
-            _put(path, text)
-            written.append(path)
+        _outputs(folders, pin_path)  # Again, because a link can have changed during the run.
+        opened = _open(folders)
+        try:
+            card_file, page_file, pin_file = _outputs(folders, pin_path)
+            if opened is not None and not os.path.samestat(os.fstat(opened), folders[-1].stat()):
+                raise click.BadParameter("The output folder was replaced, so nothing is written.")
+            files = {card_file: payload + "\n", page_file: html(card)}
+            if result.pin is not None:
+                files[pin_file] = result.pin.model_dump_json(by_alias=True, indent=2) + "\n"
+            for path, text in files.items():
+                _put(opened, path, text)
+                written.append(path)
+        finally:
+            if opened is not None:
+                os.close(opened)
     except click.BadParameter as exc:
         failure, refused = f"Error: {exc.message}", True
     except OSError as exc:
