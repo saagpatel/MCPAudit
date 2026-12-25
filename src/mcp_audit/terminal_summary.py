@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from rich.console import Console
 
 from mcp_audit.coverage import missing_checks
-from mcp_audit.finding_display import _view
+from mcp_audit.finding_display import _view, recheck_source
 from mcp_audit.models import AuditReport, ConnectionMode, ReviewActionDisplay, ServerAudit
 from mcp_audit.source_models import CLAUDE_LIST_NOTE
 from mcp_audit.taxonomy import FINDING_COPY, config_health_rule_id, finding_copy, finding_url
@@ -239,6 +239,8 @@ def what_happened(report: AuditReport, *, explicit_config: bool = False) -> str:
 
 def _recheck(action: Action) -> str:
     paths = [p for p in action.sources if p and "://" not in p]
+    if action.flags and not action.connected and paths and recheck_source(paths[0]).startswith("--client"):
+        return " \\\n     ".join([f"mcp-audit check {recheck_source(paths[0])}", *action.flags])
     if action.flags or action.connected:
         source = (
             "./reviewed-mcp-config.json"
@@ -259,7 +261,8 @@ def _recheck(action: Action) -> str:
         return " \\\n     ".join(parts)
     if paths:
         return "\n     ".join(
-            f"mcp-audit check --config \\\n     {shlex.quote(p)}" for p in dict.fromkeys(paths)
+            "mcp-audit check " + recheck_source(p).replace("--config ", "--config \\\n     ", 1)
+            for p in dict.fromkeys(paths)
         )
     return "mcp-audit inspect --details (select the source, then check --config FILE)"
 

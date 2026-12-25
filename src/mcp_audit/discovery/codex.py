@@ -56,7 +56,8 @@ NAME_WITHHELD = "(name withheld)"
 
 def _safe_name(name: str) -> str:
     """People paste secrets where a variable name belongs, so only a plain name is shown."""
-    return name if re.fullmatch(r"[A-Z_][A-Z0-9_]*", name) and redact_text(name) == name else NAME_WITHHELD
+    plain = re.fullmatch(r"[A-Z_][A-Z0-9_]*", name) and (len(name) < 20 or "_" in name)
+    return name if plain and redact_text(name) == name else NAME_WITHHELD
 
 
 def _env_names(value: object) -> list[object]:
@@ -120,8 +121,6 @@ def parse_codex_text(
         fields = {key: _env_names(raw[key]) for key in _ENV_NAME_FIELDS if key in raw}
         env_names[name] = [_safe_name(i) for found in fields.values() for i in found if isinstance(i, str)]
         bad = [key for key, found in fields.items() if not all(isinstance(item, str) for item in found)]
-        if NAME_WITHHELD in env_names[name]:
-            bad.append("a variable name (withheld, not in the form of a name)")
         updates[name] = {"profile": profile} if profile else {}
         if "cwd" in raw:
             updates[name]["launch_blocker"] = "cwd"

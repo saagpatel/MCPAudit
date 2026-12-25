@@ -1,8 +1,8 @@
 """All Pydantic data models for mcp-audit."""
 
 from datetime import date, datetime
-from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal, Self
+from enum import Enum, StrEnum
+from typing import TYPE_CHECKING, Any, Literal, Self, get_args, get_origin
 
 from pydantic import (
     BaseModel,
@@ -14,6 +14,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+from pydantic_core import to_jsonable_python
 
 from mcp_audit.source_models import MergedServer, SeenServers
 
@@ -287,9 +288,7 @@ class ServerConfig(BaseModel):
     headers_keys: list[str] = Field(default_factory=list)  # Header key names for HTTP, NEVER values
     enabled: bool | None = None  # None = the source does not say; False = declared off
     profile: str | None = None  # Codex profile name; None = always on for its client
-    launch_blocker: Literal["cwd", "placeholder", "relative_path"] | None = (
-        None  # why a connection could start the wrong program
-    )
+    launch_blocker: Literal["cwd"] | None = None  # why a connection could start the wrong program
 
     @model_serializer(mode="wrap")
     def _omit_unset_source_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1616,6 +1615,7 @@ class AuditReport(BaseModel):
             width = max(2, len(str(len(names))))  # Keep alias ordering stable across repeated redaction.
             aliases = {name: f"server-{index:0{width}d}" for index, name in enumerate(sorted(names), start=1)}
             data = redact_identifiers(data, hostname=self.hostname, name_aliases=aliases)
+            _restore_fixed_words(self, data)
         # Redaction may change only display text within the saved summary.
         summary = self.ensure_review_summary()
         saved = data["review_summary"]
@@ -1631,6 +1631,34 @@ class AuditReport(BaseModel):
             if action_data["terminal"] is not None:
                 action_data["terminal"]["severity"] = action.severity
         return AuditReport.model_validate(data)
+
+
+def _is_fixed_word(annotation: object) -> bool:
+    """True for enums, literals and None, and for lists and unions of nothing else."""
+    if annotation is type(None) or get_origin(annotation) is Literal:
+        return True
+    if isinstance(annotation, type) and issubclass(annotation, Enum):
+        return True
+    return bool(get_args(annotation)) and all(_is_fixed_word(item) for item in get_args(annotation))
+
+
+def _restore_fixed_words(source: object, data: object) -> None:
+    """Undo aliasing in fields that hold a word of the report format, such as a scope named like a server."""
+    if isinstance(source, BaseModel) and isinstance(data, dict):
+        for name, field in type(source).model_fields.items():
+            value = getattr(source, name)
+            if name not in data:
+                continue
+            if _is_fixed_word(field.annotation):
+                data[name] = to_jsonable_python(value)
+            else:
+                _restore_fixed_words(value, data[name])
+    elif isinstance(source, (list, tuple)) and isinstance(data, list):
+        for item, copied in zip(source, data, strict=True):
+            _restore_fixed_words(item, copied)
+    elif isinstance(source, dict) and isinstance(data, dict):
+        for key, item in source.items():
+            _restore_fixed_words(item, data.get(key))
 
 
 def _copy_redacted_model(

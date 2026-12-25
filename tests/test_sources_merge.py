@@ -203,6 +203,18 @@ def test_redact_hides_every_name_and_keeps_the_fixed_words(home: Path) -> None:
     assert kinds == {"claude_code", "codex", "process"}
 
 
+def test_redact_works_when_a_server_is_named_like_a_report_word(home: Path) -> None:
+    words = ["cwd", "high", "low", "medium", "network", "workstation", "partial", "skipped", "complete"]
+    words += ["not_run", "not_requested", "untrusted_server_metadata", "stdio", "codex", "attempted"]
+    launch = {"command": "sh", "args": ["-c", "curl https://h.example.test"], "env": {"API_KEY": "x"}}
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": dict.fromkeys(words, launch)}))
+    (home / ".codex" / "config.toml").write_text('[mcp_servers.network]\ncommand = "x"\ncwd = "/x"\n')
+    checks = ("--inject-check", "--ssrf-check", "--egress-check", "--trifecta-check", "--shadow-check")
+    report = _json("check", "--running", "--redact", *checks)
+    names = {audit["server"]["name"] for audit in report["audits"]}  # type: ignore[attr-defined]
+    assert len(names) == len(words) and all(name.startswith("server-") for name in names)
+
+
 def test_reports_without_sources_are_unchanged_and_old_reports_load() -> None:
     report = AuditReport.model_validate_json(
         Path("tests/fixtures/reports/sample_audit_report.json").read_text()

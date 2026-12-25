@@ -21,10 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `always_on`, `profile` and `enabled`. See `docs/SOURCES.md`.
 - `inspect`, `check` and `checkup` also read Claude Desktop extensions from
   `Claude Extensions/*/manifest.json`, with `platform_overrides` for this platform and the on/off
-  switch from `Claude Extensions Settings/<id>.json`. The rules for Codex servers hold for them:
-  they count for policy, they need `--connect-sources`, and one that is switched off is never
-  started. An extension is also never started when its launch settings hold a `${...}` placeholder,
-  a relative path or `cwd`, because only Claude Desktop can apply those. Most extensions do.
+  switch from `Claude Extensions Settings/<id>.json`. They
+  count for policy like Codex servers. MCPAudit never starts one, because only Claude Desktop can
+  apply an extension's folder, placeholders and saved settings.
 - `pin` and the serve tools `check_server`, `list_discovered_servers`, `get_high_risk_servers` and
   `get_*_findings` warn about config files and entries that were rejected (`config_not_audited`).
 - `inspect`, `check` and `checkup` print "Servers by source": one line per server name with every
@@ -34,7 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a warning or finding. Reports gain `source_inventory`, left out when empty. `--connect` cannot be
   combined with `--from-claude-cli` or `--running`. `docs/SOURCES.md` also maps shadow-mcp commands.
 - `check --redact` now also replaces server names that start or end with a sign, such as
-  `@scope/package`, and no longer fails when a server has the name of a client, such as `cursor`.
+  `@scope/package`, and no longer fails when a server is named like a word of the
+  report, such as `cursor` or `network`.
 - `inspect`, `check` and `checkup` take `--from-claude-cli` (runs `claude mcp list`) and
   `--running` (runs `ps`). Both are off unless given. `claude mcp list` may start and contact
   servers of Claude Code, and the report says so when it ran. Named servers are listed as "seen"
