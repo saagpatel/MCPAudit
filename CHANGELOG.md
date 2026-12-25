@@ -26,12 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   missing still cannot be noticed, so look at the list first.
 - Discovery and `check` report a config that cannot be read once and in the same words,
   such as `unreadable config file: PermissionError`. Plain `check` said `unreadable config`.
-- `list_discovered_servers`, `get_high_risk_servers` and the `get_*_findings` tools of
-  `serve` warn with `config_not_audited` about each config or entry that was left out, and
-  `check_server` names the config that stops it.
 - In a discovered config, a server map that is `null`, a Cursor or VS Code file with only
-  comments and an empty VS Code `settings.json` count as no servers. A setting repeated
-  outside the server maps no longer stops `check_server`.
+  comments and an empty VS Code `settings.json` count as no servers.
 - `check`, `checkup`, `inspect` and `watch` say in one sentence what is missing if the home
   or the working directory cannot be worked out, and exit 1.
 - `check --project` run from the home directory reads `~/.vscode/mcp.json` too.

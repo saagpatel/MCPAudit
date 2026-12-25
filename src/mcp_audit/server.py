@@ -16,10 +16,8 @@ from pydantic import BaseModel
 from rich.console import Console
 
 from mcp_audit.discovery import ConfigParseError, discover_all_configs
-from mcp_audit.discovery._config import may_hide_servers
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import AuditReport, ScanWarning, ServerConfig
-from mcp_audit.redaction import redact_text
 from mcp_audit.report import error_console as _error_console
 from mcp_audit.terminal_text import TerminalSafeLogFilter, terminal_safe
 
@@ -120,21 +118,6 @@ async def _scan(
     return report
 
 
-def _warnings(report: AuditReport) -> list[ScanWarning]:
-    """The scan's coverage warnings, and one for each config or entry that was not audited."""
-    unread = ("config_parse_failure", "malformed_server_entry", "duplicate_config_key")
-    return report.warnings + [
-        ScanWarning(
-            code="config_not_audited",
-            message=(f"Entry '{name}' is left out: " if name else "") + finding.summary,
-            check="config_health",
-            servers=[name] if name else [],
-        )
-        for finding, name in ((item, item.server_name) for item in report.config_health_findings)
-        if finding.finding_type in unread and may_hide_servers(finding.finding_type, finding.details[0])
-    ]
-
-
 def _findings_payload(report: AuditReport, findings: list[dict[str, Any]]) -> str:
     """Wrap a findings list with the scan's coverage warnings.
 
@@ -143,7 +126,7 @@ def _findings_payload(report: AuditReport, findings: list[dict[str, Any]]) -> st
     warning naming the missing baseline/credential and its remediation).
     """
     return json.dumps(
-        {"findings": findings, "warnings": [w.model_dump() for w in _warnings(report)]},
+        {"findings": findings, "warnings": [w.model_dump() for w in report.warnings]},
         indent=2,
     )
 
@@ -155,7 +138,7 @@ class _ListToolPayload(BaseModel):
 
 def _list_payload(report: AuditReport, entries: list[dict[str, object]]) -> CallToolResult:
     """Keep the legacy JSON list and expose warnings even when that list is empty."""
-    payload = _ListToolPayload(result=json.dumps(entries, indent=2), warnings=_warnings(report))
+    payload = _ListToolPayload(result=json.dumps(entries, indent=2), warnings=report.warnings)
     return CallToolResult(
         content=[
             TextContent(type="text", text=payload.result),
@@ -229,12 +212,10 @@ def _build_mcp_server() -> Any:
         """
         parse_errors: list[ConfigParseError] = []
         servers = discover_all_configs(None, parse_errors)
-        unread = [error for error in parse_errors if may_hide_servers(error.finding_type, error.reason)]
-        if unread:
-            named = "; ".join(redact_text(f"{error.path}: {error.reason}") for error in unread)
+        if parse_errors:
             raise ToolError(
                 f"Cannot resolve server '{name}': discovery is incomplete "
-                f"({len(unread)} config parse error(s)): {named}"
+                f"({len(parse_errors)} config parse error(s))"
             )
 
         matches = [server for server in servers if server.name == name]
@@ -562,10 +543,8 @@ def _build_mcp_server() -> Any:
 
         Warnings are in structuredContent.warnings and a second text block alongside the list.
         """
-        errors: list[ConfigParseError] = []
-        servers = discover_all_configs(None, errors)
-        report = await run_scan(ScanOptions(skip_connect=True), servers=servers, parse_errors=errors)
-        report = report.redacted()
+        servers = discover_all_configs(None)
+        report = (await run_scan(ScanOptions(skip_connect=True), servers=servers)).redacted()
         return _list_payload(
             report,
             [
