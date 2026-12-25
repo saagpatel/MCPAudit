@@ -1290,6 +1290,7 @@
             {
               "enum": [
                 "no_source",
+                "sources_incomplete",
                 "switched_off"
               ],
               "type": "string"

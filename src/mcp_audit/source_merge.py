@@ -23,8 +23,8 @@ def merge_sources(
 ) -> list[MergedServer]:
     """Group configured servers and sightings by exact name, ordered by name.
 
-    ``complete`` is False when some source was left out or not read; then a missing
-    name says nothing.
+    ``complete`` is False when some source was left out or not read; a missing name
+    then speaks only for the sources that were read.
     """
     groups: dict[object, MergedServer] = {}
     started_as: dict[str, dict[str, bool]] = {}  # program name: entries, and whether all are off
@@ -59,14 +59,17 @@ def merge_sources(
             if not named:
                 entries = started_as.get(entry.name, {})
                 entry.may_be = [MayBe(name=name, switched_off=entries[name]) for name in sorted(entries)]
-            if complete and not entry.may_be:
-                entry.note = "switched_off" if named else "no_source"
+            if named:
+                entry.note = "switched_off"
+            elif not entry.may_be:
+                entry.note = "no_source" if complete else "sources_incomplete"
     return sorted(groups.values(), key=lambda entry: (entry.name.lower(), entry.name))
 
 
 _NOTES = {
     "no_source": "no source has this name",
-    "switched_off": "switched off in every source that has this name",
+    "sources_incomplete": "in no source that was read",
+    "switched_off": "switched off in every read source that has this name",
 }
 
 

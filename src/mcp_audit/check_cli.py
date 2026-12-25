@@ -239,7 +239,7 @@ def _print_merged(out: Console, merged: list[MergedServer], seen: SeenServers | 
     for entry in merged:
         out.print(terminal_safe(f"  {describe(entry)}"))
     if not all_read and any(entry.running and not entry.configured for entry in merged):
-        out.print("Some sources were not read, so a running server without a source is not marked.")
+        out.print("Some sources were not read, so a running server can be configured there.")
     for note in seen.notes if seen else ():
         out.print(terminal_safe(note))
 

@@ -67,4 +67,4 @@ class MergedServer(BaseModel):
     configured: bool = False  # a settings file or Claude Code's own list has it, not switched off
     running: bool = False
     may_be: list[MayBe] = Field(default_factory=list)
-    note: Literal["no_source", "switched_off"] | None = None  # a running server that nothing explains
+    note: Literal["no_source", "sources_incomplete", "switched_off"] | None = None

@@ -92,17 +92,27 @@ def test_seen_servers_leave_the_grade(home: Path, monkeypatch: pytest.MonkeyPatc
     assert grades[0] is not None and grades[0] == grades[1]
 
 
-def test_left_out_sources_give_no_note(home: Path, tmp_path: Path) -> None:
+def _payroll(*args: str) -> tuple[object, object, str]:
+    """The note in both JSON outputs, and the terminal text, for a running server no config names."""
+    name, flags = "@acme-private/payroll-mcp", ["--running", *args]
+    text = " ".join(CliRunner().invoke(cli.main, ["inspect", *flags]).output.split())
+    return _notes(_json("check", *flags))[name][1], _notes(_json("inspect", *flags), "merged")[name][1], text
+
+
+def test_the_mark_says_whether_every_source_was_read(home: Path, tmp_path: Path) -> None:
     config = tmp_path / "one.json"
     config.write_text(json.dumps({"mcpServers": {"x": {"command": "x"}}}))
+    for whole in ([], ["--config", str(config), "--include-discovered"]):
+        *notes, text = _payroll(*whole)
+        assert notes == ["no_source"] * 2
+        assert "[running, no source has this name]" in text and "Some sources" not in text
     for narrow in (["--client", "cursor"], ["--config", str(config)]):
-        assert {note for _, note in _notes(_json("check", "--running", *narrow)).values()} == {None}
-    whole = _json("check", "--running", "--config", str(config), "--include-discovered")
-    assert _notes(whole)["@acme-private/payroll-mcp"][1] == "no_source"
+        *notes, text = _payroll(*narrow)
+        assert notes == ["sources_incomplete"] * 2 and "in no source that was read" in text
 
 
 @pytest.mark.parametrize("gap", ["broken file", "other project", "unread layer", "failed list"])
-def test_a_source_that_was_not_read_gives_no_note(
+def test_a_source_that_was_not_read_changes_the_mark(
     home: Path, monkeypatch: pytest.MonkeyPatch, gap: str
 ) -> None:
     if gap == "broken file":
@@ -110,7 +120,9 @@ def test_a_source_that_was_not_read_gives_no_note(
         (home / ".cursor" / "mcp.json").write_text("{broken")
     elif gap == "other project":
         config = json.loads((home / ".claude.json").read_text())
-        (home / ".claude.json").write_text(json.dumps({**config, "projects": {"/x/other": {}}}))
+        (home / ".claude.json").write_text(
+            json.dumps({**config, "projects": {"/x/other": {"mcpServers": {}}}})
+        )
     elif gap == "unread layer":
         (home.parent / ".codex").mkdir()
         (home.parent / ".codex" / "config.toml").write_text("")
@@ -118,10 +130,10 @@ def test_a_source_that_was_not_read_gives_no_note(
         monkeypatch.setattr(
             claude_list, "run_claude_mcp_list", lambda: ProgramOutput(None, "", timed_out=True)
         )
-    flags = ["--running", "--from-claude-cli"]
-    assert {note for _, note in _notes(_json("check", *flags)).values()} == {None}
-    text = " ".join(CliRunner().invoke(cli.main, ["inspect", *flags]).output.split())
-    assert "Some sources were not read" in text and "no source has this name" not in text
+    *notes, text = _payroll("--from-claude-cli")
+    assert notes == ["sources_incomplete"] * 2
+    assert "[running, in no source that was read]" in text and "no source has this name" not in text
+    assert "Some sources were not read, so a running server can be configured there." in text
 
 
 @pytest.mark.parametrize(

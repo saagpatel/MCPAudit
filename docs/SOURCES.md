@@ -62,7 +62,8 @@ or changes a grade. SARIF does not hold it.
 - Names are compared exactly. `a-b` and `a_b` are two lines.
 - **The same name can mean two servers.** The line shows every source, so check the files when it matters.
 - A running process is named after its package or program, so it often differs from the name in a file. If a configured entry starts a program of that name, the line says "may be `NAME`", and adds "which is switched off" when that entry is. The two lines stay separate, because another copy of the same program looks the same.
-- Otherwise a running process whose name no source has says "no source has this name", or "switched off in every source that has this name". Neither is said when sources are missing, because the name may be in one of them: with `--client`, with `--config` without `--include-discovered`, when a config file could not be read or was skipped (other project scopes in `~/.claude.json` included), or when `claude mcp list` was asked for and failed or was cut. The terminal then has one line that says so.
+- Otherwise a running process whose name no source has is marked. If every source was read, the mark is "no source has this name". If not, it is "in no source that was read", and one line says that some sources were not read. That is so with `--client`, with `--config` without `--include-discovered`, when a config file was skipped or could not be read, when `~/.claude.json` holds other project scopes (empty ones too), and when `claude mcp list` was asked for and failed or was cut.
+- If only switched-off entries have the name, the mark is "switched off in every read source that has this name".
 - With `--connect --server ID` the list holds the selected server only.
 
 The report JSON and the terminal hold this list. HTML and SARIF do not. It gives no warning and
@@ -72,7 +73,7 @@ no finding, and changes no grade.
 
 Reports from before this change load unchanged. A report of `--config FILE` alone has none of the new fields. A report that reads the default sources has `source_inventory` whenever it lists a server.
 
-- `source_inventory` (left out when empty): a list of `{name, sources, configured, running, may_be, note}`. Each source is `{kind, location, profile, enabled, host_managed, count}`; `kind` is a client value, `claude_cli` or `process`. Each `may_be` item is `{name, switched_off}`. `note` is `no_source`, `switched_off` or `null`.
+- `source_inventory` (left out when empty): a list of `{name, sources, configured, running, may_be, note}`. Each source is `{kind, location, profile, enabled, host_managed, count}`; `kind` is a client value, `claude_cli` or `process`. Each `may_be` item is `{name, switched_off}`. `note` is `no_source`, `sources_incomplete`, `switched_off` or `null`.
 - `seen_servers` (left out unless a flag was used): `{from_claude_cli, running, named_servers, unnamed_processes, folded_processes, errors}`.
 - `ServerConfig.profile`, `ServerConfig.enabled` and `ServerConfig.launch_blocker` (left out when unset).
 - `ClientType` gains `codex` and `claude_extension`.
