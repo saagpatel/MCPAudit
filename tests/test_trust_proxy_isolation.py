@@ -6,6 +6,7 @@ config.json is used unless the command line sets that variable. No container is 
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import pytest
 
 from mcp_audit.trust.models import PackageRef
 from mcp_audit.trust.sandbox import Sandbox, SandboxConfig, SandboxError
+from mcp_audit.trust.session import _describe
 
 SECRET = "synthetic-proxy-password"
 CLIENT = (
@@ -103,3 +105,14 @@ async def test_runtime_errors_hide_credentials_and_the_home_path(
     text = str(caught.value)
     assert SECRET not in text and "proxy.example.test" in text
     assert "~/.docker/config.json" in text and f"{tmp_path}/" not in text and f"{tmp_path}-other/x" in text
+
+
+def test_error_text_of_the_server_session_is_cleaned_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    log = io.StringIO(
+        f"proxy http://user:{SECRET}@proxy.example.test:3128\nsee {tmp_path}/.docker/config.json\n"
+    )
+    text = _describe(RuntimeError("x"), log)
+    assert SECRET not in text and "~/.docker/config.json" in text and str(tmp_path) not in text

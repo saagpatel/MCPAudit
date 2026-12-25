@@ -230,8 +230,9 @@ def pin_command(
     if clear_stale and config_only:
         raise click.ClickException(
             "--clear-stale cannot be used with --config-only: every pin made from another config would look "
-            "stale. No pins were changed. To remove one pin: mcp-audit pin --clear NAME. To keep the pins of "
-            "one config apart, give them their own --pin-file."
+            "stale. No pins were changed. To remove one pin: mcp-audit pin --clear NAME. To clean the pins "
+            "of one config, keep them in a file of their own and leave out --config-only: "
+            "--clear-stale --config FILE --pin-file PINS. Pins whose names your other configs use too stay."
         )
 
     if apply_refresh and not (refresh_server or clear_stale):
@@ -1121,11 +1122,15 @@ def _back_up_pin_file(path: Path) -> Path:
             descriptor = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             continue
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        backup.chmod(mode)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            backup.chmod(mode)
+        except BaseException:
+            backup.unlink(missing_ok=True)  # a cut-off copy would look like a real one
+            raise
         return backup
     raise AssertionError("unreachable")
 

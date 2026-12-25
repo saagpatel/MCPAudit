@@ -29,7 +29,7 @@ from mcp_audit.redaction import redact_text
 from mcp_audit.stdio_transport import bounded_stdio_client
 from mcp_audit.trust.models import Observation, Phase, ToolSummary
 from mcp_audit.trust.public_http import PublicOnlyTransport
-from mcp_audit.trust.sandbox import PhaseRecord
+from mcp_audit.trust.sandbox import PhaseRecord, without_private_text
 
 CLIENT_INFO = Implementation(name="mcp-audit-trust", version=__version__)
 SYNTHETIC_TEXT = "mcpaudit-synthetic"
@@ -318,7 +318,7 @@ def _describe(exc: BaseException, errlog: Any) -> str:
     names = ", ".join(dict.fromkeys(type(e).__name__ for e in leaves)) or type(exc).__name__
     errlog.seek(0)
     tail = [line.strip() for line in errlog.read()[-4000:].splitlines() if line.strip()][-3:]
-    stderr = redact_text(" | ".join(tail))[:400]
+    stderr = without_private_text(" | ".join(tail))[:400]
     return f"Session failed ({names})." + (f" Server stderr: {stderr}" if stderr else "")
 
 

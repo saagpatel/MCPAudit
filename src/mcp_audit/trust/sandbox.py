@@ -152,12 +152,16 @@ def parse_stat(output: str) -> dict[str, str]:
     return stats
 
 
-def _error_tail(stderr: bytes, lines: int) -> str:
-    """The last lines of a runtime error, without credentials or the path of the home folder."""
-    text = redact_text(stderr.decode("utf-8", "replace"))
+def without_private_text(text: str) -> str:
+    """Text from the container runtime or a server, without credentials or the home folder's path."""
+    text = redact_text(text)
     home = os.environ.get("HOME", "").rstrip("/")
-    if home:
-        text = re.sub(re.escape(home) + r"(?![\w.-])", "~", text)
+    return re.sub(re.escape(home) + r"(?![\w.-])", "~", text) if home else text
+
+
+def _error_tail(stderr: bytes, lines: int) -> str:
+    """The last lines of a runtime error."""
+    text = without_private_text(stderr.decode("utf-8", "replace"))
     return " | ".join(text.strip().splitlines()[-lines:])
 
 

@@ -139,11 +139,15 @@ def test_pins_from_other_configs_are_named_before_they_go(home: Path) -> None:
 
 def test_clear_stale_refuses_config_only(home: Path) -> None:
     extra = home / "extra.json"
-    extra.write_text("{}")
+    extra.write_text(json.dumps({"mcpServers": {}}))
     for apply in ([], ["--apply"]):
         code, _, err = _pin(home, "--clear-stale", "--config", str(extra), "--config-only", *apply)
         assert code == 1 and "--clear NAME" in err and "--pin-file" in err
     assert _pinned(home) == {"kept", "gone"}
+    # What the message offers instead works.
+    code, out, err = _pin(home, "--clear-stale", "--config", str(extra), "--json")
+    assert code == 0, err
+    assert json.loads(out)["stale_server_count"] == 1
 
 
 def test_cleaning_leaves_a_copy_that_restores_signed_pins(home: Path) -> None:
@@ -172,6 +176,16 @@ def test_nothing_is_deleted_when_the_copy_fails(home: Path, monkeypatch: pytest.
     monkeypatch.setattr("mcp_audit.pin_cli._back_up_pin_file", fail)
     code, _, err = _pin(home, "--clear-stale", "--apply")
     assert code == 1 and "No pins were changed" in err and _pinned(home) == {"kept", "gone"}
+
+
+def test_a_cut_off_copy_is_removed(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def full_disk(descriptor: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("mcp_audit.pin_cli.os.fsync", full_disk)
+    code, _, err = _pin(home, "--clear-stale", "--apply")
+    assert code == 1 and "No pins were changed" in err and _pinned(home) == {"kept", "gone"}
+    assert not list(home.glob("*.backup-*"))
 
 
 def test_no_copy_without_a_deletion(home: Path) -> None:
