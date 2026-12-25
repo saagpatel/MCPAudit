@@ -29,13 +29,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry (`config_not_audited`).
 - `discover` and `watch` refuse `codex` and `claude_extension` as a client instead of finding nothing.
 - Findings and SARIF name a Codex profile entry with its `@PROFILE`, as `inspect` does.
-- `inspect`, `check` and `checkup` take `--running`, which runs `ps` and lists named MCP servers as
-  "seen". A name is only ever the package, module, script or program name at a known position; a
-  folder name counts only when it mentions MCP itself. Other processes that mention MCP are one
-  count. Failures, limits and lines that were not understood are reported in `seen_servers`, a new
-  report field that is left out unless the flag was used, and change no grade. Seen servers are
-  never passed to the scanner; `run_scan` refuses anything that is not a `ServerConfig`.
-  `get_*_findings` warn about config files and entries that were rejected (`config_not_audited`).
 - `inspect`, `check` and `checkup` print "Servers by source": one line per server name with every
   source that has it. Names are compared exactly, so one name can stand for two servers, and one
   server under two names gets two lines. A running process says "no source has this name", or

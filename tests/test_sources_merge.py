@@ -112,7 +112,8 @@ def test_a_source_that_was_not_read_gives_no_note(
         config = json.loads((home / ".claude.json").read_text())
         (home / ".claude.json").write_text(json.dumps({**config, "projects": {"/x/other": {}}}))
     elif gap == "unread layer":
-        (home / ".codex" / "managed_config.toml").write_text("")
+        (home.parent / ".codex").mkdir()
+        (home.parent / ".codex" / "config.toml").write_text("")
     else:
         monkeypatch.setattr(
             claude_list, "run_claude_mcp_list", lambda: ProgramOutput(None, "", timed_out=True)
