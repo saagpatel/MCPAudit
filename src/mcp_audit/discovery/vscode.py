@@ -12,7 +12,7 @@ import platform
 from pathlib import Path
 
 from mcp_audit.discovery._config import read_config
-from mcp_audit.discovery._entry import parse_server_map
+from mcp_audit.discovery._entry import parse_server_maps
 from mcp_audit.discovery.base import ConfigDiscoverer, ConfigParseError
 from mcp_audit.models import ClientType, ServerConfig
 from mcp_audit.terminal_text import TerminalSafeLogFilter
@@ -43,26 +43,11 @@ class VSCodeDiscoverer(ConfigDiscoverer):
 
     def parse(self, path: Path, parse_errors: list[ConfigParseError] | None = None) -> list[ServerConfig]:
         data = read_config(path, ClientType.VSCODE, parse_errors, jsonc=True)
-        results: list[ServerConfig] = []
-        for key in ("mcpServers", "servers"):
-            if key in data:
-                results.extend(
-                    parse_server_map(
-                        data[key], str(path), ClientType.VSCODE, parse_errors, map_pointer=f"/{key}"
-                    )
-                )
-        if data.get("mcp") is not None:
-            section = data["mcp"]
-            if not isinstance(section, dict):
-                raise ConfigParseError(str(path), ClientType.VSCODE, "mcp section is not an object")
-            if "servers" in section:
-                results.extend(
-                    parse_server_map(
-                        section["servers"],
-                        str(path),
-                        ClientType.VSCODE,
-                        parse_errors,
-                        map_pointer="/mcp/servers",
-                    )
-                )
+        maps = [(data[key], f"/{key}") for key in ("mcpServers", "servers") if key in data]
+        section = {} if data.get("mcp") is None else data["mcp"]
+        if isinstance(section, dict) and "servers" in section:
+            maps.append((section["servers"], "/mcp/servers"))
+        results = parse_server_maps(maps, str(path), ClientType.VSCODE, parse_errors)
+        if not isinstance(section, dict):
+            raise ConfigParseError(str(path), ClientType.VSCODE, "mcp section is not an object")
         return results

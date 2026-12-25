@@ -146,6 +146,28 @@ def test_an_empty_config_is_read_once_it_holds_what_the_message_says(home: Path)
     assert said not in _refused(home), "a config with contents must not be replaced"
 
 
+def test_an_empty_config_option_is_not_no_option(home: Path) -> None:
+    before = (home / "pins.yaml").read_bytes()
+    code, _, err = _pin(home, "--clear-stale", "--apply", "--config", "")
+    assert code == 2 and "--config needs a path" in err and (home / "pins.yaml").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("other", "same"),
+    [({}, True), ({"type": "stdio", "args": []}, True), ({"env": {"K": "2"}}, False), ({"cwd": "/p"}, False)],
+)
+def test_one_definition_in_two_maps_of_one_file_is_one_server(
+    home: Path, other: dict[str, object], same: bool
+) -> None:
+    (home / ".vscode").mkdir()
+    entry = {"command": "x", "env": {"K": "1"}}
+    maps = {"mcpServers": {"twice": entry}, "servers": {"twice": entry | other}}
+    (home / ".vscode" / "mcp.json").write_text(json.dumps(maps))
+    code, out, _ = _pin(home)
+    assert code == 0 and ("multiple discovered MCP configs" in out) is not same
+    assert ("twice" in PinStore(path=home / "pins.yaml").pinned_servers()) is same
+
+
 @pytest.mark.parametrize("extra", [False, True])
 def test_a_rejected_entry_takes_out_only_its_own_name(home: Path, extra: bool) -> None:
     text = json.dumps({"mcpServers": {"kept": REJECTED, "new": VALID}})
