@@ -138,9 +138,10 @@ async def observe_container(
         observation.limits[:0] = [install, *CONTAINER_LIMITS]
         # Each step on its own: what one can't read must not drop what the others see.
         trouble = [observation.proof.get("recording", "")]
-        # After a session that broke off, nobody can say what belongs to the shutdown.
+        # If the session broke off or the server ended before it, nobody can say what the shutdown did.
         rest = "the rest of the run"
-        name = "shutdown" if observation.status == "complete" else rest
+        whole = observation.status == "complete" and observation.proof.get("running") == ""
+        name = "shutdown" if whole else rest
         try:
             await sandbox.stop_server()
         except SandboxError as exc:
@@ -154,13 +155,10 @@ async def observe_container(
             exc.record.fill(last)
         except SandboxError as exc:
             trouble.append(f"Shutdown was not recorded: {exc}")
-        try:
-            gap, late = await sandbox.recorder_gap()
-            trouble.append(gap)
-            if late:  # They can be older than the shutdown.
-                observation.phases.append(Phase(name=rest, network=late, rewrites_checked=True))
-        except SandboxError as exc:
-            trouble.append(f"The network recorder could not be checked: {exc}")
+        gap, late = await sandbox.recorder_gap()
+        trouble.append(gap)
+        if late:  # They can be older than the shutdown.
+            observation.phases.append(Phase(name=rest, network=late, rewrites_checked=True))
         observation.proof["recording"] = " ".join(filter(None, trouble))
         if not sandbox.ipv6:
             observation.limits.append("IPv6 attempts were blocked but not recorded.")

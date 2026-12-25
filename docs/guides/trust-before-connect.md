@@ -178,6 +178,8 @@ pin before you share it.
   clean-up worked. For a remote server the session was still open at the end and its list of
   tools was the same as at the start. Otherwise the
   card says what is missing, suggests no rules and never ends with `no_mismatches_observed`.
+- What an incomplete card shows was really seen, but something can be missing. That it shows
+  nothing of a kind says nothing.
 - The isolation is read back as soon as the server's container exists, before the MCP
   handshake. If the network, mounts, user, capabilities or another setting are not as asked
   for, or can't be read, no tool is called and the server is stopped; if the runtime doesn't
@@ -297,7 +299,7 @@ drifted surface never quietly becomes the next baseline.
 - Only tools declared read-only (plus any `--safe-tool`) can be called. Every
   other tool's behaviour is unobserved.
 - Effects are attributed to the phase in which they appeared. Background
-  activity can land in a neighbouring phase. If the session breaks off, what follows is shown
+  activity can land in a neighbouring phase. If the session breaks off or the server ends by itself, what follows is shown
   as `the rest of the run` and not taken for the shutdown.
 - A file already changed in an earlier phase is reported again when its size
   or modification time moves while the server runs, and reported as deleted

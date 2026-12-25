@@ -924,12 +924,14 @@ class Sandbox:
 
         Returns what is wrong with it, and the attempts that no snapshot has reported.
         """
-        await self.docker("stop", "--time", "5", self.sink_id)
-        logs = await self.docker("logs", self.sink_id)
-        output = logs.stdout.decode("utf-8", "replace")
+        stopped = await self._read("stop", "--time", "5", self.sink_id)
+        trouble = "The network recorder could not be stopped. " if stopped is None else ""
+        output = await self._read("logs", self.sink_id)
+        if output is None:
+            return f"{trouble}The network record could not be read at the end.", []
         late, _, _ = parse_sink_log(output, self._seen.last_seq, self._seen.opened)
         gap = sink_log_gap(output) or ("has attempts after the last snapshot" if late else "")
-        return f"The network record {gap}." if gap else "", late
+        return trouble + (f"The network record {gap}." if gap else ""), late
 
     async def _stat(self, paths: list[str]) -> dict[str, str] | None:
         """Size and mtime of paths inside the running server, in bounded batches.

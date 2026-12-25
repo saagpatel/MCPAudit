@@ -395,7 +395,7 @@ case "$1" in
   commit) touch "{log}.image"; [ "{fail}" = commit ] && exit 9; echo sha256:{digest};;
   rm) [ "{fail}" = rm ] && exit 9; rm -f "{log}.made";;
   rmi) [ "{fail}" = rmi ] && exit 9; rm -f "{log}.image";;
-  stop) touch "{log}.stopped";;
+  stop) [ "{fail}" = "stop $4" ] && exit 9; touch "{log}.stopped";;
   volume) [ "{fail}" = volume ] && echo {volume}; echo other;;
   inspect)
     case "$3" in
@@ -598,6 +598,7 @@ LOGS = {
         SINK_LOG[2].replace('"seq": 3', '"seq": 5'),
         SINK_LOG[3].replace('"seq": 4', '"seq": 6').replace('"count": 4', '"count": 6'),
     ],
+    "log after a failed stop": [*SINK_LOG[:3], '{"seq": 4, "kind": "udp", "bytes": 1}'],
     "log with an open connection": [
         *SINK_LOG[:2],
         SINK_LOG[3].replace('"seq": 4', '"seq": 3').replace('"count": 4', '"count": 3'),
@@ -619,6 +620,7 @@ FAIL |= {"exit before the list": "exited", "declared volume": "declared", "volum
 FAIL |= {"unknown volumes": "ps", "not stopped": "kill", "no start": "created"}
 FAIL |= {"named volume": "named", "added capability": "capability", "privileged": "privileged"}
 FAIL |= {"another user": "user", "runtime log": "log", "unconfirmed end": "stop", "other limits": "limits"}
+FAIL |= {"log after a failed stop": f"stop {IDS['sink']}"}
 REASON = {"exit after the calls": "ended by itself", "exit, nothing to call": "ended by itself"}
 REASON |= dict.fromkeys(EARLY[12:14], "Every call returned an error") | {"host mount": "has a mount"}
 REASON |= {"open network": "Network: the runtime reports", "unreadable isolation": "could not be read back"}
@@ -630,6 +632,7 @@ REASON |= {"log with dropped UDP": "0 TCP and 4720 UDP", "log with dropped TCP":
 REASON |= dict.fromkeys(("log without a count", "log with a wrapped count"), "it dropped could not be read")
 REASON |= {"log with a queue": "still waiting", "log with an orphan": "details without their attempt"}
 REASON |= {"log with a connection twice": "a connection twice"}
+REASON |= {"log after a failed stop": "could not be stopped"}
 REASON |= {"log with an open connection": "an attempt without its details"}
 REASON |= {
     "exit before the list": "ended by itself with code 3",
@@ -679,8 +682,10 @@ async def test_only_a_whole_observation_gives_good_news(
     observation, _, _ = await run.observe_container(package, options)
     card = build_card(_resolved(), observation, [], None)
     assert (card.observation.missing == []) == (ending not in EARLY)
-    if ending == "snapshot 2":  # What nobody recorded during the call is not taken for the shutdown.
+    if ending in ("snapshot 2", "exit after the calls", "log after a failed stop"):
+        # What can be older is not taken for the shutdown, and what came late is shown.
         assert observation.phases[-1].name == "the rest of the run"
+        assert bool(observation.phases[-1].network) == (ending == "log after a failed stop")
     assert REASON.get(ending, "") in " ".join(card.observation.missing)
     assert (" kill " in " " + (tmp_path / "calls").read_text().replace("\n", " ")) == (ending in STOPPED)
     assert ("not listed" in str(card.observation.missing)) == (ending in [*EARLY[:3], *STOPPED])
