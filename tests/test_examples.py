@@ -147,7 +147,7 @@ def test_mcp_trust_packet_is_discoverable_and_safe() -> None:
     assert "It has been smoke-checked" in packet
     assert "mcp-audit check" in packet
     assert "connects to nothing" in packet
-    assert "scan" not in packet.split("```bash")[1]
+    assert "mcp-audit scan" not in packet
     assert "--redact" in packet
     assert "maintainers/FIELD-REPORTS.md#minimal-public-example" in packet
     assert "`remote_endpoint` config-health finding" in packet
