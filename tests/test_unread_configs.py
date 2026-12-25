@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_audit import cli
 from mcp_audit.discovery import ConfigParseError, base, discover_all_configs
@@ -149,9 +150,12 @@ def test_one_name_in_two_maps_of_one_file_is_found_twice(home: Path) -> None:
 
 async def test_the_serve_tools_name_what_was_left_out(home: Path) -> None:
     (home / ".cursor").symlink_to(home / "unplugged")
-    text = '{"mcpServers": {"kept": {"command": "x"}, "odd": {"type": "websocket"}}, "a": 1, "a": 2}'
+    text = '{"mcpServers": 1, "mcpServers": {"kept": {"command": "x"}, "odd": {"type": "websocket"}}}'
     (home / ".claude.json").write_text(text)
     app = _build_mcp_server()
+    with pytest.raises(ToolError) as refused:
+        await app.call_tool("check_server", {"name": "kept"})
+    assert str(home / ".cursor" / "mcp.json") in str(refused.value) and "leads nowhere" in str(refused.value)
     result = await app.call_tool("list_discovered_servers", {})
     warnings = result.structured_content["warnings"]
     assert {w["code"] for w in warnings} == {"config_not_audited"} and len(warnings) == 3
@@ -164,3 +168,13 @@ async def test_the_serve_tools_name_what_was_left_out(home: Path) -> None:
     assert "duplicate" in str(warnings) and "leads nowhere" in str(warnings)
     assert "Entry 'odd' is left out" in result.content[1].text
     assert [entry["name"] for entry in json.loads(result.structured_content["result"])] == ["kept"]
+
+
+async def test_a_repeated_key_elsewhere_hides_no_server(home: Path) -> None:
+    (home / ".claude.json").write_text('{"a": 1, "a": 2, "mcpServers": {"kept": {"command": "x"}}}')
+    app = _build_mcp_server()
+    assert not (await app.call_tool("list_discovered_servers", {})).structured_content["warnings"]
+    await app.call_tool("check_server", {"name": "kept"})
+    for compatible in (True, False):
+        sources = review_sources(include_discovered=True, scan_compatible=compatible)
+        assert [error.finding_type for error in sources.errors] == ["duplicate_config_key"]

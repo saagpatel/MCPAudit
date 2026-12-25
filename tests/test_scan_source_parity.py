@@ -179,9 +179,7 @@ def test_translation_matches_library_discovery_report_and_exit(shape: str, tmp_p
     expected = oracle.redacted(identifiers=True)
     actual, exit_code = _check(_translation(args))
     assert _server_set(actual) == _server_set(expected)
-    # Each of the three definitions of "twice" is found.
-    found = len(expected_names) + (2 if shape == "vscode-overlap" else 0)
-    assert actual.servers_discovered == expected.servers_discovered == found
+    assert actual.servers_discovered == expected.servers_discovered == len(expected_names)
     assert _stable(actual) == _stable(expected)
     assert exit_code == expected_exit == (2 if shape == "vscode-malformed-mcp" else 0)
     if shape == "vscode-malformed-mcp":

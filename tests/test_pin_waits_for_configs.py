@@ -63,6 +63,7 @@ def _refused(home: Path, *action: str) -> str:
     before = (home / "pins.yaml").read_bytes()
     code, out, err = _pin(home, *action)
     assert code == 1 and not out and "No pins were changed" in err
+    assert "delete" not in err and "hold {}" not in err
     assert (home / "pins.yaml").read_bytes() == before
     assert not (home / "connected").exists(), "it connected to a server before it refused"
     assert not any(option in err for option in ("--config-only", "--pin-file"))
@@ -103,6 +104,63 @@ def test_an_extra_config_must_be_readable_too(home: Path, action: list[str]) -> 
     assert "not found" in _refused(home, *action, "--config", str(extra))
     extra.write_text('{"token": "made-up-password"')
     assert "made-up-password" not in _refused(home, *action, "--config", str(extra))
+
+
+OUTSIDE = {
+    "settings.json": '{"editor.fontSize": 12, "mcp": {"inputs": [], "inputs": []}, "editor.fontSize": 13}',
+    ".vscode/mcp.json": '{"servers": {}, "inputs": [{"id": 1, "id": 2}]}',
+    ".claude.json": '{"tips": 1, "tips": 2, "projects": {"/p": {"history": 1, "history": 2}}, '
+    '"mcpServers": {"kept": {"command": "x"}}}',
+    ".cursor/mcp.json": '{"servers": 1, "servers": 2, "mcpServers": {}}',
+}
+INSIDE = {
+    "settings.json": '{"mcp": {"servers": {}}, "mcp": {}}',
+    ".vscode/mcp.json": '{"servers": {"a": {"command": "x", "env": {"K": "1", "K": "2"}}}}',
+    ".claude.json": '{"projects": {"/p": {"mcpServers": {"kept": {"command": "y"}}}, "/p": {}}}',
+    ".cursor/mcp.json": '{"mcpServers": {"a": {"command": "x"}, "a": {"command": "y"}}}',
+}
+
+
+@pytest.mark.parametrize("inside", [False, True])
+@pytest.mark.parametrize("file", OUTSIDE)
+def test_only_a_key_repeated_in_a_server_map_or_on_its_way_refuses(
+    home: Path, file: str, inside: bool
+) -> None:
+    path = _vscode_settings(home) if file == "settings.json" else home / file
+    path.parent.mkdir(exist_ok=True)
+    path.write_text((INSIDE if inside else OUTSIDE)[file])
+    for action in REFUSED:
+        if inside:
+            assert path.name in _refused(home, *action)
+        else:
+            assert _pin(home, *action)[0] == 0
+
+
+def test_an_empty_config_is_read_once_it_holds_what_the_message_says(home: Path) -> None:
+    _config(home, "")
+    said = '{"mcpServers": {}}'
+    assert said in _refused(home)
+    _config(home, said)
+    assert _pin(home)[0] == 0
+    _config(home, "{broken")
+    assert said not in _refused(home), "a config with contents must not be replaced"
+
+
+def test_an_empty_config_option_is_not_no_option(home: Path) -> None:
+    before = (home / "pins.yaml").read_bytes()
+    code, _, err = _pin(home, "--clear-stale", "--apply", "--config", "")
+    assert code == 2 and "--config needs a path" in err and (home / "pins.yaml").read_bytes() == before
+
+
+def test_one_definition_in_two_maps_of_one_file_is_pinned(home: Path) -> None:
+    (home / ".vscode").mkdir()
+    entry = {"command": "x", "env": {"K": "1"}}
+    maps = {"mcpServers": {"twice": entry}, "servers": {"twice": entry}}
+    (home / ".vscode" / "mcp.json").write_text(json.dumps(maps))
+    assert _pin(home)[0] == 0 and "twice" in PinStore(path=home / "pins.yaml").pinned_servers()
+    maps["servers"] = {"twice": entry | {"env": {"K": "2"}}}
+    (home / ".vscode" / "mcp.json").write_text(json.dumps(maps))
+    assert "multiple discovered MCP configs" in _pin(home)[1]
 
 
 @pytest.mark.parametrize("extra", [False, True])

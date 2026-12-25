@@ -18,6 +18,7 @@ from rich.text import Text
 from mcp_audit.canonical import compact_json_bytes
 from mcp_audit.confighealth import duplicate_server_config_counts
 from mcp_audit.discovery import ConfigParseError, discover_all_configs
+from mcp_audit.discovery._config import may_hide_servers
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import (
     AuditReport,
@@ -171,6 +172,8 @@ def pin_command(
     config_only: bool,
 ) -> None:
     """Pin tool schemas for drift detection on subsequent scans."""
+    if extra_config == "":  # such as an unset shell variable
+        raise click.UsageError("--config needs a path. No pins were changed.")
     if config_only and not extra_config:
         raise click.UsageError("--config-only requires --config.")
 
@@ -680,11 +683,13 @@ def _duplicate_server_names(audits: list[ServerAudit]) -> set[str]:
 def _refuse_unread(problems: list[str]) -> None:
     """Stop if a config was not read in full: another server of the same name may be missing here."""
     if problems:
+        empty = any(problem.endswith(": empty config file") for problem in problems)
+        advice = ' An empty config is read once it holds {"mcpServers": {}}.' if empty else ""
         text = "\n  ".join(terminal_safe(redact_text(problem)).plain for problem in problems)
         raise click.ClickException(
             "Not every config was read in full, so it is not known which servers there are. "
             f"No pins were changed.\n  {text}\n"
-            "Repair this first. A config that is not needed can hold {} or be deleted."
+            f"Repair this first.{advice}"
         )
 
 
@@ -709,7 +714,11 @@ def _read_configs(
             servers.extend(_parse_extra_config(Path(extra_config), errors))
         except ValueError as exc:
             raise _config_error(exc) from exc
-    unread = [error for error in errors if error.finding_type in _UNREAD_FINDINGS]
+    unread = [
+        error
+        for error in errors
+        if error.finding_type in _UNREAD_FINDINGS and may_hide_servers(error.finding_type, error.reason)
+    ]
     _refuse_unread([f"{error.path}: {error.reason}" for error in unread])
     names = {error.server_name for error in errors if error.finding_type == "malformed_server_entry"}
     return servers, errors, {name for name in names if name is not None}

@@ -1941,7 +1941,9 @@ that are unreadable, non-regular, invalid, or contain wrong-typed server maps;
 HIGH `malformed_server_entry` for rejected individual entries (with
 `server_name` when available); and HIGH `duplicate_config_key` when object
 keys repeat at any depth. Duplicate-key details give the count and explain
-that the last values are retained; earlier definitions were not audited.
+that the last values are retained; earlier definitions were not audited, or
+none of the keys is in a server map or on the way to one.
+An entry repeated unchanged in a second server map of one file is one server.
 Valid sibling entries remain in the scan when individual entries are malformed.
 In-memory config-only scans retain the same parsing diagnostics and coverage as
 file-based scans, including partial coverage for malformed entries and duplicate keys.
