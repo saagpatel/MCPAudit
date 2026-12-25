@@ -135,26 +135,3 @@ def parse_server_map(
             parse_errors,
         )
     return results
-
-
-def parse_server_maps(
-    maps: list[tuple[Any, str]],
-    config_path: str,
-    client: ClientType,
-    parse_errors: list[ConfigParseError] | None = None,
-) -> list[ServerConfig]:
-    """Parse the server maps of one file, each with its pointer.
-
-    An entry that says the same as one of that name in an earlier map is the same server.
-    """
-    seen: dict[str, list[object]] = {}
-    results: list[ServerConfig] = []
-    for servers, pointer in maps:
-        for server in parse_server_map(servers, config_path, client, parse_errors, map_pointer=pointer):
-            # Empty fields and a type that is the default say nothing. Values of env and the like do.
-            stated = {field: value for field, value in servers[server.name].items() if value}
-            definition = stated | {"type": server.transport}
-            if definition not in seen.setdefault(server.name, []):
-                seen[server.name].append(definition)
-                results.append(server)
-    return results

@@ -1687,8 +1687,8 @@ supported throughout 3.x and in 4.0 because notices print it; see the
 [static scan migration guide](guides/scan-migration.md). Subject to the source
 limits above, it preserves every Claude Code project scope, excludes Cursor's
 project file, includes cwd `.mcp.json` and `.vscode/mcp.json`, and deduplicates
-servers by `(name, client, config path, project path, place in the file)`. A
-malformed Claude Code sibling project loses the whole file. A file with no server map is accepted
+servers by `(name, client, config path, project path)`. A malformed Claude Code
+sibling project loses the whole file. A file with no server map is accepted
 empty, avoiding a new config-health finding or policy failure. For VS Code,
 entry diagnostics from earlier maps are collected before a malformed `mcp`
 section discards the file, matching library discovery. Plain `check` retains
@@ -1943,8 +1943,7 @@ HIGH `malformed_server_entry` for rejected individual entries (with
 keys repeat at any depth. Duplicate-key details give the count and explain
 that the last values are retained; earlier definitions were not audited, or
 none of the keys is in a server map or on the way to one.
-An entry that says the same in a second server map of one file is one server. A `null`
-server map, and only comments in a Cursor or VS Code file, count as no servers.
+A `null` server map, and only comments in a Cursor or VS Code file, count as no servers.
 Valid sibling entries remain in the scan when individual entries are malformed.
 In-memory config-only scans retain the same parsing diagnostics and coverage as
 file-based scans, including partial coverage for malformed entries and duplicate keys.
