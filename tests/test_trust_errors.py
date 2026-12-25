@@ -160,7 +160,11 @@ async def test_a_client_that_disappears_still_gives_a_card(tmp_path: Path, gone_
     options = TrustOptions(sandbox=SandboxConfig(binary=str(client)))
     observation, _, _ = await run.observe_container(package, options)
     assert observation.error is not None and "docker could not be started" in observation.error
-    assert any("Cleaning up failed" in limit for limit in observation.limits)
+    if gone_after == "version":
+        assert observation.limits == ["Nothing was installed or started."]
+    else:
+        assert observation.limits[0].startswith("Install was tried in a separate container")
+        assert any("Cleaning up failed" in limit for limit in observation.limits)
     assert str(tmp_path) not in observation.model_dump_json()
 
 
@@ -171,20 +175,25 @@ async def test_a_client_that_disappears_still_gives_a_card(tmp_path: Path, gone_
         ("Error: x: image not known", []),
         ("daemon says no", ["-server-", "-run:"]),
         ("dial unix /x/docker.sock: connect: no such file or directory", ["-server-", "-run:"]),
+        (f"No such container: password = '{SECRET}\n{PASSWORD}'\ndaemon says no", ["-server-", "-run:"]),
+        ("daemon says no " + "x" * MAX_ERROR_BYTES, ["-server-", "-run:"]),
     ],
 )
 async def test_a_refused_clean_up_is_named_piece_by_piece(
     tmp_path: Path, answer: str, left: list[str]
 ) -> None:
     client = tmp_path / "docker"
-    client.write_text(f"#!/bin/sh\necho {answer!r} >&2\nexit 1\n")
+    (tmp_path / "answer").write_text(answer)
+    client.write_text(f"#!/bin/sh\ncat {tmp_path}/answer >&2\nexit 1\n")
     client.chmod(0o755)
     notes: list[str] = []
     sandbox = Sandbox(SandboxConfig(binary=str(client)), notes.append)
     sandbox.started = sandbox._image_made = True
     await sandbox.__aexit__()
     assert len(notes) == len(left)
-    assert all(piece in note and answer in note for piece, note in zip(left, notes, strict=True))
+    assert all(piece in note for piece, note in zip(left, notes, strict=True))
+    assert not any(word in note for word in (SECRET, PASSWORD) for note in notes)
+    assert all((WITHHELD if len(answer) > MAX_ERROR_BYTES else answer[-9:]) in note for note in notes)
 
 
 @pytest.mark.parametrize("failing", ["commit", "run"])
@@ -261,6 +270,17 @@ async def test_a_client_that_stops_early_leaves_a_card_and_no_image(tmp_path: Pa
         observation, _, _ = await run.observe_container(package, options)
         assert observation.error is not None and failing in observation.error
         assert (tmp_path / "calls").read_text().split()[-2:] == ["rm", "rmi"]
+
+
+async def test_a_credential_in_the_clients_name_or_version_is_hidden(tmp_path: Path) -> None:
+    client = tmp_path / SECRET
+    client.write_text(f'#!/bin/sh\n[ "$1" = version ] && echo "1.0-{SECRET} linux/any" && exit 0\nexit 9\n')
+    client.chmod(0o755)
+    package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
+    options = TrustOptions(sandbox=SandboxConfig(binary=str(client)))
+    observation, _, _ = await run.observe_container(package, options)
+    assert observation.error is not None and observation.runtime is not None
+    assert SECRET not in observation.model_dump_json()
 
 
 async def test_nothing_is_said_to_have_run_when_nothing_did(tmp_path: Path) -> None:

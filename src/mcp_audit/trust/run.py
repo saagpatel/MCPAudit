@@ -104,7 +104,8 @@ async def observe_container(
             await sandbox.start_sink()
         except SandboxError as exc:
             observation.error = str(exc)
-            observation.limits.insert(0, install if sandbox.started else "Nothing was installed or started.")
+            tried = install.replace("Install ran", "Install was tried", 1)
+            observation.limits.insert(0, tried if sandbox.started else "Nothing was installed or started.")
             return observation, tools, command
 
         async def attest() -> None:

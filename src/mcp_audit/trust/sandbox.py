@@ -325,7 +325,7 @@ class Sandbox:
         self.config = config
         self.note = note  # Takes what has to be said about the clean-up.
         # Messages and cards never show where it is installed.
-        self.name = Path(config.binary).name
+        self.name = redact_text(Path(config.binary).name)
         resolved = shutil.which(config.binary)
         if resolved is None:
             raise RuntimeUnavailable(f"{self.name} is not installed or not on PATH.")
@@ -345,13 +345,14 @@ class Sandbox:
     async def docker(
         self, *args: str, input: bytes | None = None, timeout: float = 60.0, check: bool = True
     ) -> subprocess.CompletedProcess[bytes]:
-        self.started = self.started or args[0] == "run"
+        before, self.started = self.started, self.started or args[0] == "run"
         try:
             with anyio.fail_after(timeout):
                 result = await anyio.run_process([self.binary, *args], input=input, check=False, env=self.env)
         except TimeoutError:
             raise SandboxError(f"{self.name} {args[0]} timed out after {timeout:.0f}s.") from None
         except OSError as exc:
+            self.started = before
             raise SandboxError(f"{self.name} could not be started ({type(exc).__name__}).") from None
         except ExceptionGroup:  # It ended before it had read its input.
             raise SandboxError(f"{self.name} {args[0]} stopped too early.") from None
@@ -374,7 +375,7 @@ class Sandbox:
         found = next(filter(None, map(_RUNTIME_LINE.fullmatch, lines)), None)
         if found is None:
             raise RuntimeUnavailable(f"{self.name} did not report its version and platform.")
-        self.runtime = f"{self.name} {found[0]}"
+        self.runtime = f"{self.name} {redact_text(found[0])}"
         if found["os"] != "linux":
             raise RuntimeUnavailable(f"Linux containers are required; the runtime reports {found['os']}.")
         return self
@@ -390,10 +391,10 @@ class Sandbox:
         """Remove what was made. A failure goes into the card, because a lost card helps nobody."""
         try:
             result = await self.docker(verb, "-f", *names, check=False, timeout=60)
-            lines = [line for line in result.stderr.splitlines() if not _ALREADY_GONE.search(line)]
-            if result.returncode == 0 or (result.stderr.strip() and not lines):
+            lines = [line for line in result.stderr.splitlines() if line.strip()]
+            if result.returncode == 0 or (lines and all(map(_ALREADY_GONE.search, lines))):
                 return
-            reason = error_tail(b"\n".join(lines), 3) or f"exit code {result.returncode}"
+            reason = error_tail(result.stderr, 3) or f"exit code {result.returncode}"
         except SandboxError as error:
             reason = str(error)
         self.note(f"Cleaning up failed, so some of these can be left: {', '.join(names)}. {reason}")
