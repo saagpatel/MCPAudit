@@ -100,6 +100,7 @@ PROXY_NAMES = tuple(
 )
 _NO_PROXY_ENV = tuple(arg for name in PROXY_NAMES for arg in ("--env", f"{name}="))
 _NO_PROXY_BUILD_ARGS = tuple(arg for name in PROXY_NAMES for arg in ("--build-arg", f"{name}="))
+_NO_LOG = ("--log-driver", "none")  # It could keep what a tool returned.
 
 
 class RuntimeUnavailable(RuntimeError):
@@ -403,13 +404,15 @@ class Sandbox:
         if resolved is None:
             raise RuntimeUnavailable(f"{self.name} is not installed or not on PATH.")
         self.binary = resolved
-        self.env = runtime_env()
+        # Attestations would give the recorder's image a new id in every build.
+        self.env = runtime_env() | {"BUILDX_NO_DEFAULT_ATTESTATIONS": "1"}
         run_id = secrets.token_hex(4)
         self.sink = f"mcp-audit-trust-sink-{run_id}"
         self.server = f"mcp-audit-trust-server-{run_id}"
         self.installer = f"mcp-audit-trust-install-{run_id}"
         # Only what carries this label is ever removed: a name could belong to someone else.
         self.label = f"{RUN_LABEL}={secrets.token_hex(16)}"
+        self.labels = ("--label", LABEL, "--label", self.label)
         self.sink_id = self.server_id = ""  # As the runtime returned them.
         self.install_ran = False
         self.stopped_early = False  # Because the server's isolation was not confirmed.
@@ -464,10 +467,8 @@ class Sandbox:
                     left.append("volumes of these containers")
                 else:
                     left += [f"volume {volume}" for volume in sorted(volumes & there)]
-        text = (
-            f"Cleaning up failed, so these can be left: {', '.join(left)}. All but volumes carry the label "
-        )
-        self.cleaned_up(f"{text}{self.label}." if left else "")
+        text = f"Cleaning up failed, so these can be left: {', '.join(left)}. "
+        self.cleaned_up(f"{text}All but volumes carry the label {self.label}." if left else "")
 
     async def _volumes(self, *listing: str) -> set[str] | None:
         """The volumes a listing names, or None without a usable answer."""
@@ -503,9 +504,7 @@ class Sandbox:
     def _refused(self, result: subprocess.CompletedProcess[bytes], name: str) -> None:
         """Say so if a name was taken. The client's sentence is only looked for, not shown."""
         if result.returncode == 125 and b"is already in use by container" in result.stderr:
-            raise SandboxError(
-                f"There already is a container {name}. It is not of this run and was left alone."
-            )
+            raise SandboxError(f"There already is a container {name}, not of this run. It was left alone.")
 
     async def prepare(self, package: PackageRef) -> Prepared:
         """Install the package into a fresh container and commit it as the run image."""
@@ -530,12 +529,8 @@ class Sandbox:
             "run",
             "--name",
             self.installer,
-            "--label",
-            LABEL,
-            "--label",
-            self.label,
-            "--log-driver",
-            "none",
+            *self.labels,
+            *_NO_LOG,
             "--cap-drop",
             "ALL",
             "--cap-add",
@@ -630,14 +625,11 @@ class Sandbox:
         image = built.stdout.decode("utf-8", "replace").strip()
         if built.returncode != 0:
             there = await self.docker("image", "inspect", base, check=False)
-            raise SandboxError(
-                f"The recorder's image could not be built (exit code {built.returncode}). "
-                + (
-                    f"Its base image {base} is there, but the first build also has to download packages."
-                    if there.returncode == 0
-                    else f"Its base image {base} was not found and could not be pulled."
-                )
-            )
+            state = "was not found and could not be pulled"
+            if there.returncode == 0:
+                state = "is there, but the first build also has to download packages"
+            code = f"exit code {built.returncode}"
+            raise SandboxError(f"The recorder could not be built ({code}). Its base image {base} {state}.")
         if _ID.fullmatch(image) is None:
             raise SandboxError("The runtime returned no id for the recorder's image.")
         self._started = True
@@ -646,10 +638,7 @@ class Sandbox:
             "--detach",
             "--name",
             self.sink,
-            "--label",
-            LABEL,
-            "--label",
-            self.label,
+            *self.labels,
             "--network",
             "none",
             "--cap-drop",
@@ -698,12 +687,8 @@ class Sandbox:
             "--interactive",
             "--name",
             self.server,
-            "--label",
-            LABEL,
-            "--label",
-            self.label,
-            "--log-driver",
-            "none",
+            *self.labels,
+            *_NO_LOG,
             "--network",
             f"container:{self.sink_id}",
             "--cap-drop",
@@ -857,10 +842,7 @@ class Sandbox:
             logs.stdout.decode("utf-8", "replace"), self._seen.last_seq, self._seen.opened
         )
         return PhaseRecord(
-            changes=new[:MAX_CHANGES],
-            truncated=truncated,
-            network=events,
-            rewrites_checked=complete,
+            changes=new[:MAX_CHANGES], truncated=truncated, network=events, rewrites_checked=complete
         )
 
     async def _is_link(self, path: str) -> bool:

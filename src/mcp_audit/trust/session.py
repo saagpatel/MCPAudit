@@ -52,8 +52,8 @@ _COMBINATORS = ("$ref", "allOf", "anyOf", "oneOf", "not", "if")
 Snapshot = Callable[[], Awaitable["PhaseRecord"]]
 
 
-class DuplicateToolName(Exception):
-    """Two tools of one name: neither a call, a rule nor a pin could tell them apart."""
+class UnsoundList(Exception):
+    """A list of tools with one name twice, or one that changed: no call, rule or pin can rest on it."""
 
 
 class _Unsynthesizable(Exception):
@@ -226,16 +226,21 @@ async def _tools(client: Client, **asked: Any) -> ListToolsResult:
         raise
 
 
+async def _listed(client: Client, observation: Observation, **asked: Any) -> list[ToolInfo]:
+    listed = [convert_tool(t) for t in await _list_all(partial(_tools, client, **asked), "tools")]
+    if len({tool.name for tool in listed}) < len(listed):
+        observation.limits.append("The server lists a tool name twice, so nothing it lists was used.")
+        raise UnsoundList
+    return listed
+
+
 async def _inspect(client: Client, observation: Observation, tools: list[ToolInfo]) -> None:
     """Fill the caller's list, so that a failure after the listing doesn't lose the tools."""
     session = observe_session(client)
     observation.protocol_version = session.negotiated_version
     observation.protocol_era = session.era
     observation.server_info = session.server_info
-    listed = [convert_tool(t) for t in await _list_all(partial(_tools, client), "tools")]
-    if len({tool.name for tool in listed}) < len(listed):
-        observation.limits.append("The server lists a tool name twice, so nothing it lists was used.")
-        raise DuplicateToolName
+    listed = await _listed(client, observation)
     observation.tools = [summarize_tool(t) for t in listed]
     tools.extend(listed)
     observation.tools_listed = True
@@ -397,11 +402,17 @@ async def observe_remote(
                 ) as client,
             ):
                 await _inspect(client, observation, tools)
-                await _tools(client, cache_mode="bypass")
+                last = await _listed(client, observation, cache_mode="bypass")
+                if {tool.name: tool for tool in last} != {tool.name: tool for tool in tools}:
+                    observation.proof["running"] = "The list of tools changed during the run."
+                    raise UnsoundList
                 observation.proof["running"] = ""  # The session was still open at the end.
         observation.status = "complete"
     except Exception as exc:  # noqa: BLE001 - recorded on the card
         leaves = _leaves(exc)
+        if any(isinstance(leaf, UnsoundList) for leaf in leaves):
+            observation.tools, observation.tools_listed = [], False
+            tools.clear()
         codes = sorted({str(code) for e in leaves if isinstance(code := _status_code(e), int)})
         observation.status = "partial" if observation.tools_listed else "failed"
         observation.error = (

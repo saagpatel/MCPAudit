@@ -49,10 +49,8 @@ def _outputs(folders: list[Path], pin: Path | None) -> tuple[Path, Path, Path]:
     """
     for folder in folders:
         if folder.is_symlink():
-            name = strip_controls(str(folder))
-            raise click.BadParameter(
-                f"The folder {name} is a link, so nothing is written there.", param_hint="--out"
-            )
+            text = f"The folder {strip_controls(str(folder))} is a link, so nothing is written there."
+            raise click.BadParameter(text, param_hint="--out")
     card_file, page_file, pin_file = (folders[-1] / name for name in ("card.json", "card.html", "pin.json"))
     if pin is not None:
         if pin_file.exists() and pin_file.samefile(pin):
@@ -63,11 +61,11 @@ def _outputs(folders: list[Path], pin: Path | None) -> tuple[Path, Path, Path]:
 
 
 def _put(path: Path, text: str) -> None:
-    """Replace a file by a new one. A link in its place goes away, and what it leads to stays as it is."""
+    """Replace a file, or the link in its place, by a new file that only its owner can read."""
     temporary = path.with_name(f".{path.name}.{secrets.token_hex(16)}")
-    file = open(temporary, "x", encoding="utf-8")  # noqa: SIM115 - closed below, before it is moved
+    opened = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with file:
+        with open(opened, "w", encoding="utf-8") as file:
             file.write(text)
         os.replace(temporary, path)
     except BaseException:
@@ -143,8 +141,8 @@ def trust(
     drift checks.
 
     Exit codes: 0 no mismatches observed, 1 review or do not install,
-    3 incomplete, or no container runtime for a package (remote URLs need none),
-    130 stopped with Ctrl-C.
+    2 an argument, the pin or the output folder is refused, 3 incomplete, or no container
+    runtime for a package (remote URLs need none), 130 stopped with Ctrl-C.
     """
     try:
         checked = parse_target(target)
@@ -161,7 +159,7 @@ def trust(
             previous = TrustPin.model_validate_json(pin_path.read_text(encoding="utf-8"))
         except (OSError, ValidationError, ValueError) as exc:
             raise click.BadParameter(
-                f"Not a trust pin of the current format ({type(exc).__name__}). "
+                f"Not a sound trust pin of the current format ({type(exc).__name__}). "
                 "Run once without --pin to make a new one.",
                 param_hint="--pin",
             ) from None

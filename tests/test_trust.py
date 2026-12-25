@@ -32,11 +32,10 @@ from mcp_audit.trust.models import (
     Proof,
     Resolution,
     ToolSummary,
+    VerdictCard,
 )
 from mcp_audit.trust.render import html, terminal
-from mcp_audit.trust.resolve import (
-    Resolver,
-)
+from mcp_audit.trust.resolve import Resolver
 from mcp_audit.trust.run import TrustResult, synthetic_env
 from mcp_audit.trust.sandbox import (
     RuntimeUnavailable,
@@ -421,7 +420,7 @@ def test_cli_writes_card_html_and_pin(monkeypatch: pytest.MonkeyPatch, tmp_path:
     out = tmp_path / "out"
     result = CliRunner().invoke(trust, [NAME, "--out", str(out), "--json"])
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["schema"] == "mcp-audit.trust-card/1"
+    assert json.loads(result.output)["schema"] == "mcp-audit.trust-card/2"
     assert sorted(p.name for p in out.iterdir()) == ["card.html", "card.json", "pin.json"]
     assert json.loads((out / "pin.json").read_text())["tools"][0]["name"] == "list_notes"
 
@@ -920,9 +919,15 @@ async def test_a_list_of_changes_that_cannot_be_read_is_no_record(monkeypatch: p
         await sandbox.snapshot()
 
 
-def test_a_card_keeps_the_shape_of_its_format() -> None:
+def test_a_card_of_another_format_is_refused() -> None:
     card = build_card(resolution(), observation([Phase(name="startup")]), [], None)
-    assert json.loads(card.model_dump_json(by_alias=True))["observation"]["phases"][0]["arguments"] is None
+    text = card.model_dump_json(by_alias=True)
+    assert (
+        VerdictCard.model_validate_json(text) == card
+        and "arguments" not in card.observation.phases[0].model_dump()
+    )
+    with pytest.raises(ValueError, match="mcp-audit.trust-card/2"):
+        VerdictCard.model_validate_json(text.replace("trust-card/2", "trust-card/1"))
 
 
 def test_shutdown_egress_wording() -> None:

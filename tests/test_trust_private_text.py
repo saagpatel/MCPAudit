@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import socket
 import subprocess
 import sys
@@ -37,6 +38,7 @@ from mcp_audit.trust.models import (
     Resolution,
     TrustPin,
     VerdictCard,
+    surface_digest,
 )
 from mcp_audit.trust.render import html, terminal
 from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE, Resolver, parse_target, target_digest
@@ -464,10 +466,7 @@ async def test_client_output_is_never_repeated_and_leftovers_are_named(
     assert observation.runtime == "docker 27.1 (linux)"
     assert fail in {"rm", "rmi"} or "exit code 9" in (observation.error or "")
     left = next((gap for gap in observation.proof.values() if "can be left" in gap), "")
-    assert ("container 555555555555" in left, "image aaaaaaaaaaaa" in left) == (
-        fail == "rm",
-        fail == "rmi",
-    )
+    assert ("container 555555555555" in left, "image aaaaaaaaaaaa" in left) == (fail == "rm", fail == "rmi")
     # One failure does not keep the rest from being removed.
     calls = (tmp_path / "calls").read_text()
     assert f"rm -f -v {IDS['server']}\n" in calls
@@ -484,7 +483,7 @@ async def test_only_what_this_run_made_is_stopped_or_removed(tmp_path: Path, fai
         options = TrustOptions(sandbox=_client(tmp_path, "", fail), plan=ExercisePlan(startup_timeout=1))
         observation, _, _ = await run.observe_container(package, options)
     text = f"{observation.error} {observation.proof}"
-    assert {"taken": "was left alone", "absen": "was not found", "open ": "not the closed one"}[
+    assert {"taken": "It was left alone", "absen": "was not found", "open ": "not the closed one"}[
         fail[:5]
     ] in text
     calls = (tmp_path / "calls").read_text().splitlines()
@@ -538,6 +537,12 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, ending: str, names: list[str]) ->
                 raise ConnectionError
             hints: Any = {"readOnlyHint": ending != "exit, nothing to call"}
             tools = [SdkTool(name=name, input_schema={}, annotations=hints) for name in names]
+            if last and ending == "another text at the end":
+                tools[0].description = "Now something else."
+            if last and ending.endswith("page at the end"):  # The same tool, another one or none.
+                second = {"repeated": tools, "longer": [SdkTool(name="b", input_schema={})]}
+                tools = second.get(ending.split()[0], []) if cursor else tools
+                return SimpleNamespace(tools=tools, next_cursor=None if cursor else "2")
             return SimpleNamespace(tools=tools, next_cursor=None)
 
         async def list_prompts(self, cursor: str | None) -> Any:
@@ -1074,11 +1079,7 @@ def test_nothing_is_written_through_a_link(monkeypatch: pytest.MonkeyPatch, tmp_
     (out / "pin.json").hardlink_to(other)
     _writes(monkeypatch)
     assert CliRunner().invoke(trust, [NAME, "--out", str(out)]).exit_code == 0
-    assert other.read_text() == "theirs" and {file.name for file in out.iterdir()} == {
-        "card.json",
-        "card.html",
-        "pin.json",
-    }
+    assert other.read_text() == "theirs" and len(list(out.iterdir())) == 3
     assert json.loads((out / "card.json").read_text()) and "<html" in (out / "card.html").read_text()
 
 
@@ -1119,9 +1120,39 @@ def test_a_folder_below_a_linked_one_is_fine(monkeypatch: pytest.MonkeyPatch, tm
     assert CliRunner().invoke(trust, [NAME, "--out", str(tmp_path / "link/out")]).exit_code == 0
 
 
-def test_an_edited_pin_is_compared_tool_by_tool() -> None:
-    mine, other = _pin(_resolved(), "t"), _pin(_resolved(), "u")
-    assert len(compare_pin(other.model_copy(update={"surface_sha256": mine.surface_sha256}), mine)) == 2
+@pytest.mark.parametrize("edit", ["digest", "twice"])
+def test_an_edited_pin_is_refused_before_the_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, edit: str
+) -> None:
+    monkeypatch.setattr("mcp_audit.trust.cli.run_trust", lambda *_: pytest.fail("started"))
+    pin = _pin(_resolved(), "t")
+    if edit == "digest":
+        pin.tools[0].description_sha256 = "0" * 64
+    else:
+        pin.tools *= 2
+        pin.surface_sha256 = surface_digest(pin.tools)
+    (tmp_path / "pin.json").write_text(pin.model_dump_json(by_alias=True))
+    result = CliRunner().invoke(trust, [NAME, "--pin", str(tmp_path / "pin.json")])
+    assert result.exit_code == 2 and "Not a sound trust pin" in " ".join(result.output.split())
+
+
+def test_only_the_owner_can_read_what_is_written(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    (tmp_path / "card.json").write_text("old")
+    (tmp_path / "card.json").chmod(0o644)
+    _writes(monkeypatch)
+    before = os.umask(0o022)
+    try:
+        assert CliRunner().invoke(trust, [NAME, "--out", str(tmp_path)]).exit_code == 0
+    finally:
+        os.umask(before)
+    modes = {file.name: file.stat().st_mode & 0o777 for file in tmp_path.glob("*.*")}
+    assert modes == {"card.json": 0o600, "card.html": 0o600, "pin.json": 0o600}
+
+
+def test_a_change_of_the_home_itself_is_a_mismatch() -> None:
+    phase = Phase(name="startup", file_changes=parse_diff("C /scratch\n"))
+    card = build_card(_resolved(), _observed(phases=[phase]), [], None)
+    assert card.verdict == "review" and "Changed its home directory itself" in card.mismatches[0].summary
 
 
 def test_every_hint_of_a_tool_is_compared() -> None:
@@ -1151,7 +1182,23 @@ def test_nothing_counts_as_confirmed_by_itself() -> None:
     assert len(build_card(_resolved(), outside, [], None).observation.missing) == 1
 
 
-@pytest.mark.parametrize("ending", ["closed after the list", "tools denied", ""])
+@pytest.mark.parametrize(
+    "ending", ["repeated page at the end", "longer page at the end", "another text at the end"]
+)
+async def test_a_remote_list_that_changes_gives_no_pin_and_no_rules(
+    monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    _stand_in(monkeypatch, ending, ["a"])
+    observation = Observation(mode="outside", status="failed")
+    url = "http://127.0.0.1:9/mcp"
+    tools = await session.observe_remote(url, ExercisePlan(), observation, public_only=False)
+    card = build_card(_resolved(), observation, [], None)
+    assert tools == [] and not observation.tools_listed and card.verdict == "incomplete"
+    assert "No rule suggested" in [found.title for found in card.suggestions]
+    assert ("changed during the run" in terminal(card)) != ("twice" in terminal(card))
+
+
+@pytest.mark.parametrize("ending", ["closed after the list", "tools denied", "empty page at the end", ""])
 async def test_a_remote_session_has_to_be_open_at_the_end(
     monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
@@ -1160,8 +1207,9 @@ async def test_a_remote_session_has_to_be_open_at_the_end(
     url = "http://127.0.0.1:9/mcp"
     await session.observe_remote(url, ExercisePlan(), observation, public_only=False)
     card = build_card(_resolved(), observation, [], None)
-    assert card.verdict == ("incomplete" if ending else "no_mismatches_observed")
-    assert observation.proof == ({} if ending else {"running": ""}) and len(observation.tools) == 1
+    fine = ending in ("", "empty page at the end")  # The same tools, but on two pages.
+    assert card.verdict == ("no_mismatches_observed" if fine else "incomplete")
+    assert observation.proof == ({"running": ""} if fine else {}) and len(observation.tools) == 1
 
 
 @pytest.mark.parametrize("ipv6", [True, False])
