@@ -8,7 +8,6 @@ import secrets
 import warnings
 from contextlib import suppress
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import anyio
 import click
@@ -22,11 +21,10 @@ from mcp_audit.trust.resolve import (
     DEFAULT_REGISTRY_URL,
     Resolver,
     TargetError,
-    canonical_name,
     checked_url,
     default_fetcher,
     parse_target,
-    target_digest,
+    target_key,
 )
 from mcp_audit.trust.run import TrustOptions, run_trust
 from mcp_audit.trust.sandbox import (
@@ -37,8 +35,7 @@ from mcp_audit.trust.sandbox import (
     SandboxConfig,
 )
 from mcp_audit.trust.session import ExercisePlan
-from mcp_audit.trust.shown import shown, without_logs
-from mcp_audit.trust.verdict import key_of
+from mcp_audit.trust.shown import without_logs
 
 EXIT_CODES = {"no_mismatches_observed": 0, "review": 1, "do_not_install": 1, "incomplete": 3}
 
@@ -65,12 +62,13 @@ def _outputs(folders: list[Path], pin: Path | None) -> tuple[Path, Path, Path]:
 RELATIVE = {os.open, os.mkdir, os.rename, os.unlink} <= os.supports_dir_fd
 
 
-def _is_at(opened: int | None, folder: Path) -> bool:
-    """Whether the open output folder still has its name."""
+def _place(folder: Path | int) -> tuple[int, int] | None:
+    """Which folder this is, whatever its name: device and file number, or None if there is none."""
     try:
-        return opened is None or os.path.samestat(os.fstat(opened), folder.stat())
+        found = os.stat(folder)
     except OSError:
-        return False
+        return None
+    return found.st_dev, found.st_ino
 
 
 def _open(folders: list[Path]) -> int | None:
@@ -201,13 +199,10 @@ def trust(
                 param_hint="--pin",
             ) from None
     # The folder depends on the target alone, so the next run finds it again.
-    readable = canonical_name(checked)
-    if checked.kind == "url":
-        readable = urlsplit(readable).hostname or ""
-    folder = f"{key_of(shown(readable))}-{target_digest(checked)[:16]}"
     base = Path("mcp-audit-trust")
-    folders = [out_dir] if out_dir else [base, base / folder]
+    folders = [out_dir] if out_dir else [base, base / target_key(checked)]
     _outputs(folders, pin_path)
+    before = _place(folders[-1])
     options = TrustOptions(
         sandbox=SandboxConfig(
             binary=runtime,
@@ -240,22 +235,24 @@ def trust(
     payload = card.model_dump_json(by_alias=True, indent=2)
     written: list[Path] = []
     failure, refused, moved = None, False, False
+    texts = [payload + "\n", html(card)]
+    if result.pin is not None:
+        texts.append(result.pin.model_dump_json(by_alias=True, indent=2) + "\n")
     try:
         _outputs(folders, pin_path)  # Again, because a link can have changed during the run.
         opened = _open(folders)
         try:
-            card_file, page_file, pin_file = _outputs(folders, pin_path)
-            if not _is_at(opened, folders[-1]):
-                raise click.BadParameter("The output folder was replaced, so nothing is written.")
-            files = {card_file: payload + "\n", page_file: html(card)}
-            if result.pin is not None:
-                files[pin_file] = result.pin.model_dump_json(by_alias=True, indent=2) + "\n"
-            for path, text in files.items():
+            here = _place(folders[-1] if opened is None else opened)
+            before = before or here
+            for path, text in zip(_outputs(folders, pin_path), texts, strict=False):
+                # An open folder stays the same; without one, each file needs a look.
+                if here != before or ((opened is None or not written) and _place(folders[-1]) != here):
+                    raise click.BadParameter("The output folder was replaced. The new one gets no file.")
                 _put(opened, path, text)
                 written.append(path)
         finally:
-            moved = not _is_at(opened, folders[-1])
             if opened is not None:
+                moved = _place(opened) != _place(folders[-1])
                 os.close(opened)
     except click.BadParameter as exc:
         failure, refused = f"Error: {exc.message}", True
@@ -263,16 +260,21 @@ def trust(
         failure = (
             f"Error: Not every file could be written ({type(exc).__name__}). Choose a folder with --out."
         )
+    moved_note = "The output folder was moved during the run, and the files are in it."
     if as_json:
         click.echo(json.dumps(json.loads(payload), indent=2))
-    else:
-        paths = ", ".join(str(path) for path in written) or "nothing"
         if moved and written:
-            paths = "The output folder was moved during the run, and the files are in it."
+            click.echo(moved_note, err=True)
+    else:
+        paths = "not every file" if refused else ", ".join(str(path) for path in written) or "nothing"
+        if moved and written:
+            paths = moved_note
         # An output that is not UTF-8 gets "?" for what it cannot print, never an error.
         encoding = click.get_text_stream("stdout").encoding or "utf-8"
         text = f"{terminal(card)}\n\nWritten: {paths}"
         click.echo(text.encode(encoding, "replace").decode(encoding))
+    if result.pin is None and not moved and (folders[-1] / "pin.json").exists():
+        click.echo("This run made no pin. The pin.json in the folder is from an earlier run.", err=as_json)
     if failure:
         click.echo(failure, err=True)
     if refused:

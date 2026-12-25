@@ -20,7 +20,7 @@ import secrets
 import shutil
 import subprocess
 import tarfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -206,6 +206,15 @@ def runtime_env() -> dict[str, str]:
     return {key: os.environ[key] for key in _PASSTHROUGH_ENV if key in os.environ}
 
 
+def _folders_of(paths: Iterable[str]) -> set[str]:
+    """Every folder above these paths."""
+    found = {"/"}
+    for path in paths:
+        while (path := path.rpartition("/")[0]) and path not in found:
+            found.add(path)
+    return found
+
+
 def parse_diff(output: str) -> list[FileChange]:
     """Parse `docker diff`, dropping directories that only changed because a child did."""
     kinds = {"A": "added", "C": "changed", "D": "deleted"}
@@ -214,10 +223,10 @@ def parse_diff(output: str) -> list[FileChange]:
         code, _, path = line.partition(" ")
         if code in kinds and path.startswith("/"):
             entries.append((posixpath.normpath(path), kinds[code]))
-    paths = {path for path, _ in entries}
+    folders = _folders_of(path for path, _ in entries)
     result: list[FileChange] = []
     for path, change in entries:
-        if change == "changed" and any(other.startswith(path.rstrip("/") + "/") for other in paths):
+        if change == "changed" and path in folders:
             continue
         result.append(
             FileChange(
@@ -613,7 +622,8 @@ class Sandbox:
             # pip's sentence is only looked for, not shown. npm skips blocked scripts without failing.
             no_wheel = package.registry_type == "pypi" and b"No matching distribution found" in result.stderr
             hint = (
-                " A wheel is missing and source builds are disabled; --allow-install-scripts enables them."
+                " pip found no matching prebuilt package. --allow-install-scripts helps only if this package "
+                "has a source version for this Python."
                 if no_wheel and not self.config.allow_install_scripts
                 else ""
             )
@@ -879,9 +889,10 @@ class Sandbox:
                     )
                 )
         lasting = {c.path for c in new} | {c.path for c in rewritten if not c.entries_only}
+        explained = _folders_of(lasting)
         for change in rewritten:
             # A directory only counts on its own when no child change explains it.
-            if not change.entries_only or not any(p.startswith(change.path + "/") for p in lasting):
+            if not change.entries_only or change.path not in explained:
                 new.append(change)
         new = [
             c.model_copy(update={"link": (stats or {}).get(c.path, "").startswith("symbolic")}) for c in new

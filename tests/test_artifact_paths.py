@@ -99,7 +99,7 @@ def test_watch_outputs_cannot_alias_selected_config(tmp_path: Path, kind: str) -
 
     config, _, _ = _inputs(tmp_path)
     output = _alias(config, tmp_path / "watch-output", kind)
-    with pytest.raises(SystemExit, match="2"):
+    with pytest.raises(click.BadParameter, match="aliases an input file"):
         _validate_watch_outputs(str(output), None, [config])
 
 
