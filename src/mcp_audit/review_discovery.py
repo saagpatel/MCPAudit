@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import os
 import stat
 from dataclasses import dataclass, field
@@ -92,7 +91,7 @@ def _read_bounded(path: Path, *, explicit: bool) -> str:
         content = stream.read(MAX_CONFIG_BYTES + 1)
     if len(content) > MAX_CONFIG_BYTES:
         raise _SourceLimitError(f"config exceeds {MAX_CONFIG_BYTES}-byte limit")
-    text = io.TextIOWrapper(io.BytesIO(content), encoding="utf-8-sig").read()  # line ends as in discovery
+    text = content.decode("utf-8-sig")
     _check_structure(text)
     return text
 

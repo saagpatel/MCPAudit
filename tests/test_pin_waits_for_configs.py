@@ -232,10 +232,7 @@ def test_vscode_settings_say_which_servers_there_are(home: Path, text: str) -> N
     assert removed == ([] if text in ONE else ["gone"])
 
 
-def test_broken_vscode_settings_refuse_and_name_the_line(home: Path) -> None:
-    settings = _vscode_settings()
-    settings.write_text('{\n  // size\n  "editor.fontSize": 12\n  "mcp": {}\n}')
+def test_broken_vscode_settings_refuse_and_get_no_advice(home: Path) -> None:
+    _vscode_settings().write_text("/* not closed")
     err = _refused(home)
-    assert "settings.json" in err and "in line 4" in err and "editor" not in err and "hold" not in err
-    settings.write_text("/* not closed")
-    assert "settings.json" in _refused(home)
+    assert "settings.json" in err and "hold" not in err

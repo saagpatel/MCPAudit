@@ -56,7 +56,6 @@ def _everywhere() -> tuple[list[str], list[tuple[str, ClientType, str]]]:
         ("file as folder", "there is no folder at {}"),
         ("folder", "config path is not a regular file"),
         ("bytes", "unreadable config file: UnicodeDecodeError"),
-        ("old line ends", "invalid JSON: ValueError in line 2"),
         ("locked file", "unreadable config file: PermissionError"),
         ("locked folder", "unreadable config file: PermissionError"),
     ],
@@ -78,7 +77,7 @@ def test_an_unread_config_is_reported_once_and_everywhere_alike(home: Path, kind
     elif kind == "folder":
         config.mkdir()
     elif "link" not in kind and folder.is_dir():
-        config.write_bytes(b"{\r!" if kind == "old line ends" else b"\xff\xfe{}")
+        config.write_bytes(b"\xff\xfe{}")
     if kind.startswith("locked"):
         (folder if "folder" in kind else config).chmod(0)
     found = _everywhere()

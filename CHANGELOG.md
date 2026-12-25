@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`pin` exits 1 while a client config cannot be read in full**, connects to no server and
   changes no pin. This covers `pin`, `--server`, `--refresh`, `--stale` and `--clear-stale`,
   with and without `--apply`. In 4.0.0 they went on with the configs they could read. The
-  message names each config and what is wrong: broken JSON (with its line), an empty file,
+  message names each config and what is wrong: broken JSON, an empty file,
   a key repeated in or on the way to a server map, a locked folder or a file in its place, a dead link.
   `--clear`, `--status` and the key commands still work.
 - **`check` can newly exit 2 under `fail_on.config_health`**: a config behind a link that

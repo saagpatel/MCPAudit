@@ -1,7 +1,6 @@
 """Shared config decoding and value-free diagnostics."""
 
 import json
-import re
 import stat
 from collections.abc import Iterable
 from pathlib import Path
@@ -103,11 +102,8 @@ def decode_config(
             data = json.loads(text, object_pairs_hook=pairs_hook)
     except (ValueError, RecursionError) as exc:
         # Parser exceptions can quote credential-bearing input; retain only
-        # their type and the line, never the source excerpt.
-        line = re.match(r"<string>:(\d+) ", str(exc))  # as json5 words it
-        number = line[1] if line else getattr(exc, "lineno", None)
-        where = f" in line {number}" if number else ""
-        raise ConfigParseError(source, client, f"invalid JSON: {type(exc).__name__}{where}") from exc
+        # their type, never the source excerpt.
+        raise ConfigParseError(source, client, f"invalid JSON: {type(exc).__name__}") from exc
     if not isinstance(data, dict):
         raise ConfigParseError(source, client, "top-level structure is not an object")
     if duplicates:
