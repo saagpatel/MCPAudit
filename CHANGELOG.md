@@ -15,8 +15,8 @@ Eight lookup tools of `mcp-audit serve` connect to your MCP servers only when a
 call says `connect=true`. Up to 3.0.0 every call connected to the
 workstation-scope servers it covered. This is why the version is 4.0.0.
 
-**What an agent sees less of.** It gets no error, but usually fewer findings and
-lower scores. Every result but the provenance one carries a `static_result`
+**What an agent sees less of.** This change gives no error, but usually fewer
+findings and lower scores. Every result but the provenance one carries a `static_result`
 warning that says what is missing. An empty list with that warning means "not checked", not "clean".
 
 | Tool | What a call without `connect=true` leaves out |
@@ -45,6 +45,15 @@ before. Report fields, exit codes and `schema_version` do not change.
   see it and can pass where they failed before. Set `fail_on.config_health: high` to
   fail on rejected entries. `fail_on.coverage: true` also catches them, but fails
   every static run.
+  Accepted values are `stdio`, `http`, `streamable-http` and `sse`, spelled exactly
+  so; leaving `type` out still works. While a rejected entry is in a config,
+  `check --connect --server` exits 1 and the `serve` tool `check_server` returns an
+  error, for every server that discovery covers, not only the rejected one. `pin`,
+  `list_discovered_servers` and the `get_*_findings` tools leave the entry out
+  without a warning. Run `mcp-audit check` to find such entries, then correct their
+  `type`.
+- Detectors find more in this release, so a policy on injection, SSRF, egress or
+  severity can newly fail on an unchanged server.
 - `mcp-audit trust` and `check --canary-observe` are experimental. Their output,
   rules and flags may change in a minor release.
 
