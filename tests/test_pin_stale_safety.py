@@ -93,7 +93,7 @@ def test_a_config_that_cannot_be_opened_refuses(home: Path, monkeypatch: pytest.
             code, _, err = _pin(home, "--clear-stale", "--apply")
         finally:
             (home / ".cursor").chmod(0o700)
-        assert code == 1 and "cannot be opened" in err
+        assert code == 1 and "unreadable config file: PermissionError" in err and "mcp.json" in err
     if (home / ".cursor").exists():
         (home / ".cursor").rmdir()
     (home / ".cursor").symlink_to(home / "unplugged" / "cursor")

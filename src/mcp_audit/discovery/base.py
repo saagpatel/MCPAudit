@@ -49,6 +49,21 @@ class ConfigParseError(Exception):
         super().__init__(f"could not parse {client.value} config {path}: {reason}")
 
 
+def _present(path: Path) -> bool:
+    """Whether something is there. A location that may not be looked at counts as present.
+
+    ``Path.exists()`` raises for it up to Python 3.13 and says False from 3.14 on.
+    Reading it then records why it cannot be read.
+    """
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass
+    return True
+
+
 class ConfigDiscoverer(ABC):
     """Base class for per-client MCP config discoverers."""
 
@@ -88,7 +103,7 @@ class ConfigDiscoverer(ABC):
             return []
         results: list[ServerConfig] = []
         for path in paths:
-            if path.exists():
+            if _present(path):
                 if config_paths is not None:
                     config_paths.append(path)
                 try:

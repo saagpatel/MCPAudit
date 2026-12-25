@@ -143,6 +143,10 @@ before. Report fields, exit codes and `schema_version` do not change.
   exit code 1, and change nothing, while a config cannot be read in full.
   `--clear-stale --apply` copies the pin file first, and its JSON has a new
   `backup_file`. `--clear-stale` with `--config-only` is refused.
+- `discover`, `pin` and the other commands that read configs through discovery report a
+  config in a folder that may not be opened as unreadable, as `check` already did.
+  Before, they stopped with a traceback on Python 3.11 to 3.13 and passed over it
+  without a word on 3.14.
 - `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as
   they already do for two valid entries, so the shared pin is not overwritten.
 - Checks that never ran stay `not_run` when a config could not be parsed.

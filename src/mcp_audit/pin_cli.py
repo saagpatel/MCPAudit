@@ -1070,8 +1070,8 @@ def _unreachable_configs() -> list[str]:
                     if os.path.islink(part) and not os.path.exists(part):
                         problems.append(f"{path}: link leads nowhere ({part})")
                         break
-            except OSError as exc:
-                problems.append(f"{path}: cannot be opened ({type(exc).__name__})")
+            except OSError:
+                pass  # discovery reports a location that exists but cannot be read
     return problems
 
 
