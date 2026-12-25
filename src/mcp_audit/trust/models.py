@@ -182,13 +182,22 @@ class VerdictCard(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class PinnedHints(BaseModel):
+    """What a tool declares about itself. Each one is required, so that no change can go unseen."""
+
+    readOnlyHint: bool | None  # noqa: N815 - the names of the protocol
+    destructiveHint: bool | None  # noqa: N815
+    idempotentHint: bool | None  # noqa: N815
+    openWorldHint: bool | None  # noqa: N815
+
+
 class PinnedTool(BaseModel):
     name: str
     name_sha256: str
     description: str | None = None
     description_sha256: str
     input_schema_sha256: str
-    annotations: dict[str, bool | None] = Field(default_factory=dict)
+    annotations: PinnedHints
 
 
 class TrustPin(BaseModel):

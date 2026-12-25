@@ -85,7 +85,9 @@ inputs are the target you name and public registry metadata.
    synthetic inputs, and only required fields are filled. `--safe-tool NAME`
    waives only the `readOnlyHint` requirement for that tool; a destructive hint,
    the vetoes, an unsuitable input schema and the call budget still apply.
-   Results, the inputs and the server's error output are not stored.
+   MCPAudit keeps neither the results, the inputs nor the server's error output. The
+   containers of the install and the server run without a log of the container runtime
+   (`--log-driver none`); only the recorder has one.
 5. **Record.** After startup, after each call and after shutdown it records:
    - **File writes**, from `docker diff` against the freshly installed image.
    - **Network attempts**, from a sinkhole that owns the server's network
@@ -174,16 +176,20 @@ pin before you share it.
   server listed its tools, answered every call and still ran at the end, and recording and
   clean-up worked. For a remote server the session was still open at the end. Otherwise the
   card says what is missing, suggests no rules and never ends with `no_mismatches_observed`.
-- If the runtime reports another network than the closed one, the server is stopped at
-  once. This is read as soon as the container exists, before the MCP handshake, but the
-  server can have run for a moment.
+- The isolation is read back as soon as the server's container exists, before the MCP
+  handshake. If the network, mounts, user, capabilities or another setting are not as asked
+  for, or can't be read, the server is stopped and no tool is called. It can have run for a
+  moment. Only volumes that the image itself declares don't stop it.
+  Of the recorder only the network is read back, and of the install container nothing.
+- The end counts as observed only if the runtime confirms that the server has exited.
 - "Nothing else was recorded" means just that. What the recorder can't see is named under
   [Limits](#limits).
 - A text that leaves out hosts or paths says how many, and `card.json` has them. It keeps
   up to 200 file changes per phase, mismatches first, and says how many it leaves out. All
   of them are judged before that. With more than 20,000 in a phase the run is incomplete.
 - A server that declares no tools and has none can still be a whole observation.
-- If the tools match the pin passed with `--pin`, a line under the claims says so.
+- If names, descriptions, input schemas and hints of the tools match the pin passed with
+  `--pin`, a line under the claims says so.
 - A call that returned an error was answered, but doesn't count as exercised. If every
   call returned an error, the observation is not whole.
 - If the server didn't list its tools or lists a tool name twice, there is no pin.
@@ -268,7 +274,8 @@ cp ./mcp-audit-trust/server-*/pin.json ./server.pin.json
 mcp-audit trust io.github.owner/server --pin ./server.pin.json
 ```
 
-The file passed to `--pin` is never overwritten. If it is the `pin.json` in the
+The file passed to `--pin` is never overwritten. If a card would replace it, also through a
+link, the command ends with 2 before anything starts. If it is the `pin.json` in the
 output directory, the new surface is written to `pin.new.json` instead, so a
 drifted surface never quietly becomes the next baseline.
 
@@ -311,6 +318,8 @@ drifted surface never quietly becomes the next baseline.
 Each run tries to remove its containers and its run image, also after Ctrl-C. If that
 fails, the card names what can be left; after Ctrl-C there is no card. A step that was cut
 off by a time limit can still finish in the runtime later.
+It removes only what carries the label of this one run, by the id that the runtime reports.
+If a container of the same name already exists, it is left alone and the run ends.
 Volumes that an image declares are removed with their container. They carry no label.
 The base images and the small sinkhole image stay cached. Everything else the
 command creates carries the label `io.mcp-audit.trust=1`, so leftovers from

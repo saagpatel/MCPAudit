@@ -227,7 +227,7 @@ def test_real_addresses_are_accepted(host: str) -> None:
         ({"version": "1.0.0\ud800"}, "metadata could not be read"),
         ({"bin": {"a\ud800": "x"}}, "metadata could not be read"),
         ({"version": SECRET}, "no exact version"),
-        ({"version": "1.0.0+build.5"}, "docker run failed"),
+        ({"version": "1.0.0+build.5"}, "recorder could not be started"),
     ],
 )
 async def test_malformed_installed_metadata_still_gives_a_card(
@@ -238,7 +238,8 @@ async def test_malformed_installed_metadata_still_gives_a_card(
     client = tmp_path / "docker"
     client.write_text(
         '#!/bin/sh\n[ "$2" = --detach ] && exit 1\n'
-        f'case "$1" in version) echo "1 linux/any";; run) cat {tmp_path}/meta;; esac\n'
+        f'case "$1" in version) echo "1 linux/any";; run) cat {tmp_path}/meta;;'
+        f" commit) echo {'a' * 64};; esac\n"
     )
     client.chmod(0o755)
     package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")

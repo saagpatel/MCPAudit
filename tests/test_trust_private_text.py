@@ -374,31 +374,55 @@ echo "$@" >> "{log}"
 echo "{private}" >&2
 case "$1" in
   version) echo "{private}"; echo "27.1 linux/arm64";;
-  run) echo 'MCPAUDIT_META={{"version": "1.0.0", "bin": "cli.js"}}'
-    [ "{fail}" = image ] && echo "Unable to find image 'x' locally" >&2 && exit 125
+  run) [ "{fail}" = image ] && echo "Unable to find image 'x' locally" >&2 && exit 125
+    if [ "{fail}" = "taken $2" ]; then
+      echo 'docker: Error response from daemon: Conflict. The container name "/x" is already in use by' \\
+        'container "{server}". You have to remove (or rename) that container.' >&2; exit 125
+    fi
+    touch "{log}.made"
+    [ "$2" = --detach ] && echo {sink} || echo 'MCPAUDIT_META={{"version": "1.0.0", "bin": "cli.js"}}'
     [ "$2" = "{fail}" ] && exit 9;;
-  ps) [ "{fail}" = ps ] && exit 9; echo {volume};;
+  ps) case "$*" in
+      *Mounts*) [ "{fail}" = ps ] && exit 9; echo {volume};;
+      *name=*) [ "{fail}" = absent ] || echo {server};;
+      *) [ -e "{log}.made" ] && echo {server};;
+    esac;;
+  images) [ -e "{log}.image" ] && echo sha256:{digest};;
+  commit) touch "{log}.image"; [ "{fail}" = commit ] && exit 9; echo sha256:{digest};;
+  rm) [ "{fail}" = rm ] && exit 9; rm -f "{log}.made";;
+  rmi) [ "{fail}" = rmi ] && exit 9; rm -f "{log}.image";;
+  stop) touch "{log}.stopped";;
   volume) [ "{fail}" = volume ] && echo {volume}; echo other;;
-  inspect) case "$3" in
-      *Status*) case "{fail}" in exited) echo exited 3;; created) echo created 127;; *) echo running 0;; esac
-        exit 0;;
+  inspect)
+    case "$3" in
+      *ExitCode*) case "{fail}" in exited) echo exited 3;; created) echo created 127;;
+        *) echo running 0;; esac; exit 0;;
+      *Status*) [ -e "{log}.stopped" ] && [ "{fail}" != stop ] && echo exited || echo running; exit 0;;
+      "{{{{.HostConfig.NetworkMode}}}}") [ "{fail}" = "open sink" ] && echo bridge || echo none; exit 0;;
     esac
-    m='[]'; n="container:mcp-audit-trust-sink-${{4##*-}}"
-    case "{fail}" in mount) m='[{{"Source":"{private}"}}]';; unreadable) exit 9;;
-      bridge|kill) n=bridge;;
+    m='[]'; c='["ALL"]null'; n=container:{sink}; p=false; l=none; u=10001:10001
+    case "{fail}" in unreadable) exit 9;;
+      mount) m='[{{"Type":"bind","Source":"{private}"}}]';;
+      named) m='[{{"Type":"volume","Name":"shared"}}]';;
       declared) m='[{{"Type":"volume","Name":"{volume}","Source":"/var/lib/docker/volumes/{volume}/_data"'
         m="$m"',"Destination":"/data","Driver":"local","Mode":"","RW":true,"Propagation":""}}]';;
+      bridge|kill) n=bridge;;
+      capability) c='["ALL"]["NET_ADMIN"]';;
+      privileged) p=true;;
+      user) u=0;;
+      log) l=json-file;;
     esac
-    echo "$m|[\\"ALL\\"]null|$n|10001:10001|[\\"no-new-privileges\\"]";;
+    printf '%s\\n' "$m" "$c" "$n" "$p" "$l" "$u" '["no-new-privileges"]';;
   logs) cat "{log}.sink";;
   image) [ "{fail}" = image ] && exit 1; echo "{private}@sha256:{digest}";;
-  {fail}) exit 9;;
+  "{fail}") exit 9;;
 esac
 exit 0
 """
 
 
 VOLUME = "0123456789abcdef" * 4
+IDS = {"server": "5" * 64, "sink": "6" * 64}
 SINK_LOG = [
     '{"seq": 1, "kind": "ready"}',
     '{"seq": 2, "kind": "tcp_detail", "conn": 1}',
@@ -410,7 +434,9 @@ SINK_LOG = [
 def _client(tmp_path: Path, private: str, fail: str) -> SandboxConfig:
     client = tmp_path / "docker"
     log = tmp_path / "calls"
-    client.write_text(CLIENT.format(log=log, private=private, fail=fail, digest="a" * 64, volume=VOLUME))
+    client.write_text(
+        CLIENT.format(log=log, private=private, fail=fail, digest="a" * 64, volume=VOLUME, **IDS)
+    )
     client.chmod(0o755)
     (tmp_path / "calls.sink").write_text("\n".join(SINK_LOG))
     return SandboxConfig(binary=str(client))
@@ -435,14 +461,36 @@ async def test_client_output_is_never_repeated_and_leftovers_are_named(
     assert observation.runtime == "docker 27.1 (linux)"
     assert fail in {"rm", "rmi"} or "exit code 9" in (observation.error or "")
     left = next((gap for gap in observation.proof.values() if "can be left" in gap), "")
-    assert ("mcp-audit-trust-install-" in left, "mcp-audit-trust-run:" in left) == (
+    assert ("container 555555555555" in left, "image aaaaaaaaaaaa" in left) == (
         fail == "rm",
         fail == "rmi",
     )
     # One failure does not keep the rest from being removed.
     calls = (tmp_path / "calls").read_text()
-    assert "rm -f -v mcp-audit-trust-install-" in calls
-    assert ("rmi -f mcp-audit-trust-run:" in calls) == (fail != "--name")
+    assert f"rm -f -v {IDS['server']}\n" in calls
+    assert (f"rmi -f --no-prune sha256:{'a' * 64}\n" in calls) == (fail != "--name")
+
+
+@pytest.mark.parametrize(
+    ("fail", "removed"), [("taken --name", 0), ("taken --detach", 2), ("absent", 2), ("open sink", 2)]
+)
+async def test_only_what_this_run_made_is_stopped_or_removed(tmp_path: Path, fail: str, removed: int) -> None:
+    package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("mcp_audit.trust.sandbox.ATTEST_SECONDS", 0)
+        options = TrustOptions(sandbox=_client(tmp_path, "", fail), plan=ExercisePlan(startup_timeout=1))
+        observation, _, _ = await run.observe_container(package, options)
+    text = f"{observation.error} {observation.proof}"
+    assert {"taken": "was left alone", "absen": "was not found", "open ": "not the closed one"}[
+        fail[:5]
+    ] in text
+    calls = (tmp_path / "calls").read_text().splitlines()
+    ours = {f"rm -f -v {IDS['server']}", f"rmi -f --no-prune sha256:{'a' * 64}"}
+    assert {call for call in calls if call.startswith("rm")} == (ours if removed else set())
+    assert not [call for call in calls if call.startswith("kill")]
+    # Each listing asks for the label of this run alone, and every container and image gets it.
+    label = next(word for word in " ".join(calls).split() if word.startswith("io.mcp-audit.trust.run="))
+    assert all(label in call for call in calls if call.startswith(("run", "ps", "images", "commit")))
 
 
 @pytest.mark.parametrize(
@@ -530,13 +578,17 @@ LOGS = {
     "log with a late attempt": [SINK_LOG[0], '{"seq": 2, "kind": "udp"}', SINK_LOG[2]],
 }
 EARLY += [*LOGS, "declared volume", "volume left", "unknown volumes", "not stopped", "no start"]
+EARLY += ["named volume", "added capability", "privileged", "another user", "runtime log", "unconfirmed end"]
+STOPPED = ["host mount", "open network", "unreadable isolation", "not stopped", *EARLY[-6:-1]]
 FAIL = {"install failed": "--name", "clean-up failed": "rm", "host mount": "mount", "open network": "bridge"}
 FAIL |= {"unreadable isolation": "unreadable"} | dict.fromkeys(EARLY[10:12], "exited")
 FAIL |= {"exit before the list": "exited", "declared volume": "declared", "volume left": "volume"}
 FAIL |= {"unknown volumes": "ps", "not stopped": "kill", "no start": "created"}
+FAIL |= {"named volume": "named", "added capability": "capability", "privileged": "privileged"}
+FAIL |= {"another user": "user", "runtime log": "log", "unconfirmed end": "stop"}
 REASON = {"exit after the calls": "ended by itself", "exit, nothing to call": "ended by itself"}
 REASON |= dict.fromkeys(EARLY[12:14], "Every call returned an error") | {"host mount": "Host mounts:"}
-REASON |= {"open network": "The server was stopped", "unreadable isolation": "could not be read back"}
+REASON |= {"open network": "Network: the runtime reports", "unreadable isolation": "could not be read back"}
 REASON |= {"log with a gap": "misses a line", "log with a broken line": "has an unreadable line"}
 REASON |= {"log with a lost attempt": "lost an attempt"}
 REASON |= {"log without an end": "has no proper end", "log with a wrong count": "has no proper end"}
@@ -549,8 +601,10 @@ REASON |= {
     "no start": "not be started (exit code 127)",
 }
 REASON |= {"declared volume": "volumes of its own, and writes into them are not recorded"}
-REASON |= {"volume left": f"can be left: volume {VOLUME}, volume", "unknown volumes": "volumes of mcp-audit"}
-REASON |= {"not stopped": "could not be stopped at once"}
+REASON |= {"volume left": f"can be left: volume {VOLUME}. All", "unknown volumes": "volumes of these"}
+REASON |= {"not stopped": "did not confirm that the server was stopped", "another user": "User: the"}
+REASON |= {"named volume": "Host mounts:", "added capability": "Capabilities:", "privileged": "Privileged:"}
+REASON |= {"runtime log": "Runtime log:", "unconfirmed end": "did not confirm that the server had ended"}
 REASON |= {"exit at the first call": "no usable answer: a, b"}
 
 
@@ -560,7 +614,8 @@ async def test_only_a_whole_observation_gives_good_news(
 ) -> None:
     taken: list[int] = []
 
-    async def nothing(*_: Any) -> None: ...
+    async def sink(sandbox: Sandbox) -> None:
+        sandbox.sink_id = IDS["sink"]
 
     async def snapshot(_: Sandbox) -> PhaseRecord:
         taken.append(1)
@@ -571,7 +626,7 @@ async def test_only_a_whole_observation_gives_good_news(
     monkeypatch.setattr("mcp_audit.trust.sandbox.ATTEST_SECONDS", 0)
     monkeypatch.setattr(run, "ENDING_SECONDS", 0.3)
     _stand_in(monkeypatch, ending, ["a", "b"])
-    for name, stand_in in (("start_sink", nothing), ("stop_server", nothing), ("snapshot", snapshot)):
+    for name, stand_in in (("start_sink", sink), ("snapshot", snapshot)):
         monkeypatch.setattr(Sandbox, name, stand_in)
     plan = ExercisePlan(startup_timeout=1, call_timeout=0.01, settle_seconds=0)
     options = TrustOptions(sandbox=_client(tmp_path, "", FAIL.get(ending, "none")), plan=plan)
@@ -582,12 +637,8 @@ async def test_only_a_whole_observation_gives_good_news(
     card = build_card(_resolved(), observation, [], None)
     assert (card.observation.missing == []) == (ending not in EARLY)
     assert REASON.get(ending, "") in " ".join(card.observation.missing)
-    assert (" kill " in " " + (tmp_path / "calls").read_text().replace("\n", " ")) == (
-        ending in ("open network", "not stopped")
-    )
-    assert ("not listed" in str(card.observation.missing)) == (
-        ending in [*EARLY[:3], "open network", "not stopped"]
-    )
+    assert (" kill " in " " + (tmp_path / "calls").read_text().replace("\n", " ")) == (ending in STOPPED)
+    assert ("not listed" in str(card.observation.missing)) == (ending in [*EARLY[:3], *STOPPED])
     if card.observation.missing:
         assert card.verdict == "incomplete"
         assert [found.title for found in card.suggestions] == ["Pinned launch entry", "No rule suggested"]
@@ -730,8 +781,9 @@ async def test_the_isolation_is_checked_before_the_handshake() -> None:
 
 async def test_isolation_facts_are_our_own_words(tmp_path: Path, home: str) -> None:
     async with Sandbox(_client(tmp_path, home, "mount")) as sandbox:
+        sandbox.sink_id = IDS["sink"]
         facts, doubts = await sandbox.attest()
-    assert doubts == "Host mounts: the runtime reports something else than was asked for."
+    assert doubts.startswith("Host mounts: the runtime reports something else than was asked for. The server")
     assert facts[0] == "Capabilities: all dropped, none added." and home not in str(facts)
 
 
@@ -908,6 +960,42 @@ async def test_a_matching_pin_leaves_a_line(monkeypatch: pytest.MonkeyPatch) -> 
         False,
         True,
     )
+
+
+@pytest.mark.parametrize("kind", ["same", "hard link", "symbolic link", "other case", "new pin"])
+def test_the_pin_that_is_read_is_never_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str
+) -> None:
+    monkeypatch.setattr("mcp_audit.trust.cli.run_trust", lambda *_: pytest.fail("started"))
+    pin, card = tmp_path / "baseline", tmp_path / "card.json"
+    if kind == "same":
+        pin = card
+    elif kind == "other case":
+        pin = tmp_path / "CARD.JSON"
+    text = _pin(_resolved(), "t").model_dump_json(by_alias=True)
+    pin.write_text(text)
+    if kind == "hard link":
+        (tmp_path / "card.html").hardlink_to(pin)
+    elif kind == "symbolic link":
+        card.symlink_to(pin)
+    elif kind == "new pin":  # The name that the new surface gets if pin.json is the one that is read.
+        (tmp_path / "pin.json").symlink_to(pin)
+        (tmp_path / "pin.new.json").hardlink_to(pin)
+    elif kind == "other case" and not card.exists():
+        pytest.skip("this file system tells upper and lower case apart")
+    result = CliRunner().invoke(trust, [NAME, "--out", str(tmp_path), "--pin", str(pin)])
+    assert result.exit_code == 2 and "aliases an input" in " ".join(result.output.replace("│", " ").split())
+    assert pin.read_text() == text
+
+
+def test_every_hint_of_a_tool_is_compared() -> None:
+    def pin(**hints: bool) -> TrustPin:
+        tool = ToolInfo(name="t", annotations=ToolAnnotations.model_validate(hints))
+        return build_pin(_resolved(), _observed(), [tool])
+
+    for hint in ("read_only_hint", "destructive_hint", "idempotent_hint", "open_world_hint"):
+        found = compare_pin(pin(), pin(**{hint: True}))
+        assert [drift.summary for drift in found] == ["Annotations changed since the pin."]
 
 
 def test_ctrl_c_has_an_exit_code_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:

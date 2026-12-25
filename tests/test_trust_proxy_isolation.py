@@ -46,6 +46,10 @@ if args[0] == "build":
     sys.stdin.buffer.read()
 elif args[0] == "version":
     print("1 linux/any")
+elif args[0] == "commit" or "--detach" in args:
+    print("a" * 64)
+elif args[0] == "inspect":
+    print("none")
 elif args[0] == "run":
     print('MCPAUDIT_META={"version": "1.0.0", "bin": "cli.js"}')
 elif args[0] == "logs":

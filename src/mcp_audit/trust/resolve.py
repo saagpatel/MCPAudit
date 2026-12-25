@@ -125,6 +125,10 @@ def parse_target(raw: str) -> Target:
     return Target(kind, name, version or None)
 
 
+def target_digest(target: Target) -> str:
+    return sha256(f"{target.kind} {canonical_name(target)}".encode()).hexdigest()
+
+
 def canonical_name(target: Target) -> str:
     """One spelling per target. The version is left out: another one is what drift is about."""
     if target.kind == "url":
@@ -409,10 +413,9 @@ class Resolver:
 
     def resolve(self, raw: str) -> Resolution:
         target = parse_target(raw)
-        digest = sha256(f"{target.kind} {canonical_name(target)}".encode()).hexdigest()
         # A name such as password-store before "==" would read as the label of a credential.
         typed = raw.replace("==", "@") if target.kind == "pypi" else raw
-        resolution = Resolution(input=typed, kind=target.kind, target_sha256=digest)
+        resolution = Resolution(input=typed, kind=target.kind, target_sha256=target_digest(target))
         try:
             self._resolve(resolution, target)
         except Unusable as exc:
@@ -673,19 +676,20 @@ class Resolver:
             if not cursor:
                 break
         # In a fixed order: the registry's own order must not decide the result.
-        listing: list[dict[str, Any]] = []
+        listing: list[tuple[dict[str, Any], list[str]]] = []
         unsure = bool(cursor)
         for entry in sorted(entries, key=lambda entry: str(entry["server"]["name"])):
             server = entry["server"]
             remotes = [r for r in (_remote(raw) for raw in _list(server.get("remotes"))) if r is not None]
-            listed = any(_normal_url(r.url) == wanted for r in remotes)
+            types = [r.type for r in remotes if _normal_url(r.url) == wanted]
+            listed = bool(types)
             if not namespace_covers(server["name"], host):
                 # Anyone can list any URL; only an entry whose verified namespace owns the
                 # host speaks for it.
                 outsiders += listed
             elif listed:
                 _check(_Answer, entry, "The registry's entry for this address")
-                listing.append(entry)
+                listing.append((entry, types))
             else:
                 try:
                     _check(_Answer, entry, "")
@@ -694,9 +698,12 @@ class Resolver:
         status: CheckStatus = "info"
         summary = f"No registry entry under {namespace} lists this remote"
         if listing:
-            for found in reversed(listing):  # So the status kept is that of the entry applied below.
+            for found, _ in reversed(listing):  # So the status kept is that of the entry applied below.
                 _status_checks(resolution, found, check_latest=False)
-            self._apply_server_json(resolution, listing[0]["server"])
+            entry, types = listing[0]
+            self._apply_server_json(resolution, entry["server"])
+            if resolution.remote is not None and resolution.remote.type not in types:
+                resolution.remote.type = types[0]
             status, summary = "pass", f"Registry entry {resolution.server_name} lists this remote"
         elif outsiders:
             status = "warn"

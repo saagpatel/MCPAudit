@@ -11,6 +11,7 @@ import anyio
 import click
 from pydantic import ValidationError
 
+from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.trust.models import TrustPin
 from mcp_audit.trust.render import html, terminal
 from mcp_audit.trust.resolve import (
@@ -21,6 +22,7 @@ from mcp_audit.trust.resolve import (
     checked_url,
     default_fetcher,
     parse_target,
+    target_digest,
 )
 from mcp_audit.trust.run import TrustOptions, run_trust
 from mcp_audit.trust.sandbox import (
@@ -35,6 +37,18 @@ from mcp_audit.trust.shown import shown, without_logs
 from mcp_audit.trust.verdict import key_of
 
 EXIT_CODES = {"no_mismatches_observed": 0, "review": 1, "do_not_install": 1, "incomplete": 3}
+
+
+def _outputs(directory: Path, pin: Path | None) -> tuple[Path, Path, Path]:
+    """The files this run writes. None of them may be the pin it reads, also not through a link."""
+    pin_file = directory / "pin.json"
+    if pin is not None:
+        if pin_file.exists() and pin_file.samefile(pin):
+            # Never move the baseline: a drifted surface must not become the next anchor.
+            pin_file = directory / "pin.new.json"
+        files = (directory / "card.json", directory / "card.html", pin_file)
+        validate_artifact_paths([("--out", path) for path in files], [pin])
+    return directory / "card.json", directory / "card.html", pin_file
 
 
 @click.command("trust")
@@ -127,6 +141,13 @@ def trust(
                 "Run once without --pin to make a new one.",
                 param_hint="--pin",
             ) from None
+    # The folder depends on the target alone, so the next run finds it again.
+    readable = canonical_name(checked)
+    if checked.kind == "url":
+        readable = urlsplit(readable).hostname or ""
+    folder = f"{key_of(shown(readable))}-{target_digest(checked)[:16]}"
+    directory = out_dir or Path("mcp-audit-trust") / folder
+    card_file, page_file, pin_file = _outputs(directory, pin_path)
     options = TrustOptions(
         sandbox=SandboxConfig(
             binary=runtime,
@@ -156,28 +177,19 @@ def trust(
         )
         raise SystemExit(3) from None
     card = result.card
-    # The folder depends on the target alone, so the next run finds it again.
-    readable = canonical_name(checked)
-    if checked.kind == "url":
-        readable = urlsplit(readable).hostname or ""
-    folder = f"{key_of(shown(readable))}-{card.target.target_sha256[:16]}"
-    directory = out_dir or Path("mcp-audit-trust") / folder
     payload = card.model_dump_json(by_alias=True, indent=2)
     written: list[Path] = []
     failure = None
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        files = {directory / "card.json": payload + "\n", directory / "card.html": html(card)}
+        _outputs(directory, pin_path)  # Again, because a link can have changed during the run.
+        files = {card_file: payload + "\n", page_file: html(card)}
         if result.pin is not None:
-            pin_file = directory / "pin.json"
-            if pin_path is not None and pin_file.resolve() == pin_path.resolve():
-                # Never move the baseline: a drifted surface must not become the next anchor.
-                pin_file = directory / "pin.new.json"
             files[pin_file] = result.pin.model_dump_json(by_alias=True, indent=2) + "\n"
         for path, text in files.items():
             path.write_text(text, encoding="utf-8")
             written.append(path)
-    except OSError as exc:
+    except (OSError, click.BadParameter) as exc:
         failure = (
             f"Error: Not every file could be written ({type(exc).__name__}). Choose a folder with --out."
         )

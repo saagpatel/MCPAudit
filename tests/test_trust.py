@@ -188,18 +188,20 @@ def test_missing_runtime_binary(monkeypatch: pytest.MonkeyPatch) -> None:
         Sandbox(SandboxConfig(binary="no-such-runtime"))
 
 
-def test_server_parameters_have_no_mounts_or_privileges(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_server_parameters_have_no_mounts_privileges_or_log(monkeypatch: pytest.MonkeyPatch) -> None:
     from mcp_audit.trust.sandbox import Prepared
 
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/docker")
     sandbox = Sandbox(SandboxConfig())
+    sandbox.sink_id = "5" * 64
     prepared = Prepared(image="img", base_image="node", base_digest=None, command=["/srv/x"], version="1")
     args = sandbox.server_parameters(prepared, ["--root", "mcpaudit-synthetic"], {"TOKEN": "s"}).args
     joined = " ".join(args)
     assert (
         "--volume" not in args and "-v" not in args and "--mount" not in args and "--privileged" not in args
     )
-    assert f"--network container:{sandbox.sink}" in joined and "--cap-drop ALL" in joined
+    assert f"--network container:{sandbox.sink_id} " in joined and "--log-driver none" in joined
+    assert f"--label {sandbox.label} " in joined and "--cap-drop ALL" in joined
     assert "--user 10001:10001" in joined and "--env TOKEN=s" in joined
     assert args[-3:] == ["img", "--root", "mcpaudit-synthetic"]
 
@@ -451,7 +453,7 @@ async def test_live_sinkhole_records_and_blocks_egress() -> None:
                 "run",
                 "--rm",
                 "--network",
-                f"container:{sandbox.sink}",
+                f"container:{sandbox.sink_id}",
                 "--cap-drop",
                 "ALL",
                 "--user",
@@ -467,7 +469,7 @@ async def test_live_sinkhole_records_and_blocks_egress() -> None:
             check=False,
         )
         assert result.returncode == 0, result.stderr
-        logs = await sandbox.docker("logs", sandbox.sink)
+        logs = await sandbox.docker("logs", sandbox.sink_id)
         events, _, _ = parse_sink_log(logs.stdout.decode(), 0)
         labels = {e.label() for e in events}
         assert "DNS lookup exfil.example.test" in labels
@@ -919,7 +921,7 @@ async def test_installer_inputs_never_reach_the_run_image_env(monkeypatch: pytes
     meta = 'MCPAUDIT_META={"version": "1.2.3", "bin": "cli.js"}'
     sandbox = fake_sandbox(
         monkeypatch,
-        {"run": [(0, meta)], "commit": [(0, "")], "rm": [(0, "")], "image": [(0, "")]},
+        {"run": [(0, meta)], "commit": [(0, "a" * 64)], "image": [(0, "")]},
     )
     prepared = await sandbox.prepare(PackageRef(registry_type="npm", identifier="notes-mcp", version="1.2.3"))
     assert prepared.command == ["/srv/node_modules/.bin/notes-mcp"] and prepared.version == "1.2.3"
@@ -929,12 +931,17 @@ async def test_installer_inputs_never_reach_the_run_image_env(monkeypatch: pytes
     env = [value for flag, value in zip(install, install[1:], strict=False) if flag == "--env"]
     assert env and all(value.lower().endswith("_proxy=") for value in env)
     assert not any(arg.startswith("MCPAUDIT_") for arg in install)
+    joined = " ".join(install)  # The package's own output can be in it, so the runtime keeps no log.
+    assert "--log-driver none" in joined and f"--label {sandbox.label} " in joined
     assert install[-4:-2] == ("notes-mcp@1.2.3", "notes-mcp")
 
 
-async def test_unparsable_attestation_does_not_fail_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    sandbox = fake_sandbox(monkeypatch, {"inspect": [(0, "unexpected")]})
-    assert await sandbox.attest() == ([], "The isolation settings could not be parsed.")
+async def test_an_unreadable_isolation_stops_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = {"ps": [(0, "a" * 64)], "inspect": [(0, "unexpected")], "kill": [(0, "")]}
+    sandbox = fake_sandbox(monkeypatch, answers)
+    facts, doubts = await sandbox.attest()
+    assert facts == [] and doubts.startswith("The isolation settings could not be read back. The server was")
+    assert sandbox.stopped_early
 
 
 def test_pin_from_another_server_is_not_compared() -> None:

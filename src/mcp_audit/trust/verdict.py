@@ -12,13 +12,14 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from mcp_audit import __version__
-from mcp_audit.models import ToolInfo
+from mcp_audit.models import ToolAnnotations, ToolInfo
 from mcp_audit.trust.models import (
     FileChange,
     Mismatch,
     NetworkEvent,
     Observation,
     Phase,
+    PinnedHints,
     PinnedTool,
     Proof,
     Resolution,
@@ -388,7 +389,7 @@ def _launch(resolution: Resolution, key: str, command: list[str] | None) -> Sugg
             if not entry["env"]:
                 del entry["env"]
     elif resolution.remote is not None:
-        entry = {"type": "http", "url": resolution.remote.url}
+        entry = {"type": "sse" if resolution.remote.type == "sse" else "http", "url": resolution.remote.url}
     else:
         entry = {"note": "nothing runnable was resolved"}
     return Suggestion(
@@ -503,17 +504,22 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
             description=(shown(tool.description or "") if summaries[tool.name] == tool.name else "") or None,
             description_sha256=_digest(tool.description or ""),
             input_schema_sha256=_schema_hash(tool.input_schema or {}),
-            annotations={
-                "readOnlyHint": tool.annotations.read_only_hint if tool.annotations else None,
-                "destructiveHint": tool.annotations.destructive_hint if tool.annotations else None,
-                "openWorldHint": tool.annotations.open_world_hint if tool.annotations else None,
-            },
+            annotations=PinnedHints(
+                readOnlyHint=hints.read_only_hint,
+                destructiveHint=hints.destructive_hint,
+                idempotentHint=hints.idempotent_hint,
+                openWorldHint=hints.open_world_hint,
+            ),
         )
         for tool in sorted(tools, key=lambda t: t.name)
+        for hints in [tool.annotations or ToolAnnotations()]
     ]
     surface = sha256(
         json.dumps(
-            [[t.name_sha256, t.description_sha256, t.input_schema_sha256, t.annotations] for t in pinned],
+            [
+                [t.name_sha256, t.description_sha256, t.input_schema_sha256, t.annotations.model_dump()]
+                for t in pinned
+            ],
             sort_keys=True,
         ).encode()
     ).hexdigest()
