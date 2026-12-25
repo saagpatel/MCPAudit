@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 
 from mcp_audit.discovery._config import read_config
-from mcp_audit.discovery._entry import parse_server_map
+from mcp_audit.discovery._entry import parse_server_map, parse_server_maps
 from mcp_audit.discovery.base import ConfigDiscoverer, ConfigParseError
 from mcp_audit.models import ClientType, ServerConfig
 from mcp_audit.terminal_text import TerminalSafeLogFilter
@@ -23,26 +23,16 @@ def parse_mapping(
     """Extract global and project maps; explicit configs also accept VS Code layouts."""
     if not isinstance(data, dict):
         return []
-    results: list[ServerConfig] = []
-    found = False
     client = ClientType.CLAUDE_CODE
-    for key in ("mcpServers", "servers") if sniff_format else ("mcpServers",):
-        if key in data:
-            found = True
-            results.extend(
-                parse_server_map(data[key], config_path, client, parse_errors, map_pointer=f"/{key}")
-            )
-    if sniff_format and "mcp" in data:
-        section = data["mcp"]
-        if not isinstance(section, dict):
-            raise ConfigParseError(config_path, client, "mcp section is not an object")
-        if "servers" in section:
-            found = True
-            results.extend(
-                parse_server_map(
-                    section["servers"], config_path, client, parse_errors, map_pointer="/mcp/servers"
-                )
-            )
+    keys = ("mcpServers", "servers") if sniff_format else ("mcpServers",)
+    maps = [(data[key], f"/{key}") for key in keys if key in data]
+    section = data.get("mcp", {}) if sniff_format else {}
+    if isinstance(section, dict) and "servers" in section:
+        maps.append((section["servers"], "/mcp/servers"))
+    found = bool(maps)
+    results = parse_server_maps(maps, config_path, client, parse_errors)
+    if not isinstance(section, dict):
+        raise ConfigParseError(config_path, client, "mcp section is not an object")
     if "projects" in data:
         projects = data["projects"]
         if not isinstance(projects, dict):

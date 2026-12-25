@@ -16,8 +16,10 @@ from pydantic import BaseModel
 from rich.console import Console
 
 from mcp_audit.discovery import ConfigParseError, discover_all_configs
+from mcp_audit.discovery._config import may_hide_servers
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import AuditReport, ScanWarning, ServerConfig
+from mcp_audit.redaction import redact_text
 from mcp_audit.report import error_console as _error_console
 from mcp_audit.terminal_text import TerminalSafeLogFilter, terminal_safe
 
@@ -130,7 +132,7 @@ def _warnings(report: AuditReport) -> list[ScanWarning]:
             servers=[finding.server_name] if finding.server_name else [],
         )
         for finding in report.config_health_findings
-        if finding.finding_type in unread
+        if finding.finding_type in unread and may_hide_servers(finding.finding_type, finding.details[0])
     ]
 
 
@@ -228,10 +230,12 @@ def _build_mcp_server() -> Any:
         """
         parse_errors: list[ConfigParseError] = []
         servers = discover_all_configs(None, parse_errors)
-        if parse_errors:
+        unread = [error for error in parse_errors if may_hide_servers(error.finding_type, error.reason)]
+        if unread:
+            named = "; ".join(redact_text(f"{error.path}: {error.reason}") for error in unread)
             raise ToolError(
                 f"Cannot resolve server '{name}': discovery is incomplete "
-                f"({len(parse_errors)} config parse error(s))"
+                f"({len(unread)} config parse error(s)): {named}"
             )
 
         matches = [server for server in servers if server.name == name]

@@ -955,13 +955,14 @@ async def test_check_server_rejects_incomplete_discovery_before_connecting(
 ) -> None:
     from mcp.server.mcpserver.exceptions import ToolError
 
-    errors = [ConfigParseError("/tmp/broken.json", ClientType.CURSOR, "SENSITIVE_CANARY")]
+    errors = [ConfigParseError("/tmp/broken.json", ClientType.CURSOR, "empty; token=SENSITIVE_CANARY")]
     servers = [make_server_config(name="target")] if visible_match else []
     attempts = _record_named_scan(monkeypatch, servers, parse_errors=errors)
 
     with pytest.raises(ToolError, match="discovery is incomplete") as excinfo:
         await _build_mcp_server().call_tool("check_server", {"name": "target", "connect": True})
     assert attempts == []
+    assert "/tmp/broken.json: empty" in str(excinfo.value)
     assert "SENSITIVE_CANARY" not in str(excinfo.value)
 
 

@@ -133,3 +133,24 @@ def parse_server_map(
             parse_errors,
         )
     return results
+
+
+def parse_server_maps(
+    maps: list[tuple[object, str]],
+    config_path: str,
+    client: ClientType,
+    parse_errors: list[ConfigParseError] | None = None,
+) -> list[ServerConfig]:
+    """Parse the server maps of one file, each with its pointer.
+
+    An entry repeated unchanged in a later map is the same server. A different one of that name stays.
+    """
+    seen: dict[object, list[object]] = {}
+    results: list[ServerConfig] = []
+    for servers, pointer in maps:
+        if isinstance(servers, dict):
+            servers = {name: entry for name, entry in servers.items() if entry not in seen.get(name, [])}
+            for name, entry in servers.items():
+                seen.setdefault(name, []).append(entry)
+        results.extend(parse_server_map(servers, config_path, client, parse_errors, map_pointer=pointer))
+    return results

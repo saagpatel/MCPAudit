@@ -9,7 +9,7 @@ from pathlib import Path
 
 from mcp_audit.discovery import _DISCOVERERS
 from mcp_audit.discovery._config import decode_config
-from mcp_audit.discovery._entry import parse_server_map
+from mcp_audit.discovery._entry import parse_server_maps
 from mcp_audit.discovery.base import ConfigParseError, present, unread_reason
 from mcp_audit.discovery.claude_code import parse_mapping
 from mcp_audit.models import ClientType, ScanWarning, ServerConfig
@@ -126,7 +126,6 @@ def _parse_source(
     if explicit or client == ClientType.CLAUDE_CODE:
         servers = parse_mapping(data, str(path), sources.errors, sniff_format=explicit)
     else:
-        servers = []
         maps: list[tuple[object, str]] = []
         keys = ("mcpServers", "servers") if client == ClientType.VSCODE else ("mcpServers",)
         maps.extend((data[key], f"/{key}") for key in keys if key in data)
@@ -145,8 +144,7 @@ def _parse_source(
             and not (client == ClientType.VSCODE and path.name == "settings.json")
         ):
             raise ValueError("unsupported config: no MCP server map")
-        for mapping, pointer in maps:
-            servers.extend(parse_server_map(mapping, str(path), client, sources.errors, map_pointer=pointer))
+        servers = parse_server_maps(maps, str(path), client, sources.errors)
         if invalid_mcp_section:
             # Scan collects entry diagnostics before discarding the whole file.
             raise ValueError("mcp section is not an object")

@@ -221,9 +221,10 @@ mcp-audit pin --clear-stale --apply
 
 Every `pin` action except `--clear`, `--status` and the key commands exits with code 1,
 connects to no server and changes nothing while a config cannot be read in full: broken
-JSON, an empty file, a repeated key, a folder that may not be opened, a link that leads
-nowhere. Repair the named file first; a config that is not needed can hold `{}` or be
-deleted. An empty or comment-only VS Code `settings.json` counts as no servers.
+JSON, an empty file, a key repeated in a server map or on the way to one, a folder that
+may not be opened, a link that leads nowhere. Repair the named file first; an empty config
+is read once it holds `{"mcpServers": {}}`. An empty or comment-only VS Code
+`settings.json` counts as no servers, and other repeated settings do not matter.
 
 A config that is simply missing, such as one on a disk that is not connected, cannot be
 noticed, so look at the list before `--apply`. Servers pinned with `--config FILE` look
