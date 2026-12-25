@@ -706,10 +706,9 @@ def _read_configs(
             problems.append(str(exc))
     # The name of a rejected entry is known, so it takes out only that name.
     problems += [
-        f"{error.path}: {error.reason}"
-        for error in errors
-        if error.finding_type != "malformed_server_entry"
-        and may_hide_servers(error.finding_type, error.reason)
+        f"{e.path}: {e.reason}"
+        for e in errors
+        if e.finding_type != "malformed_server_entry" and may_hide_servers(e.finding_type, e.reason)
     ]
     _refuse_unread(problems)
     names = {error.server_name for error in errors if error.finding_type == "malformed_server_entry"}

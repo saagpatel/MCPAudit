@@ -64,8 +64,7 @@ def parse_server_entry(
     )
     # Empty fields and a type that is the default say nothing.
     stated = {field: value for field, value in entry.items() if value} | {"type": transport.value}
-    text = json.dumps(stated, sort_keys=True, default=str)
-    server._definition = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    server._definition = hashlib.sha256(json.dumps(stated, sort_keys=True, default=str).encode()).hexdigest()
     return server
 
 
