@@ -32,7 +32,14 @@ from mcp_audit.trust.models import (
 from mcp_audit.trust.render import html, terminal
 from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE, Resolver
 from mcp_audit.trust.run import TrustOptions, TrustResult, run_trust
-from mcp_audit.trust.sandbox import PhaseRecord, RuntimeUnavailable, Sandbox, SandboxConfig, parse_sink_log
+from mcp_audit.trust.sandbox import (
+    PhaseRecord,
+    RuntimeUnavailable,
+    Sandbox,
+    SandboxConfig,
+    SandboxError,
+    parse_sink_log,
+)
 from mcp_audit.trust.session import ExercisePlan, summarize_tool
 from mcp_audit.trust.shown import HIDDEN_ARGUMENTS, shown, shown_name, without_logs
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
@@ -333,7 +340,8 @@ def test_an_overlong_or_unfinished_name_is_never_shown_in_part() -> None:
     hello = client_hello(host.decode())
     assert sinkhole_agent.tls_sni(hello) == "overlong-name"
     assert sinkhole_agent.tls_sni(client_hello(SECRET)[:-20]) is None
-    assert sinkhole_agent.parse_question(dns_query(".".join(["x" * 60] * 5)))[0] == "overlong-name"
+    question = sinkhole_agent.parse_question(dns_query(".".join(["x" * 60] * 5)))
+    assert question is not None and question[0] == "overlong-name"
     record = {"kind": "dns", "seq": 1, "name": host.decode()}
     assert parse_sink_log(json.dumps(record), 0)[0][0].host == "overlong-name"
 
@@ -371,7 +379,7 @@ async def test_client_output_is_never_repeated_and_leftovers_are_named(
     if fail in {"rm", "rmi"}:
 
         async def stop(_: Sandbox) -> None:
-            raise run.SandboxError("stopped")
+            raise SandboxError("stopped")
 
         monkeypatch.setattr(Sandbox, "start_sink", stop)
     package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
@@ -494,7 +502,7 @@ async def test_a_session_error_names_only_its_kind(monkeypatch: pytest.MonkeyPat
     script.write_text(f"#!/bin/sh\necho 'password: correcthorse' >&2\necho {SECRET} >&2\nexit 1\n")
     script.chmod(0o755)
     observation = Observation(mode="container", status="failed")
-    params = session.StdioServerParameters(command=str(script))
+    params = StdioServerParameters(command=str(script))
     await session.observe_stdio(params, snapshot, ExercisePlan(startup_timeout=5), observation)
     assert (observation.error or "").startswith("Session failed (")
     assert any("(ValueError)" in limit for limit in observation.limits)
