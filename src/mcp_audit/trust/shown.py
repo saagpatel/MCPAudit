@@ -30,6 +30,7 @@ def shown(text: str) -> str:
 
     Call it on a whole text and cut afterwards: a part can lack the label of a credential.
     """
+    text = text.encode("utf-8", "replace").decode()  # Half a character fits into no output.
     # Colors go before the path is looked for: one could stand inside it.
     text = strip_controls(redact_text(text))
     home = os.path.expanduser("~").rstrip("/\\")
@@ -72,7 +73,7 @@ def _clean(value: Any) -> Any:
     if isinstance(value, str):
         return shown(value)
     if isinstance(value, dict):
-        return {key: _clean(item) for key, item in value.items()}
+        return {_clean(key): _clean(item) for key, item in value.items()}
     return [_clean(item) for item in value] if isinstance(value, list) else value
 
 

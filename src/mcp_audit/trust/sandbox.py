@@ -28,6 +28,7 @@ import anyio
 from mcp.client.stdio import StdioServerParameters
 
 from mcp_audit.trust.models import FileChange, NetworkEvent, PackageRef
+from mcp_audit.trust.shown import shown
 
 DEFAULT_NODE_IMAGE = "node:24-slim"
 DEFAULT_PYTHON_IMAGE = "python:3.13-slim"
@@ -258,7 +259,8 @@ def _host(value: object) -> str | None:
     """Server-controlled names reduced to a hostname alphabet, so they cannot carry
     line breaks or markup into suggestion lines; anything else becomes '?'."""
     text = _text(value)
-    return _NOT_HOSTNAME.sub("?", text.lower()) if text else None
+    # First shown, then reduced: without its "=" a label would no longer mark a credential.
+    return _NOT_HOSTNAME.sub("?", shown(text).lower()) if text else None
 
 
 def choose_command(package: PackageRef, meta: dict[str, object]) -> list[str]:

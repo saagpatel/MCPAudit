@@ -14,7 +14,6 @@ from mcp_audit.trust.models import Check, Observation, PackageRef, Phase, Resolu
 from mcp_audit.trust.resolve import SYNTHETIC_VALUE, Resolver
 from mcp_audit.trust.sandbox import PROXY_NAMES, Sandbox, SandboxConfig, SandboxError
 from mcp_audit.trust.session import NOT_PUBLIC, ExercisePlan, observe_remote, observe_stdio
-from mcp_audit.trust.shown import without_logs
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 
 SINKHOLE_POLICY = (
@@ -156,11 +155,6 @@ def remote_refusal(url: str, user_supplied: bool) -> str | None:
 
 
 async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> TrustResult:
-    with without_logs():
-        return await _run_trust(target, resolver, options)
-
-
-async def _run_trust(target: str, resolver: Resolver, options: TrustOptions) -> TrustResult:
     resolution: Resolution = await anyio.to_thread.run_sync(resolver.resolve, target)
     package = resolution.package
     tools: list[ToolInfo] = []

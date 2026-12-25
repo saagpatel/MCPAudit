@@ -25,7 +25,7 @@ from mcp_audit.trust.models import (
     Verdict,
     VerdictCard,
 )
-from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE, _normal_url
+from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE
 from mcp_audit.trust.sandbox import HOME
 from mcp_audit.trust.shown import cleaned, shown, shown_arguments, shown_name
 
@@ -218,8 +218,12 @@ def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, st
 
 def server_key(resolution: Resolution) -> str:
     base = resolution.server_name or (resolution.package.identifier if resolution.package else "") or "server"
-    key = _KEY.sub("-", base.rsplit("/", 1)[-1])[:64].strip("-")  # Also a folder name.
-    return key or "server"
+    return key_of(base)
+
+
+def key_of(name: str) -> str:
+    """The last part of a name that is already shown, fit for a key or a folder."""
+    return _KEY.sub("-", name.rsplit("/", 1)[-1])[:64].strip("-") or "server"
 
 
 def suggestions(
@@ -371,18 +375,8 @@ def _digest(text: str) -> str:
     return sha256(text.encode("utf-8", "replace")).hexdigest()
 
 
-def _identity(resolution: Resolution) -> str:
-    """Which server a pin is for, from the original data: two shown texts can be the same."""
-    package, remote = resolution.package, resolution.remote
-    if resolution.server_name:
-        return f"name {resolution.server_name}"
-    if package is not None:
-        return f"package {package.registry_type}:{package.identifier}"
-    return f"address {(_normal_url(remote.url) or remote.url) if remote else resolution.input}"
-
-
 def build_pin(resolution: Resolution, observation: Observation, tools: list[ToolInfo]) -> TrustPin:
-    identity, resolution, observation = _identity(resolution), cleaned(resolution), cleaned(observation)
+    resolution, observation = cleaned(resolution), cleaned(observation)
     summaries = {tool.name: shown_name("tool", tool.name) for tool in tools}
     pinned = [
         PinnedTool(
@@ -409,7 +403,7 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
     return TrustPin(
         created_at=utc_now(),
         target=resolution.input,
-        server_sha256=_digest(identity),
+        target_sha256=resolution.target_sha256,
         server_name=resolution.server_name,
         package=f"{package.registry_type}:{package.identifier}" if package else None,
         version=package.version if package else resolution.server_version,
@@ -425,12 +419,12 @@ def _by_name(tools: dict[str, PinnedTool], digests: Set[str]) -> list[PinnedTool
 
 def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
     """Drift between an earlier pin and this run's surface."""
-    if previous.server_sha256 != current.server_sha256:
+    if previous.target_sha256 != current.target_sha256:
         return [
             Mismatch(
                 severity="info",
                 rule="TBC-PIN-OTHER-SERVER",
-                summary="The --pin file is for another server; drift was not compared.",
+                summary="The --pin file is for another target; drift was not compared.",
             )
         ]
     if previous.surface_sha256 == current.surface_sha256:
@@ -484,6 +478,8 @@ def build_card(
         package.launch_arguments = shown_arguments(published.launch_arguments, LAUNCH_PLACEHOLDER)
     found = mismatches(resolution, observation, [cleaned(entry) for entry in drift])
     verdict, headline = decide(observation, found)
+    if verdict == "incomplete" and any(check.id == "metadata.unusable" for check in resolution.checks):
+        headline = "Incomplete: a registry lookup gave nothing usable, so nothing was installed or contacted."
     return VerdictCard(
         generated_at=utc_now(),
         mcp_audit_version=__version__,

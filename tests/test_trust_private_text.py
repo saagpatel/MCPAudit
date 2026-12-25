@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,7 @@ from mcp_audit.trust.models import (
 from mcp_audit.trust.render import html, terminal
 from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE, Resolver
 from mcp_audit.trust.run import TrustOptions, TrustResult, run_trust
-from mcp_audit.trust.sandbox import RuntimeUnavailable, Sandbox, SandboxConfig
+from mcp_audit.trust.sandbox import RuntimeUnavailable, Sandbox, SandboxConfig, parse_sink_log
 from mcp_audit.trust.session import ExercisePlan, summarize_tool
 from mcp_audit.trust.shown import HIDDEN_ARGUMENTS, shown, shown_name, without_logs
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
@@ -95,7 +96,7 @@ def test_no_field_of_a_card_or_a_pin_shows_private_text(home: str) -> None:
         ToolInfo(name="t", description=private),
         phases=[Phase(name="startup", error=private, file_changes=[change])],
         error=private,
-        server_info={"name": private},
+        server_info={"name": private, private: "half \ud800"},
         prompts=[private],
         limits=[private],
     )
@@ -186,6 +187,98 @@ def test_a_pin_of_the_earlier_format_is_refused_with_a_way_out(
     (tmp_path / "pin.json").write_text(json.dumps(pin))
     result = CliRunner().invoke(trust, [NAME, "--pin", str(tmp_path / "pin.json")])
     assert result.exit_code == 2 and "make a new one" in " ".join(result.output.replace("│", " ").split())
+
+
+# Folders and output ------------------------------------------------------------------
+
+
+async def _seen_from_outside(_: str, __: Any, observation: Observation, **___: Any) -> list[ToolInfo]:
+    observation.status, observation.tools_listed = "complete", True
+    return [ToolInfo(name="t", description="\U0001f600")]
+
+
+def _run(monkeypatch: pytest.MonkeyPatch, target: str, answer: Any, charset: str = "utf-8") -> Any:
+    monkeypatch.setattr(run, "observe_remote", _seen_from_outside)
+    fetch = FakeFetch({} if answer is None else {f"{REGISTRY}/": answer})
+    monkeypatch.setattr("mcp_audit.trust.cli.default_fetcher", lambda _: fetch)
+    return CliRunner(charset=charset).invoke(trust, [target, "--registry-url", REGISTRY])
+
+
+def test_every_target_has_one_folder_of_its_own(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    url, page = "https://mcp.example.com/a", {"servers": []}
+    entry = {"server": {"name": "com.example/x", "remotes": [{"url": url}]}}
+    folders: list[set[str]] = []
+    for target, answer in (
+        ("a.b/server", None),
+        ("c.d/server", None),
+        (f"https://mcp.example.com/{SECRET}", page),
+        (url, page),
+        # The same target again: spelled differently, listed now, and in an outage.
+        ("https://MCP.example.com:443/a", {"servers": [entry]}),
+        (url, 500),
+        ("registry:a.b/server@1.0.0", None),
+    ):
+        _run(monkeypatch, target, answer)
+        folders.append({path.name for path in (tmp_path / "mcp-audit-trust").iterdir()})
+    assert [len(found) for found in folders] == [1, 2, 3, 4, 4, 4, 4]
+    assert all(name.startswith(("server-", "mcp-example-com-")) for name in folders[-1])
+
+
+def test_an_output_without_unicode_still_shows_the_verdict(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    url = "https://mcp.example.com/a"
+    server = {"name": "com.example/x", "description": "\U0001f600", "remotes": [{"url": url}]}
+    result = _run(monkeypatch, url, {"servers": [{"server": server}]}, "cp1252")
+    assert result.exit_code == 0 and "description: ?" in result.stdout
+
+
+def test_a_failed_lookup_is_named_in_the_headline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    # A search that answers 404 says nothing about the address, so it counts as failed too.
+    for answer in (500, None):
+        result = _run(monkeypatch, "https://mcp.example.com/a", answer)
+        assert result.exit_code == 3 and "a registry lookup gave nothing usable" in result.stdout
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_each_entry_that_lists_an_address_is_named_with_its_status(reverse: bool) -> None:
+    url, official = "https://mcp.example.com/a", "io.modelcontextprotocol.registry/official"
+    entries = [
+        {"server": {"name": f"com.example/{name}", "remotes": [{"url": url}]}, "_meta": {official: meta}}
+        for name, meta in (("new", {"status": "active"}), ("old", {"status": "deleted"}))
+    ]
+    fetch = FakeFetch({f"{REGISTRY}/": {"servers": entries[::-1] if reverse else entries}})
+    resolution = Resolver(fetch, REGISTRY).resolve(url)
+    summaries = {c.summary: c.status for c in resolution.checks if c.id == "registry.status"}
+    assert summaries == {
+        "Registry status of com.example/new is active.": "pass",
+        "Registry status of com.example/old is deleted.": "fail",
+    }
+    assert (resolution.server_name, resolution.registry_status) == ("com.example/new", "active")
+
+
+def test_neither_a_traceback_nor_a_warning_repeats_text_from_outside(
+    monkeypatch: pytest.MonkeyPatch, recwarn: pytest.WarningsRecorder
+) -> None:
+    async def broken(*_: Any) -> TrustResult:
+        warnings.warn(SECRET, stacklevel=1)
+        raise KeyError(SECRET)
+
+    monkeypatch.setattr("mcp_audit.trust.cli.run_trust", broken)
+    result = CliRunner().invoke(trust, [NAME])
+    assert (
+        result.exit_code == 3 and "(KeyError)" in result.stderr and isinstance(result.exception, SystemExit)
+    )
+    assert SECRET not in result.output and not recwarn.list
+
+
+def test_a_label_in_a_host_name_is_seen_before_the_name_is_reduced() -> None:
+    record = {"kind": "dns", "seq": 1, "name": "password=correcthorse.example.test"}
+    events, _, _ = parse_sink_log(json.dumps(record), 0)
+    assert events[0].host == "password??redacted?"
 
 
 # The container client ----------------------------------------------------------------
@@ -284,7 +377,7 @@ async def test_a_session_error_names_only_its_kind(monkeypatch: pytest.MonkeyPat
         assert SECRET not in text and "correcthorse" not in text
 
 
-async def test_no_handler_on_any_logger_gets_a_line(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_handler_on_any_logger_gets_a_line(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[str] = []
     handler = logging.Handler()
     monkeypatch.setattr(handler, "emit", lambda record: seen.append(record.getMessage()))
@@ -295,13 +388,11 @@ async def test_no_handler_on_any_logger_gets_a_line(monkeypatch: pytest.MonkeyPa
             logger.critical(SECRET)
         raise KeyError
 
-    monkeypatch.setattr(run, "_run_trust", noisy)
+    monkeypatch.setattr("mcp_audit.trust.cli.run_trust", noisy)
     for logger in loggers:
         logger.addHandler(handler)
     try:
-        with pytest.raises(KeyError):
-            await run_trust(NAME, Resolver(FakeFetch({}), REGISTRY), TrustOptions())
-        assert seen == []
+        assert CliRunner().invoke(trust, [NAME]).exit_code == 3 and seen == []
         first, second = without_logs(), without_logs()
         first.__enter__()
         second.__enter__()

@@ -61,7 +61,7 @@ def test_a_long_name_does_not_lose_the_verdict(monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setattr("mcp_audit.trust.cli.default_fetcher", lambda _: FakeFetch({}))
     monkeypatch.chdir(tmp_path)
     assert CliRunner().invoke(trust, ["registry:a.b/" + "x" * 300]).exit_code == 1
-    assert (tmp_path / "mcp-audit-trust" / ("x" * 64) / "card.json").exists()
+    assert list(tmp_path.glob("mcp-audit-trust/" + "x" * 64 + "-*/card.json"))
 
 
 PACKAGE = {"type": "positional", "value": "x"}

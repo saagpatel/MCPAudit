@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Annotated, Any, Literal, cast
 from urllib.parse import quote, urlsplit
 
@@ -122,6 +123,16 @@ def parse_target(raw: str) -> Target:
         name, at, version = value.partition("==" if "==" in value else "@")
     _check_package_name(kind, name, version if at else None)
     return Target(kind, name, version or None)
+
+
+def target_digest(target: Target) -> str:
+    """Which server was asked for. The version is left out: another one is what drift is about."""
+    name = target.name
+    if target.kind == "url":
+        name = _normal_url(name) or name
+    elif target.kind == "pypi":
+        name = re.sub(r"[-_.]+", "-", name).lower()
+    return sha256(f"{target.kind} {name}".encode()).hexdigest()
 
 
 def _check_package_name(kind: str, name: str, version: str | None) -> None:
@@ -401,7 +412,7 @@ class Resolver:
 
     def resolve(self, raw: str) -> Resolution:
         target = parse_target(raw)
-        resolution = Resolution(input=raw, kind=target.kind)
+        resolution = Resolution(input=raw, kind=target.kind, target_sha256=target_digest(target))
         try:
             self._resolve(resolution, target)
         except Unusable as exc:
@@ -683,7 +694,7 @@ class Resolver:
         status: CheckStatus = "info"
         summary = f"No registry entry under {namespace} lists this remote"
         if listing:
-            for found in listing:
+            for found in reversed(listing):  # So the status kept is that of the entry applied below.
                 _status_checks(resolution, found, check_latest=False)
             self._apply_server_json(resolution, listing[0]["server"])
             status, summary = "pass", f"Registry entry {resolution.server_name} lists this remote"
@@ -716,7 +727,7 @@ def _status_checks(resolution: Resolution, entry: dict[str, Any], *, check_lates
         Check(
             id="registry.status",
             status=_STATUS_CHECK.get(status, "unknown"),
-            summary=f"Registry status is {status}.",
+            summary=f"Registry status of {entry['server']['name']} is {status}.",
         )
     )
     if check_latest and meta.get("isLatest") is False:

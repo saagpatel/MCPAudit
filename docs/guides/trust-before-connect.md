@@ -56,7 +56,9 @@ inputs are the target you name and public registry metadata.
    is installed, started or contacted. An answer is sound, or it says that something
    is not there (404). After any other answer, or if a registry can't be reached,
    nothing is installed or contacted and the card is `incomplete` at best. See
-   [What is refused](#what-is-refused).
+   [What is refused](#what-is-refused). There is one exception: if you name a URL and
+   an entry of the same host that doesn't list it can't be read, the URL is still
+   contacted, and only "is it listed" stays unknown.
 2. **Install.** The exact version is installed into a fresh container from a
    stock `node:24-slim` or `python:3.13-slim` image. npm install scripts and
    PyPI source builds are disabled unless you pass `--allow-install-scripts`.
@@ -144,9 +146,21 @@ never the path of the URL.
 
 Names, descriptions, addresses and paths from the server, a registry or the container
 client go through the same credential check as every other report. What looks like a
-credential is shown as `<redacted>`, and your home folder's path as `~`. The check knows
-common labels and key formats; it can hide too much, and it can miss a credential in an
-unusual form. Read a card before you share it.
+credential is shown as `<redacted>`, and your home folder's path as `~`. The check can
+hide too much. It knows labels with a value (`password=…`, `X-Api-Key: …`), `Bearer` and
+`Basic`, login data and secret parameters in addresses, JSON web tokens, and the keys of
+OpenAI and Anthropic (`sk-`), GitHub, GitLab, Slack, npm and AWS (key IDs). It doesn't
+recognize:
+
+- other key formats, such as `sk_live_…`, `AIza…`, `hf_…`, a PEM private key or a cookie
+- a secret without a label or known form, such as a random part of an address or a host
+  name, or the value after a flag such as `-p`
+- a secret in pieces: spread over two fields, over a label in one and a value in the
+  other, or over a line break in a file name
+- a key whose upper and lower case were changed, as in a DNS lookup
+
+Hashes in a pin and in hidden names can confirm a guess of a short secret. Read a card or
+pin before you share it.
 
 - A tool or prompt whose name can't be shown in full appears as `<hidden tool …>`,
   without its description, and gets no suggested permission.
@@ -185,19 +199,20 @@ ended with 0 ends with 3.
 | `TBC-TRANSIENT-WRITE` | low | A read-only tool created and removed temporary entries (such as lock files) in a directory during its call. |
 | `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They run only with `--allow-install-scripts`, and their effects are not recorded. |
 | `TBC-STARTUP-WRITE` | info | Files created in its home directory at startup or shutdown. |
-| `TBC-PIN-OTHER-SERVER` | info | The `--pin` file belongs to another server; drift was not compared. This does not change the exit code. |
+| `TBC-PIN-OTHER-SERVER` | info | The `--pin` file belongs to another target; drift was not compared. This does not change the exit code. |
 
 ## Output
 
-By default the files go to `./mcp-audit-trust/<server>/`. Use `--out DIR` to
-choose another directory.
+By default the files go to `./mcp-audit-trust/<name>-<hash>/`. The hash comes from
+the target without its version, so the same target always gets the same folder. Use
+`--out DIR` to choose another directory.
 
 - `card.json`: the full card (`schema: mcp-audit.trust-card/1`). `--json`
   also prints it to stdout.
 - `card.html`: a small self-contained page with the same content. All
   server-provided text is escaped.
 - `pin.json`: tool names and descriptions as a card shows them, and SHA-256 hashes of
-  the server's identity and of each original name, description and input schema
+  the target and of each original name, description and input schema
   (`schema: mcp-audit.trust-pin/2`). Only the hashes and the annotations are compared.
   A pin of the earlier format `trust-pin/1` is refused; make a new one.
 
@@ -217,7 +232,7 @@ that were added, removed, or changed (description, schema or annotations). A
 server that drops every tool is drift too:
 
 ```sh
-cp ./mcp-audit-trust/server/pin.json ./server.pin.json
+cp ./mcp-audit-trust/server-*/pin.json ./server.pin.json
 mcp-audit trust io.github.owner/server --pin ./server.pin.json
 ```
 
