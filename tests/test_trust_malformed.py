@@ -142,6 +142,7 @@ PACKAGE = {"type": "positional", "value": "x"}
         {"version": ""},
         {"version": " "},
         {"registryType": ["npm"]},
+        {"registryBaseUrl": "https://npm.internal.example"},
         {"transport": 7},
         {"transport": "stdio"},
         {"transport": {"type": ""}},
@@ -187,6 +188,33 @@ async def test_a_malformed_remote_is_not_contacted(
 def test_an_answer_about_another_version_is_not_used(target: str, answer: Any) -> None:
     routes = {"https://registry.npmjs.org/x/": answer, "https://pypi.org/pypi/x/": {"info": answer}}
     assert Resolver(FakeFetch(routes), REGISTRY).resolve(target).package is None
+
+
+def test_a_malformed_entry_also_stops_a_typed_package() -> None:
+    server = server_json()
+    server["packages"][0]["transport"] = 7
+    resolution = Resolver(FakeFetch(registry_routes(server)), REGISTRY).resolve(
+        "npm:@example-owner/notes-mcp@1.2.3"
+    )
+    assert resolution.package is None
+
+
+@pytest.mark.parametrize(
+    ("asked", "answered", "same"),
+    [
+        ("2025.09.01", "2025.9.1", True),
+        ("1.0rc1", "1.0.0rc1", True),
+        ("1.0.0", "1", True),
+        ("1.10", "1.1", False),
+        ("10.0", "1", False),
+        ("1!2.0", "9.9", False),
+        ("1!2.0", "1!2", True),
+    ],
+)
+def test_spellings_of_one_pypi_release(asked: str, answered: str, same: bool) -> None:
+    routes = {"https://pypi.org/pypi/x/": {"info": {"version": answered}}}
+    package = Resolver(FakeFetch(routes), REGISTRY).resolve(f"pypi:x=={asked}").package
+    assert (package is not None) == same
 
 
 def test_pypi_answers_are_about_the_name_asked_for() -> None:

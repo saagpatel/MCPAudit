@@ -48,7 +48,9 @@ _NPM_NAME = re.compile(r"^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$")
 _PYPI_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
 _VERSION = re.compile(r"^(?:\d+!)?[A-Za-z0-9][A-Za-z0-9.+_-]*$")  # PyPI allows an epoch: 1!2.0
 _EXACT_NPM = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
-_EXACT_PYPI = re.compile(r"^\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[a-z0-9.]+)?$")
+_EXACT_PYPI = re.compile(
+    r"^(?:\d+!)?\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[a-z0-9.]+)?$"
+)
 _STATUS_CHECK: dict[str, CheckStatus] = {"active": "pass", "deprecated": "warn", "deleted": "fail"}
 _PYPI_MARKER = re.compile(r"mcp-name:\s*([A-Za-z0-9.-]+/[A-Za-z0-9._-]+)")
 _PLACEHOLDER = re.compile(r"\{[^{}]*\}")
@@ -254,6 +256,8 @@ class _Transport(_Published):
 
 class _Package(_Published):
     registryType: _Text
+    # Packages are only ever fetched from the public registries.
+    registryBaseUrl: Literal["https://registry.npmjs.org", "https://pypi.org"] | None = None
     identifier: _Text
     version: _Text | None = None
     transport: _Transport | None = None
@@ -378,6 +382,7 @@ class Resolver:
                 "The registry entry describes a package or remote in a malformed way; none of them is used."
             )
             resolution.checks.append(Check(id="package.malformed", status="unknown", summary=text))
+            resolution.package = None
             return
         packages = [p for p in (_package(raw) for raw in _list(server.get("packages"))) if p is not None]
         remotes = [r for r in (_remote(raw) for raw in _list(server.get("remotes"))) if r is not None]
@@ -721,8 +726,10 @@ def _same_package(kind: str, left: str, right: str) -> bool:
 
 
 def _canonical(kind: str, version: str) -> str:
-    """For PyPI 1.0 and 1.0.0 are the same release."""
-    return re.sub(r"(\.0)+$", "", version) if kind == "pypi" else version
+    """For PyPI 1.0 and 1.0.0 are the same release, and so are 2025.09.01 and 2025.9.1."""
+    if kind != "pypi":
+        return version
+    return re.sub(r"(\.0)+(?![\d.])", "", re.sub(r"(?<![\da-z])0+(?=\d)", "", version))
 
 
 def is_exact_version(kind: str, version: str | None) -> bool:
