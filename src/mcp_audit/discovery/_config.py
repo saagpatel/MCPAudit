@@ -72,8 +72,7 @@ def decode_config(
     jsonc: bool = False,
 ) -> dict[str, object]:
     text = text.lstrip("\ufeff")
-    # Only comments say "no servers". No text at all does not, except in VS Code's settings.json,
-    # which holds every editor setting and is often empty.
+    # Only comments say "no servers"; no text at all does so only in VS Code's often empty settings.json.
     settings = client == ClientType.VSCODE and Path(source).name == "settings.json"
     may_say_nothing = settings or (client in (ClientType.CURSOR, ClientType.VSCODE) and "/" in text)
     if not text.strip() and not settings:
