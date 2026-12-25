@@ -1488,7 +1488,7 @@ class SarifGenerator:
 
 
 def _stable_fingerprint(rule_id: str, server_name: str, tool_name: str) -> str:
-    payload = f"{rule_id}\0{server_name}\0{tool_name}".encode()
+    payload = f"{rule_id}\0{server_name}\0{tool_name}".encode("utf-8", "backslashreplace")
     return sha256(payload).hexdigest()
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
@@ -10,6 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import accumulate, product
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -1380,10 +1382,46 @@ def _swallowed_delimiter_edits(
             yield min(anchors), token_ends[index], _REDACTED
 
 
+_SINGLE_SLASH_URL = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]+):/(?=[^/\n].*[@?#])")
+
+
 def redact_text(value: str) -> str:
     """Redact text, reusing bounded short fields only within a report operation."""
     cached = _REPORT_REDACTOR.get()
     return cached(value) if cached is not None and len(value) <= 1024 else _redact_text(value)
+
+
+def one_line(text: str) -> str:
+    """Text for one message line that may hold a path or argument: no credentials, no line breaks.
+
+    ``Path`` turns ``https://`` into ``https:/``, which would hide the user, query
+    or fragment of a URL from the redaction.
+    """
+    text = _SINGLE_SLASH_URL.sub(r"\1://", text)
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode() for char in redact_text(text)
+    )
+
+
+def one_line_path(path: str | Path) -> str:
+    """A path argument for one message line, without what can be a login before its last @."""
+    text = str(path)
+    login = ":" in os.path.splitdrive(text.rpartition("@")[0])[1]
+    if "@" in text and (login or not os.path.lexists(text)):
+        scheme = "https://" if text.startswith("https:/") else ""
+        text = f"{scheme}{_REDACTED}@{text.rpartition('@')[2]}"
+    return one_line(text)
+
+
+def one_line_error(exc: Exception, *paths: Path | None) -> str:
+    """The text of an exception for one message line; its own path and ``paths`` lose a login."""
+    text = str(exc)
+    if isinstance(exc, OSError) and isinstance(exc.filename, str | Path):
+        text = f"{exc.strerror}: {one_line_path(exc.filename)}"
+    for path in paths:
+        if path is not None and "@" in str(path):
+            text = text.replace(str(path), one_line_path(path))
+    return one_line(strip_controls(text))
 
 
 def _redact_text(value: str) -> str:
@@ -1788,8 +1826,13 @@ def redact_model(model: BaseModel, *, _typed: bool = False) -> dict[str, object]
     return data
 
 
+# A project key such as user:password@host/x; one with a scheme is left to redact_text().
+_PROJECT_LOGIN = re.compile(r"^/projects/(?![^/]*:~1|[A-Za-z]:\\)[^/]*:[^/]*@")
+
+
 def _redact_config_pointer(pointer: str) -> str:
     """Redact credentials inside each JSON Pointer token, which ``~1`` escaping hides."""
+    pointer = _PROJECT_LOGIN.sub(f"/projects/{_REDACTED}@", pointer)
     if "~" not in pointer and _argv_safe_ascii(pointer):
         # With no escaped delimiters, every token is a safe ASCII substring.
         return pointer

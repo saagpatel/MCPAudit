@@ -44,10 +44,11 @@ class _Outbound(_Finding, Protocol):
     def target_name(self) -> str: ...
 
 
-def action_owner(audit: ServerAudit) -> tuple[str, str, str, str]:
+def action_owner(audit: ServerAudit) -> tuple[str, ...]:
     """Raw identity used only while computing the unredacted snapshot."""
     server = audit.server
-    return server.client.value, server.scope, server.config_path, server.name
+    pointer = server.config_pointer or ""  # one file can hold two entries of one name
+    return server.client.value, server.scope, server.config_path, server.name, pointer
 
 
 def actions(report: AuditReport) -> list[Action]:
@@ -111,7 +112,7 @@ def compute_summary(report: AuditReport) -> ReviewSummary:
         if finding is not None:
             assert isinstance(finding, BaseModel)
             finding_kind = type(finding).__name__
-            finding_key = finding.model_dump_json()
+            finding_key = repr(finding.model_dump())  # JSON output fails on half a surrogate pair
         else:
             finding_kind = "manual"
             finding_key = family

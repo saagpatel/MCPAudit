@@ -7,24 +7,32 @@ import logging
 import os
 import stat
 import tempfile
+from collections import Counter
+from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
 from pathlib import Path
+from typing import Any
 
 import anyio
 import click
+import yaml
 from rich.console import Console
 from rich.text import Text
 
 from mcp_audit.artifact_paths import validate_artifact_paths
-from mcp_audit.discovery import discover_all_configs
+from mcp_audit.discovery import _DISCOVERERS
 from mcp_audit.models import AuditReport, ClientType, ServerAudit
+from mcp_audit.redaction import one_line, one_line_error, one_line_path
 from mcp_audit.report import ReportGenerator
 from mcp_audit.report import error_console as _error_console
-from mcp_audit.terminal_text import TerminalSafeLogFilter, strip_controls, terminal_safe
+from mcp_audit.terminal_text import TerminalSafeLogFilter, terminal_safe
 
 logger = logging.getLogger(__name__)
 logger.addFilter(TerminalSafeLogFilter())
 
 _console = Console()
+
+_Seen = dict[Path, tuple[int, ...]]
 
 
 @click.command("watch")
@@ -97,7 +105,14 @@ async def _watch_loop(
 
     client_list = _parse_clients(clients_str)
     cfg_path = Path(override_config_path) if override_config_path else DEFAULT_OVERRIDE_PATH
-    override_applier = OverrideApplier(load_override_config(cfg_path))
+    try:
+        override_applier = OverrideApplier(load_override_config(cfg_path))
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
+        _error_console.print(
+            terminal_safe(f"Cannot use override config {one_line_path(cfg_path)}: {type(exc).__name__}"),
+            style="red",
+        )
+        raise SystemExit(1) from None
     scan_options = ScanOptions(
         pin_check=True,
         skip_connect=skip_connect,
@@ -109,45 +124,78 @@ async def _watch_loop(
     gen = ReportGenerator(console=_console)
 
     extra_path = Path(extra_config) if extra_config else None
-    watch_paths = _get_watch_paths(client_list, extra_path)
     from mcp_audit.pinning import DEFAULT_PIN_PATH
 
-    _validate_watch_outputs(json_output, sarif_output, [*watch_paths, cfg_path, DEFAULT_PIN_PATH])
-    if not watch_paths:
-        _console.print("[yellow]No config files found to watch.[/yellow]")
-        return
+    read: list[Path] = []  # every config a scan of this run came across
+    previous: AuditReport | None = None
 
-    _console.print(
-        terminal_safe(f"Watching {len(watch_paths)} config file(s) for changes. Ctrl+C to stop."), style="dim"
-    )
+    def look() -> _Seen:
+        return _readable(_get_watch_paths(client_list, extra_path))
 
-    # Initial scan
+    def check_outputs() -> None:
+        inputs = [*_get_watch_paths(client_list, extra_path), *read, cfg_path, DEFAULT_PIN_PATH]
+        _validate_watch_outputs(json_output, sarif_output, list(dict.fromkeys(inputs)))
+
+    async def scan_and_write() -> None:
+        nonlocal previous
+        try:
+            report = await run_scan(
+                scan_options, config_paths=read, override_applier=override_applier, console=_console
+            )
+        except (OSError, ValueError) as exc:
+            raise click.ClickException(one_line_error(exc, extra_path)) from exc
+        if previous is not None:
+            _render_diff(previous, report)
+        previous = report
+        gen.render_terminal(report, verbose=verbose)
+        _render_pin_warnings(report)
+        check_outputs()
+        _write_outputs(report, json_output, sarif_output)
+
     try:
-        report = await run_scan(scan_options, override_applier=override_applier, console=_console)
-    except ValueError as exc:
-        _error_console.print(terminal_safe(f"{exc}"), style="red")
-        raise SystemExit(1) from exc
-    gen.render_terminal(report, verbose=verbose)
-    _render_pin_warnings(report)
-    _validate_watch_outputs(
-        json_output, sarif_output, [*_get_watch_paths(client_list, extra_path), cfg_path, DEFAULT_PIN_PATH]
-    )
-    _write_outputs(report, json_output, sarif_output)
-
-    prev_report = report
-    async for _changes in awatch(*[str(p) for p in watch_paths]):
-        _console.rule("[dim]Config changed — re-scanning[/dim]")
-        new_report = await run_scan(scan_options, override_applier=override_applier, console=_console)
-        _render_diff(prev_report, new_report)
-        gen.render_terminal(new_report, verbose=verbose)
-        _render_pin_warnings(new_report)
-        _validate_watch_outputs(
-            json_output,
-            sarif_output,
-            [*_get_watch_paths(client_list, extra_path), cfg_path, DEFAULT_PIN_PATH],
+        check_outputs()
+        if extra_path is None and not any(map(os.path.lexists, _get_watch_paths(client_list))):
+            _console.print("[yellow]No config files found to watch.[/yellow]")
+            return
+        seen = look()
+        _console.print(
+            terminal_safe(f"Watching {len(seen)} config file(s) for changes. Ctrl+C to stop."), style="dim"
         )
-        _write_outputs(new_report, json_output, sarif_output)
-        prev_report = new_report
+        await scan_and_write()
+    except click.ClickException as exc:
+        _error_console.print(terminal_safe(exc.format_message()), style="red")
+        raise SystemExit(exc.exit_code) from None
+
+    async for _change in _changes(awatch, look, seen):
+        _console.rule("[dim]Config changed — re-scanning[/dim]")
+        try:
+            await scan_and_write()
+        except click.ClickException as exc:
+            _error_console.print(terminal_safe(f"{exc.format_message()} - still watching"), style="red")
+
+
+async def _changes(awatch: Any, look: Callable[[], _Seen], seen: _Seen) -> AsyncIterator[None]:
+    """Yield each time a config was changed, replaced, removed or added since the last look.
+
+    watchfiles only says when to look, at the latest after its timeout of some seconds:
+    it can lose a file that is replaced or removed, so each change starts it anew.
+    """
+    while True:
+        try:
+            async with aclosing(awatch(*map(str, seen), yield_on_timeout=True)) as wakeups:
+                async for _wakeup in wakeups:
+                    if (now := look()) != seen:
+                        break
+                else:
+                    return
+        except (OSError, RuntimeError) as exc:  # watchfiles raises both
+            if (now := look()) == seen:
+                _error_console.print(
+                    terminal_safe(f"Cannot watch: {one_line_error(exc, *seen)}"), style="red"
+                )
+                raise SystemExit(1) from None
+        seen = now
+        yield
 
 
 def _render_pin_warnings(report: AuditReport) -> None:
@@ -157,46 +205,67 @@ def _render_pin_warnings(report: AuditReport) -> None:
 
 
 def _get_watch_paths(clients: list[ClientType] | None = None, extra_config: Path | None = None) -> list[Path]:
-    """Return deduplicated list of existing MCP config file paths."""
-    discovered_paths: list[Path] = []
-    servers = discover_all_configs(clients, config_paths=discovered_paths)
-    discovered_paths.extend(Path(server.config_path) for server in servers)
+    """Every place where a scan looks for a config, whether or not a file is there now."""
     paths: list[Path] = []
-    seen: set[str] = set()
-    for p in discovered_paths:
-        identity = str(p)
-        if identity not in seen and p.exists():
-            paths.append(p)
-            seen.add(identity)
-    if extra_config is not None and extra_config.exists() and extra_config not in paths:
+    for client in clients if clients is not None else _DISCOVERERS:
+        discoverer = _DISCOVERERS.get(client)
+        if discoverer is None:
+            continue
+        try:
+            paths.extend(discoverer().config_paths())
+        except (OSError, RuntimeError):
+            continue  # the scan passes over this client too
+    if extra_config is not None:
         paths.append(extra_config)
-    return paths
+    return list(dict.fromkeys(paths))
+
+
+def _readable(paths: list[Path]) -> _Seen:
+    """The configs that can be read now, with what changes when one is edited or replaced."""
+    seen: _Seen = {}
+    for path in paths:
+        try:
+            info = path.stat()
+        except (OSError, ValueError):
+            continue
+        if os.access(path, os.R_OK):  # watchfiles stops on a file it may not read
+            seen[path] = (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns)
+    return seen
 
 
 def _render_diff(prev: AuditReport, curr: AuditReport) -> None:
     """Show added/removed servers and significant risk score changes."""
 
-    def identity(audit: ServerAudit) -> tuple[str, str, str]:
+    def identity(audit: ServerAudit) -> tuple[str, ...]:
         server = audit.server
-        return (server.client.value, server.scope, server.name)
+        place = (server.config_path, server.project_path or "", server.config_pointer or "")
+        return (server.client.value, server.scope, server.name, *place)
 
     prev_names = {identity(a): a for a in prev.audits}
     curr_names = {identity(a): a for a in curr.audits}
+    labels = Counter(key[:3] for key in prev_names.keys() | curr_names.keys())
+
+    def label(key: tuple[str, ...]) -> str:
+        """Client, scope and name, with the place in the config where these are not enough."""
+        text = ":".join((*key[:2], one_line(key[2])))
+        if labels[key[:3]] > 1:
+            config_path, project_path, pointer = key[3:]
+            # A pointer into a project holds the project's address: keep only the map name.
+            parts = pointer.split("/")[1:-1]
+            map_name = "/".join(parts[2:] if parts[:1] == ["projects"] else parts)
+            place = (one_line_path(config_path), one_line_path(project_path), one_line(map_name))
+            text += " in " + " ".join(filter(None, place))
+        return terminal_safe(text).plain
 
     added = set(curr_names) - set(prev_names)
     removed = set(prev_names) - set(curr_names)
 
-    for client, scope, name in sorted(added):
-        _console.print(
-            Text.assemble("  ", (strip_controls(f"+ {client}:{scope}:{name}"), "green"), " (new server)")
-        )
-    for client, scope, name in sorted(removed):
-        _console.print(
-            Text.assemble("  ", (strip_controls(f"- {client}:{scope}:{name}"), "red"), " (removed)")
-        )
+    for key in sorted(added):
+        _console.print(Text.assemble("  ", (f"+ {label(key)}", "green"), " (new server)"))
+    for key in sorted(removed):
+        _console.print(Text.assemble("  ", (f"- {label(key)}", "red"), " (removed)"))
 
     for identity_key in sorted(set(prev_names) & set(curr_names)):
-        client, scope, name = identity_key
         prev_score = prev_names[identity_key].risk_score
         curr_score = curr_names[identity_key].risk_score
         if prev_score and curr_score:
@@ -208,10 +277,8 @@ def _render_diff(prev: AuditReport, curr: AuditReport) -> None:
                     Text.assemble(
                         "  ",
                         (
-                            strip_controls(
-                                f"{client}:{scope}:{name}: {prev_score.composite:.1f} → "
-                                f"{curr_score.composite:.1f} ({sign}{delta:.1f})"
-                            ),
+                            f"{label(identity_key)}: {prev_score.composite:.1f} → "
+                            f"{curr_score.composite:.1f} ({sign}{delta:.1f})",
                             color,
                         ),
                     )
@@ -219,29 +286,38 @@ def _render_diff(prev: AuditReport, curr: AuditReport) -> None:
 
 
 def _write_outputs(report: AuditReport, json_output: str | None, sarif_output: str | None) -> None:
-    """Write JSON and/or SARIF outputs if paths are configured."""
-    gen = ReportGenerator(console=_console)
-    if json_output:
-        gen.render_json(report, Path(json_output))
-    if sarif_output:
+    """Write each configured report on its own, then name all that failed."""
+
+    def write_json(path: Path) -> None:
+        ReportGenerator(console=_console).render_json(report, path)
+
+    def write_sarif(path: Path) -> None:
         from mcp_audit.sarif import SarifGenerator
 
-        sarif_doc = SarifGenerator().generate(report)
-        _atomic_write_text(Path(sarif_output), json.dumps(sarif_doc, indent=2))
+        _atomic_write_text(path, json.dumps(SarifGenerator().generate(report), indent=2))
+
+    failed: list[str] = []
+    for flag, output, write in (("--json", json_output, write_json), ("--sarif", sarif_output, write_sarif)):
+        if not output:
+            continue
+        try:
+            write(Path(output))
+        except OSError as exc:
+            failed.append(
+                f"Cannot write {flag} {one_line_path(output)}: {exc.strerror or type(exc).__name__}"
+            )
+    if failed:
+        raise click.ClickException("; ".join(failed))
 
 
 def _validate_watch_outputs(json_output: str | None, sarif_output: str | None, inputs: list[Path]) -> None:
-    try:
-        validate_artifact_paths(
-            [
-                ("--json", Path(json_output) if json_output else None),
-                ("--sarif", Path(sarif_output) if sarif_output else None),
-            ],
-            inputs,
-        )
-    except click.BadParameter as exc:
-        _error_console.print(terminal_safe(exc.format_message()), style="red")
-        raise SystemExit(2) from None
+    validate_artifact_paths(
+        [
+            ("--json", Path(json_output) if json_output else None),
+            ("--sarif", Path(sarif_output) if sarif_output else None),
+        ],
+        inputs,
+    )
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
