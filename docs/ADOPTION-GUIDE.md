@@ -19,8 +19,19 @@ uvx --from mcp-audits mcp-audit check --include-discovered
 When you are ready to inspect live MCP metadata, run a connected review:
 
 ```bash
+# Tries to start or contact every workstation server, but no project server.
 mcp-audit check --include-discovered --connect-all --inject-check
 ```
+
+Workstation servers are the ones discovery finds in the user-level client configs
+it supports. It skips linked files. Project servers come from project files such
+as `.mcp.json`, and from the current project's entry in `~/.claude.json`; the
+entries of other projects are not read. `--connect-all` leaves project servers
+alone unless you add `--connect-project-configs`. Each one it found and left out
+is reported as `project_config_not_connected`, and no live check has seen it. The
+same holds on a CI runner, where the workstation servers are the runner user's. To
+gate only what the repo declares, select its reviewed file with `--config FILE`
+instead.
 
 To audit one explicit config file without also reviewing workstation-discovered
 configs, pass `--config` alone:
@@ -42,6 +53,7 @@ package-runner launches, or duplicated server names.
 Use a local policy file and keep reports even when the gate fails:
 
 ```bash
+# Tries to start or contact every workstation server, but no project server.
 mcp-audit check --include-discovered --connect-all \
   --output-json mcp-audit.json \
   --policy examples/policies/balanced-team-ci.yaml
@@ -80,6 +92,7 @@ Export SARIF and upload it with GitHub's SARIF action:
 
 ```yaml
 - name: Audit MCP servers
+  # Tries to start or contact every workstation server, but no project server.
   run: mcp-audit check --include-discovered --connect-all --inject-check --sarif mcp-audit.sarif
 - name: Upload SARIF
   uses: github/codeql-action/upload-sarif@v4
@@ -154,6 +167,7 @@ Use pins after a server set is reviewed:
 
 ```bash
 mcp-audit pin
+# Tries to start or contact every workstation server, but no project server.
 mcp-audit check --include-discovered --connect-all --pin-check
 mcp-audit pin --refresh github
 mcp-audit pin --refresh github --apply

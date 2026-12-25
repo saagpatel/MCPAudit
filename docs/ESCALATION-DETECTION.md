@@ -137,6 +137,7 @@ no escalation findings are produced, so the gate has nothing to trip on. See
 mcp-audit pin
 
 # 2. On every later audit / in CI, compare against the approved baseline.
+# Tries to start or contact every workstation server, but no project server.
 mcp-audit check --include-discovered --connect-all --escalation-check --output-json mcp-audit.json --sarif mcp-audit.sarif \
   --policy examples/policies/escalation-aware-ci.yaml
 

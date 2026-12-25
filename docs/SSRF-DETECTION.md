@@ -131,5 +131,6 @@ servers:
 
 ```bash
 # Flag SSRF-prone tools/resources, write JSON + SARIF, gate in CI
+# Tries to start or contact every workstation server, but no project server.
 mcp-audit check --include-discovered --connect-all --ssrf-check --output-json audit.json --sarif audit.sarif --policy policy.yaml
 ```

@@ -15,11 +15,18 @@ The examples:
 Run them against any JSON report:
 
 ```bash
-mcp-audit check --include-discovered --connect-all --inject-check --output-json mcp-audit.json
+# Reads one made-up config file and connects to nothing.
+mcp-audit check --config examples/sandbox/fixtures/synthetic-mcp-config.json --output-json mcp-audit.json
 python examples/consumers/parse_report.py mcp-audit.json
 python examples/consumers/dashboard_summary.py mcp-audit.json
 node examples/consumers/parse-report.mjs mcp-audit.json
 ```
+
+For a report on live servers, use the same command with your own reviewed config
+file and `--connect-all --inject-check`. That starts or contacts the servers in
+the file. A project config such as `.mcp.json` or `.cursor/mcp.json` also needs
+`--connect-project-configs`; without it the report shows
+`project_config_not_connected` and holds no live observations.
 
 You can also try the dashboard example against the checked-in status-page style
 fixture:
