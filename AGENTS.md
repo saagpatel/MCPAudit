@@ -31,6 +31,7 @@ Run `make check` for lint, formatting, type checking, and the default test suite
 
 ## Boundaries
 
+- Proof pictures and recordings use made-up data, never a real desktop, account or portfolio.
 - Prefer explicit synthetic configs with `--config-only --skip-connect` for checks that do not need workstation discovery.
 - Do not read `.env` files, keychains, OAuth stores, browser profiles, raw logs, private transcripts, cookies, or credential-bearing configs.
 - Reports may contain configuration shape, tool names, and evidence text. Report environment variable key names only, never values, and review output before sharing it.

@@ -23,3 +23,18 @@ HANDOFF.md
 launch-posts.md
 FINDINGS.md
 .serena/
+
+# Claude Code: only the shared settings belong in Git
+.claude/*
+!.claude/settings.json
+
+# Keys and signing files never belong in Git
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.p8
+*.key
+id_ed25519
+*.mobileprovision

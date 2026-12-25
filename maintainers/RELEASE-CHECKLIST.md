@@ -352,7 +352,8 @@ Only after the publish job's six-file check succeeds:
 4. Create the GitHub Release from the existing tag and attach the approved
    manifest as a durable asset. Retain its independently reviewed SHA-256 for
    the Registry dispatch; the 90-day workflow artifact alone is not a durable
-   approval record.
+   approval record. The maintainer runs this command, not an agent; the
+   repository's Claude Code settings are only a guard rail for this.
 
    ```bash
    gh release create "vX.Y.Z" --verify-tag --latest \
