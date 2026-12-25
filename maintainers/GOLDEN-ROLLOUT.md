@@ -35,7 +35,9 @@ mcp-audit check --include-discovered --connect-all --inject-check \
   --output-json mcp-audit-connected.json
 ```
 
-Connected reviews may start stdio servers or contact HTTP/SSE servers. Review
+Connected reviews may start stdio servers or contact HTTP/SSE servers, and
+`--include-discovered --connect-all` starts every server configured on this
+machine. Review
 tool findings, prompt/resource findings, and `non_tool_risk` separately from
 `risk_score.composite`.
 
@@ -48,6 +50,8 @@ mcp-audit pin
 mcp-audit check --include-discovered --connect-all --pin-check \
   --output-json mcp-audit-pinned.json
 ```
+
+The `check` line starts every server configured on this machine.
 
 Use server-scoped maintenance commands for later changes:
 
@@ -71,7 +75,9 @@ refer to the intended scope.
 
 ## 4. Add A Policy Gate
 
-Start with the policy that matches the trust level of the environment:
+Start with the policy that matches the trust level of the environment. The
+command below starts every server configured on this machine; in CI it starts
+only the repo's own config:
 
 ```bash
 mcp-audit check --include-discovered --connect-all \

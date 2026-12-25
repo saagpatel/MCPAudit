@@ -15,7 +15,10 @@ The examples:
 Run them against any JSON report:
 
 ```bash
-mcp-audit check --include-discovered --connect-all --inject-check --output-json mcp-audit.json
+# Connects to nothing: reads one config file.
+mcp-audit check --config ./mcp.json --output-json mcp-audit.json
+# Connecting form. Starts every server configured on this machine.
+# mcp-audit check --include-discovered --connect-all --inject-check --output-json mcp-audit.json
 python examples/consumers/parse_report.py mcp-audit.json
 python examples/consumers/dashboard_summary.py mcp-audit.json
 node examples/consumers/parse-report.mjs mcp-audit.json

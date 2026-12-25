@@ -130,6 +130,8 @@ servers:
 ## Example
 
 ```bash
+# Starts every server configured on this machine (on a CI runner: only the repo's own config).
+#
 # Flag SSRF-prone tools/resources, write JSON + SARIF, gate in CI
 mcp-audit check --include-discovered --connect-all --ssrf-check --output-json audit.json --sarif audit.sarif --policy policy.yaml
 ```

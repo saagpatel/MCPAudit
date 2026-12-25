@@ -20,8 +20,9 @@ longer has a separate execution or rendering path. The frozen option classifier
 runs before source reads. `would-silently-shrink` prints its reason and a
 shell-quoted replacement command on stderr, labelled **not exact**, then exits
 2 without scanning or writing artifacts. For example, bare `scan` suggests
-`mcp-audit check --include-discovered --connect-all`; the suggestion requires
-manual review and is never executed automatically. Unsafe argument values are
+`mcp-audit check --include-discovered --connect-all`, which starts every server
+configured on this machine; the suggestion requires manual review and is never
+executed automatically. Unsafe argument values are
 withheld from both lines.
 
 `preserved` and explicitly `narrowed` forms print one translation notice on

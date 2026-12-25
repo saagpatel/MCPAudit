@@ -170,6 +170,8 @@ programs or contact configured endpoints.
 ## Example
 
 ```bash
+# Both commands start every server configured on this machine (on a CI runner: only the repo's own config).
+#
 # Detect tool-name shadowing across all configured MCP servers
 mcp-audit check --include-discovered --connect-all --shadow-check
 

@@ -87,10 +87,13 @@ destination host (or `caller-controlled` when unbounded), the kind, and the evid
 ## Configuration
 
 ```bash
+# The connecting forms below start every server configured on this machine.
+# For one config file only, use --config ./mcp.json --connect-all instead of --include-discovered --connect-all.
+#
 # Flag everything outside the allowlist; api.anthropic.com is trusted but raises a residual.
 mcp-audit check --include-discovered --connect-all --egress-check --egress-allowlist api.anthropic.com,internal.corp.example
 
-# Extend the curated multi-tenant host set.
+# Extend the curated multi-tenant host set (also starts every server configured on this machine).
 mcp-audit check --include-discovered --connect-all --egress-check --egress-allowlist data.partner.example --multi-tenant-hosts data.partner.example
 ```
 
