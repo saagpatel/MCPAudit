@@ -198,12 +198,15 @@ def _synth_string(schema: dict[str, object], name: str) -> str:
     return text
 
 
-async def _list_all(fetch: Callable[..., Awaitable[Any]], attr: str) -> list[Any]:
+async def _list_all(
+    fetch: Callable[..., Awaitable[Any]], attr: str, arrived: Callable[[list[Any]], None] = lambda _: None
+) -> list[Any]:
     items: list[Any] = []
     cursor: str | None = None
     for _ in range(MAX_PAGES):
         page = await fetch(cursor=cursor)
         items.extend(getattr(page, attr))
+        arrived(getattr(page, attr))
         cursor = page.next_cursor
         if not cursor:
             return items
@@ -216,10 +219,16 @@ async def _inspect(client: Client, observation: Observation, tools: list[ToolInf
     observation.protocol_version = session.negotiated_version
     observation.protocol_era = session.era
     observation.server_info = session.server_info
-    listed = [convert_tool(t) for t in await _list_all(client.list_tools, "tools")]
-    observation.tools = [summarize_tool(t) for t in listed]
+    listed: list[ToolInfo] = []
+
+    def arrived(page: list[Any]) -> None:
+        # Evidence at once, whatever follows. Calls, rules and pins wait until the list is sound.
+        infos = [convert_tool(tool) for tool in page]
+        listed.extend(infos)
+        observation.tools.extend(summarize_tool(info) for info in infos)
+
+    await _list_all(client.list_tools, "tools", arrived)
     if len({tool.name for tool in listed}) < len(listed):
-        # The tools stay as evidence, but nothing is called, suggested or pinned.
         observation.limits.append("The server lists a tool name twice, so no tool was called.")
         raise DuplicateToolName
     tools.extend(listed)

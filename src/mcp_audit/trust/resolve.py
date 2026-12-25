@@ -108,6 +108,13 @@ def target_digest(target: Target) -> str:
     return sha256(f"{target.kind} {canonical_name(target)}".encode()).hexdigest()
 
 
+def target_key(target: Target) -> str:
+    """The one name of a target: for its folder, its client entry and its permissions."""
+    name = (urlsplit(target.name).hostname or "") if target.kind == "url" else canonical_name(target)
+    short = re.sub(r"[^A-Za-z0-9_-]+", "-", name.rsplit("/", 1)[-1]).strip("-")[:64].rstrip("-")
+    return f"{short or 'server'}-{target_digest(target)[:16]}"
+
+
 def canonical_name(target: Target) -> str:
     """One spelling per target. The version is left out: another one is what drift is about."""
     if target.kind == "url":
@@ -228,6 +235,7 @@ class Resolver:
         # A name such as password-store before "==" would read as the label of a credential.
         typed = raw.replace("==", "@") if target.kind == "pypi" else raw
         resolution = Resolution(input=typed, kind=target.kind, target_sha256=target_digest(target))
+        resolution.client_key = target_key(target)
         if target.kind == "registry":
             entry = self._registry_entry(resolution, target.name, target.version)
             if entry is not None:

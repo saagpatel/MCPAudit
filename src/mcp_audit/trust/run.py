@@ -116,17 +116,17 @@ async def observe_container(
         try:
             await sandbox.stop_server()
             record = await sandbox.snapshot()
-            # After a failed listing, "nothing" would read as good news.
-            if observation.tools_listed or record.changes or record.network:
-                observation.phases.append(
-                    Phase(
-                        name="shutdown",
-                        file_changes=record.changes,
-                        file_changes_truncated=record.truncated,
-                        network=record.network,
-                        rewrites_checked=record.rewrites_checked,
-                    )
+            observation.phases.append(
+                Phase(
+                    name="shutdown",
+                    file_changes=record.changes,
+                    file_changes_truncated=record.truncated,
+                    network=record.network,
+                    rewrites_checked=record.rewrites_checked,
                 )
+            )
+            if not (observation.tools_listed or record.changes or record.network):
+                observation.phases.pop()  # "Nothing" would read as good news here.
         except SandboxError as exc:
             observation.status = "partial" if observation.status == "complete" else observation.status
             observation.limits.append(f"Shutdown was not recorded: {exc}")

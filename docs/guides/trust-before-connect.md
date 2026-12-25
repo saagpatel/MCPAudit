@@ -51,14 +51,13 @@ the target you name, public registry metadata and, with `--pin`, an earlier pin.
      description. A package that names a registry entry that does not list it
      is reported.
    - Does the package declare npm install scripts?
-2. **Install.** The exact version is installed into a fresh container from a
-   stock `node:24-slim` or `python:3.13-slim` image. npm install scripts and
+2. **Install.** The version that the metadata names is installed into a fresh
+   container from a stock `node:24-slim` or `python:3.13-slim` image. npm install scripts and
    PyPI source builds are disabled unless you pass `--allow-install-scripts`.
    Installed metadata is read with the base interpreter in isolated mode, so a
    wheel's `.pth` startup hooks never run during install. The install
-   container has unrestricted network access (it fetches the package) and is
-   the only step that does. With `--allow-install-scripts`, untrusted install
-   code runs there with that access.
+   container has unrestricted network access, because it fetches the package.
+   With `--allow-install-scripts`, untrusted install code runs there with that access.
 3. **Run.** The server runs in a second container:
    - no host mounts, no credentials, no host environment, no proxy settings
    - all Linux capabilities dropped, `no-new-privileges`, and a non-root user
@@ -119,10 +118,10 @@ never the path of the URL.
 
 - A tool whose name has other characters than `A-Z a-z 0-9 _ . -` gets no suggested
   permission, because `*` could stand for every tool. The card names it.
-- If the server didn't run, didn't list its tools or lists a tool name twice, the card
-  suggests no rules, and there is no pin.
+- If the server didn't run, didn't list all its tools or lists a tool name twice, the card
+  suggests no rules, and there is no pin. Tools that were listed still count for mismatches.
 - If an address turns out not to be public during the run, the card keeps what was seen
-  until then, but suggests nothing, and there is no pin.
+  until then, but suggests neither the address nor a rule, and there is no pin.
 
 ## Verdicts and exit codes
 
@@ -135,8 +134,8 @@ never the path of the URL.
 
 A target, pin or output folder that is refused ends the command with 2.
 
-If a card file can't be written, the verdict is still shown, and a run that would have
-ended with 0 ends with 3. It ends with 2 if a link has replaced the output folder.
+If a card file can't be written, the verdict is still shown, and a run that would have ended
+with 0 ends with 3. It ends with 2 if a link or another folder has replaced the output folder.
 
 ## Mismatch rules
 
@@ -158,25 +157,27 @@ ended with 0 ends with 3. It ends with 2 if a link has replaced the output folde
 ## Output
 
 By default the files go to `./mcp-audit-trust/<name>-<hash>/`. The hash comes from
-the target without its version, so the same target always gets the same folder. Use
-`--out DIR` to choose another directory.
+the target without its version, so another version gets the same folder. The client entry
+and the permissions on the card use the same `<name>-<hash>`. Use `--out DIR` to choose
+another directory.
 
 - `card.json`: the full card (`schema: mcp-audit.trust-card/1`). `--json`
   also prints it to stdout.
 - `card.html`: a small self-contained page with the main content. All
   server-provided text is escaped.
-- `pin.json`: tool names, redacted descriptions, and SHA-256 hashes of each
-  description, input schema and annotation set (`schema:
-  mcp-audit.trust-pin/1`).
+- `pin.json`: the target, tool names, redacted descriptions and annotations, and SHA-256
+  hashes of the target, each description and each input schema (`schema:
+  mcp-audit.trust-pin/2`). A pin of another format is refused.
 
 On macOS and Linux only you can read these files (mode `0600`); on Windows the folder's
 permissions decide. Two runs of one target at the same time can leave the card of one and the
-pin of the other: they belong together if the card's `pin_surface_sha256` is the pin's
-`surface_sha256`. It is `null` if the run made no pin.
+pin of the other. The card's `pin_surface_sha256` is the `surface_sha256` of the pin that its
+run made, or `null`. If they agree, the tools are the same; that doesn't show that both files
+come from one run.
 
 The card ends with suggested lines to paste yourself after review:
 
-- a pinned launch entry with the exact version
+- a launch entry with the version that was installed or, if none was, published
 - Claude Code tool permissions: `allow` only for read-only tools whose call
   completed successfully with no observed effects in a complete run, `deny` for declared-destructive, injection-matching or
   high-mismatch tools, and `ask` for the rest
@@ -194,13 +195,13 @@ cp ./mcp-audit-trust/server-4ff14f6459c2653f/pin.json ./server.pin.json
 mcp-audit trust io.github.owner/server --pin ./server.pin.json
 ```
 
-The file passed to `--pin` is never overwritten. If a card would replace it, also through a
-link, the command ends with 2 before anything starts. Every output is a new file that
+If an output would replace the file passed to `--pin`, also through a link, the command ends
+with 2 before anything starts, and it checks again before it writes. Every output is a new file that
 takes the place of the old one, so nothing is written through a link, and all go to the
 folder that was checked, even if its name is moved meanwhile (not on Windows). The output folder
-itself can't be a link either; that also ends with 2. If the `--pin` file is the `pin.json` in the
-output directory, the new surface is written to `pin.new.json` instead, so a
-drifted surface never quietly becomes the next baseline.
+itself can't be a link either, and one that exists at the start must still be the same when
+writing starts. Otherwise the command ends with 2 and writes no file. If the `--pin` file is the `pin.json` in the
+output directory, the new surface is written to `pin.new.json`, so the baseline stays.
 
 If a run makes no pin, a `pin.json` that is still in the folder is from an earlier run, and
 the output says so.

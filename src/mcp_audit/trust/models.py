@@ -7,7 +7,6 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 CARD_SCHEMA = "mcp-audit.trust-card/1"
-PIN_SCHEMA = "mcp-audit.trust-pin/1"
 
 TargetKind = Literal["registry", "npm", "pypi", "url"]
 CheckStatus = Literal["pass", "warn", "fail", "unknown", "info"]
@@ -57,8 +56,9 @@ class Resolution(BaseModel):
 
     input: str
     kind: TargetKind
-    # From the checked target alone: the same in every run, whatever a registry answers.
+    # Both from the checked target alone: the same in every run, whatever a registry answers.
     target_sha256: str = ""
+    client_key: str = "server"
     server_name: str | None = None
     registry_listed: bool | None = None
     registry_status: str | None = None
@@ -190,7 +190,7 @@ class PinnedTool(BaseModel):
 
 
 class TrustPin(BaseModel):
-    schema_: str = Field(default=PIN_SCHEMA, alias="schema")
+    schema_: Literal["mcp-audit.trust-pin/2"] = Field(default="mcp-audit.trust-pin/2", alias="schema")
     created_at: str
     target: str
     # What pins are compared by: a registry can stop naming the server.

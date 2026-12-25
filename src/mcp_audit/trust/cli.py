@@ -7,7 +7,6 @@ import os
 import secrets
 from contextlib import suppress
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import anyio
 import click
@@ -21,10 +20,9 @@ from mcp_audit.trust.resolve import (
     DEFAULT_REGISTRY_URL,
     Resolver,
     TargetError,
-    canonical_name,
     default_fetcher,
     parse_target,
-    target_digest,
+    target_key,
 )
 from mcp_audit.trust.run import TrustOptions, run_trust
 from mcp_audit.trust.sandbox import (
@@ -35,7 +33,6 @@ from mcp_audit.trust.sandbox import (
     SandboxConfig,
 )
 from mcp_audit.trust.session import ExercisePlan
-from mcp_audit.trust.verdict import key_of
 
 EXIT_CODES = {"no_mismatches_observed": 0, "review": 1, "do_not_install": 1, "incomplete": 3}
 
@@ -62,12 +59,13 @@ def _outputs(folders: list[Path], pin: Path | None) -> tuple[Path, Path, Path]:
 RELATIVE = {os.open, os.mkdir, os.rename, os.unlink} <= os.supports_dir_fd
 
 
-def _is_at(opened: int | None, folder: Path) -> bool:
-    """Whether the open output folder still has its name."""
+def _place(folder: Path | int) -> tuple[int, int] | None:
+    """Which folder this is, whatever its name: device and file number, or None if there is none."""
     try:
-        return opened is None or os.path.samestat(os.fstat(opened), folder.stat())
+        found = os.stat(folder)
     except OSError:
-        return False
+        return None
+    return found.st_dev, found.st_ino
 
 
 def _open(folders: list[Path]) -> int | None:
@@ -187,15 +185,16 @@ def trust(
         try:
             previous = TrustPin.model_validate_json(pin_path.read_text(encoding="utf-8"))
         except (OSError, ValidationError, ValueError) as exc:
-            raise click.BadParameter(f"Not a trust pin ({type(exc).__name__}).", param_hint="--pin") from None
+            raise click.BadParameter(
+                f"Not a trust pin of the current format ({type(exc).__name__}). "
+                "Run once without --pin to make a new one.",
+                param_hint="--pin",
+            ) from None
     # The folder depends on the target alone, so the next run finds it again.
-    readable = canonical_name(checked)
-    if checked.kind == "url":
-        readable = urlsplit(checked.name).hostname or ""
-    folder = f"{key_of(readable)[:64].strip('-')}-{target_digest(checked)[:16]}"
     base = Path("mcp-audit-trust")
-    folders = [out_dir] if out_dir else [base, base / folder]
+    folders = [out_dir] if out_dir else [base, base / target_key(checked)]
     _outputs(folders, pin_path)
+    before = _place(folders[-1])
     options = TrustOptions(
         sandbox=SandboxConfig(
             binary=runtime,
@@ -223,7 +222,8 @@ def trust(
         opened = _open(folders)
         try:
             card_file, page_file, pin_file = _outputs(folders, pin_path)
-            if not _is_at(opened, folders[-1]):
+            here = _place(folders[-1] if opened is None else opened)
+            if here != _place(folders[-1]) or before not in (None, here):
                 raise click.BadParameter("The output folder was replaced, so nothing is written.")
             files = {card_file: payload + "\n", page_file: html(card)}
             if result.pin is not None:
@@ -232,8 +232,8 @@ def trust(
                 _put(opened, path, text)
                 written.append(path)
         finally:
-            moved = not _is_at(opened, folders[-1])
             if opened is not None:
+                moved = _place(opened) != _place(folders[-1])
                 os.close(opened)
     except click.BadParameter as exc:
         failure, refused = f"Error: {exc.message}", True

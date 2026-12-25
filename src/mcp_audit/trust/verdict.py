@@ -31,7 +31,6 @@ _LOCAL_CLAIM = re.compile(
     r"\b(local(?:ly)?|offline|no network|on-device|never (?:sends|leaves)|private)\b", re.I
 )
 _NAMESPACE_CHECKS = {"namespace.repository", "namespace.remote_host", "namespace.package_ownership"}
-_KEY = re.compile(r"[^A-Za-z0-9_-]+")
 
 
 def utc_now() -> str:
@@ -214,16 +213,6 @@ def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, st
     )
 
 
-def server_key(resolution: Resolution) -> str:
-    base = resolution.server_name or (resolution.package.identifier if resolution.package else "") or "server"
-    return key_of(base)
-
-
-def key_of(name: str) -> str:
-    """The last part of a name that is already shown, fit for a key or a folder."""
-    return _KEY.sub("-", name.rsplit("/", 1)[-1]).strip("-") or "server"
-
-
 _RULE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 _NO_RULE = "No rule suggested"
 
@@ -231,7 +220,7 @@ _NO_RULE = "No rule suggested"
 def suggestions(
     resolution: Resolution, observation: Observation, found: list[Mismatch], command: list[str] | None
 ) -> list[Suggestion]:
-    key = server_key(resolution)
+    key = resolution.client_key
     if observation.refused:
         # What this command refused to contact is not suggested either.
         resolution = resolution.model_copy(update={"remote": None})
