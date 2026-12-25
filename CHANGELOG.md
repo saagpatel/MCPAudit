@@ -43,8 +43,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such as `unreadable config file: PermissionError`. Plain `check` said `unreadable config`.
 - In a discovered config, a server map that is `null`, a Cursor or VS Code file with only
   comments and an empty VS Code `settings.json` count as no servers.
-- `check`, `checkup`, `inspect` and `watch` say in one sentence what is missing if the home
-  or the working directory cannot be worked out, and exit 1.
 - `check --project` run from the home directory reads `~/.vscode/mcp.json` too.
 - `watch` notices configs that are replaced, removed, added or restored while it runs.
 - `watch` writes the JSON and the SARIF report independently and names each one that failed.

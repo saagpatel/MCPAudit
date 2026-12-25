@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Mapping
 from copy import copy
 from dataclasses import dataclass
@@ -23,21 +22,6 @@ PROOF_INSTALL_NOTICE = (
     "For proof-before-action on PATH, install Proof directly with: "
     "uv tool install mcp-audits-proof (a uv tool extra does not expose its scripts)."
 )
-
-
-# They read configs of the home and the working directory and may write a report over a file.
-_NEED_BOTH_PLACES = {"check", "checkup", "inspect", "scan", "watch"}
-
-
-def _lost_place() -> str | None:
-    """What to say if the home or the working directory cannot be worked out."""
-    if os.path.expanduser("~") == "~":
-        return "The home directory cannot be worked out. Set HOME to your home directory and run this again."
-    try:
-        os.getcwd()
-    except OSError:
-        return "The working directory cannot be read or is gone. Change to another one and run this again."
-    return None
 
 
 def _import_command_module(module: str) -> ModuleType:
@@ -99,8 +83,6 @@ class LazyGroup(click.Group):
         spec = self.registry.get(cmd_name)
         if spec is None:
             return None
-        if self.registry is COMMANDS and cmd_name in _NEED_BOTH_PLACES and (lost := _lost_place()):
-            raise click.ClickException(lost)  # before the import, which already asks for the home
         if isinstance(spec, NamespaceSpec):
             if spec.implementation is None:
                 return LazyGroup(name=cmd_name, help=spec.help, registry=spec.children)

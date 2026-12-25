@@ -5,8 +5,6 @@ from __future__ import annotations
 import itertools
 import json
 import os
-import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -97,28 +95,6 @@ def test_discover_reports_lost_places(home: Path, monkeypatch: pytest.MonkeyPatc
     assert not names and {e.reason for e in errors} == {f"cannot resolve config paths: {error.__name__}"}
     lost = [ClientType.CLAUDE_CODE, ClientType.VSCODE] if place == "cwd" else list(ClientType)
     assert sorted(e.client for e in errors) == sorted(lost)
-
-
-LOSE = {
-    "home": "import os, pwd; os.environ.pop('HOME'); pwd.getpwuid = {}.__getitem__",
-    "working": "import os; os.mkdir('gone'); os.chdir('gone'); os.rmdir(os.getcwd())",
-}
-FORMS = "check|check --include-discovered --scan-compatible-sources|checkup|inspect|watch".split("|")
-
-
-@pytest.mark.parametrize("place", LOSE)
-@pytest.mark.parametrize("command", FORMS)
-def test_nothing_is_read_or_written_without_both_places(home: Path, place: str, command: str) -> None:
-    config = home / ".claude.json"
-    before = config.read_bytes()
-    code = LOSE[place] + "\nfrom mcp_audit.cli import main; main()"
-    option = "--json" if command == "watch" else "--output-json"
-    args = [sys.executable, "-c", code, *command.split(), option, str(config)]
-    result = subprocess.run(args, cwd=home, capture_output=True, text=True)
-    assert result.returncode == 1 and result.stderr.startswith(f"Error: The {place} directory")
-    assert result.stderr.count("\n") == 1 and not result.stdout and config.read_bytes() == before
-    args[2:] = [code, "skills", "scan", "--help"]
-    assert subprocess.run(args, cwd=home, capture_output=True).returncode == 0
 
 
 @pytest.mark.parametrize("project", ["cwd", "home", "option", "option from home", "option linked to home"])
