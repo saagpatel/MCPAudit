@@ -60,8 +60,9 @@ before. Report fields, exit codes and `schema_version` do not change.
   name. The `serve` tool `check_server` returns an error for every server while any
   discovered config has one, the entries of other Claude Code projects included.
   `pin`, `list_discovered_servers` and the `get_*_findings` tools leave the entry out
-  without a warning. `mcp-audit discover` names each config file with such an entry;
-  correct its `type` there.
+  without a warning. `mcp-audit discover` names each discovered config file with such an
+  entry, and `mcp-audit check` each one it reviews, a file given with `--config`
+  included. Correct the entry's `type` there.
 - Detectors find more in this release, so a policy on injection, SSRF, egress or
   severity can newly fail on an unchanged server.
 - `check --canary-observe` is experimental. Its output, rules and flags may change in a
