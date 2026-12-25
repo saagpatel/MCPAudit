@@ -19,12 +19,11 @@ def is_project_config(path: Path) -> bool:
     path = Path(os.path.abspath(path))
     if path.name == ".mcp.json":
         return True
-    if path.name != "mcp.json" or path.parent.name not in (".vscode", ".cursor"):
-        return False
-    try:
-        return path != Path.home() / path.parent.name / "mcp.json"
-    except RuntimeError:  # no home folder resolves, so this is not known to be the user's own file
-        return True
+    return (
+        path.name == "mcp.json"
+        and path.parent.name in (".vscode", ".cursor")
+        and path != Path.home() / path.parent.name / "mcp.json"
+    )
 
 
 class ConfigParseError(Exception):
@@ -102,13 +101,10 @@ class ConfigDiscoverer(ABC):
         ...
 
     def locations(self) -> list[Path]:
-        """The candidate paths, each once. Raises :class:`ConfigParseError` if they cannot be worked out.
-
-        Path.cwd() raises OSError in a deleted folder, Path.home() RuntimeError when no home resolves.
-        """
+        """The candidate paths, each once. Raises :class:`ConfigParseError` if they cannot be worked out."""
         try:
             return list(dict.fromkeys(self.config_paths()))
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError) as exc:  # no working directory, or no home
             where = f"({self.client.value} config locations)"
             reason = f"cannot resolve config paths: {type(exc).__name__}"
             raise ConfigParseError(where, self.client, reason) from exc

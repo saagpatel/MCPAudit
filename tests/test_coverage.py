@@ -739,7 +739,7 @@ def test_coverage_policy_and_extended_sarif_cli(tmp_path: Path) -> None:
         [
             "check",
             "--config",
-            "examples/sandbox/fixtures/synthetic-mcp-config.json",
+            str(Path(__file__).parents[1] / "examples/sandbox/fixtures/synthetic-mcp-config.json"),
             "--config-only",
             "--skip-connect",
             "--override-config",

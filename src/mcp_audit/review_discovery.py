@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import stat
 from dataclasses import dataclass, field
@@ -82,7 +83,7 @@ def _read_bounded(path: Path, *, explicit: bool) -> str:
         content = stream.read(MAX_CONFIG_BYTES + 1)
     if len(content) > MAX_CONFIG_BYTES:
         raise _SourceLimitError(f"config exceeds {MAX_CONFIG_BYTES}-byte limit")
-    text = content.decode("utf-8-sig")
+    text = io.TextIOWrapper(io.BytesIO(content), encoding="utf-8-sig").read()  # line ends as in discovery
     _check_structure(text)
     return text
 
@@ -177,17 +178,9 @@ def review_sources(
     skipped with a diagnostic where scan would have read it.
     """
     sources = ReviewSources()
-    lost: ConfigParseError | None = None
-    try:
-        project = Path(os.path.abspath(project or Path.cwd()))
-    except OSError as exc:  # the working directory was deleted; the clients that need it say so too
-        reason = f"cannot resolve config paths: {type(exc).__name__}"
-        lost = ConfigParseError("(cursor project config location)", ClientType.CURSOR, reason)
-        project = Path()
-    try:
-        moved = {Path.cwd() / name: project / name for name in (".mcp.json", ".vscode/mcp.json")}
-    except OSError:
-        moved = {}
+    project = Path(os.path.abspath(project or Path.cwd()))
+    # Only the first of two equal paths is the project's; run from home, the other is the user's own.
+    moved = {Path.cwd() / name: project / name for name in (".mcp.json", ".vscode/mcp.json")}
     candidates: list[tuple[Path, ClientType, bool]] = []
     if config is not None:
         candidates.append((config, ClientType.CLAUDE_CODE, True))
@@ -196,17 +189,10 @@ def review_sources(
         for client, discoverer in _DISCOVERERS.items():
             if client not in selected_clients:
                 continue
-            try:
-                paths = discoverer().locations()
-            except ConfigParseError as exc:
-                sources.errors.append(exc)
-                continue
-            candidates.extend((moved.get(path, path), client, False) for path in paths)
+            paths = discoverer().config_paths()
+            candidates.extend((moved.pop(path, path), client, False) for path in paths)
         if ClientType.CURSOR in selected_clients and not scan_compatible:
-            if lost:
-                sources.errors.append(lost)
-            else:
-                candidates.append((project / ".cursor" / "mcp.json", ClientType.CURSOR, False))
+            candidates.append((project / ".cursor" / "mcp.json", ClientType.CURSOR, False))
     seen: set[Path] = set()
     for path, client, explicit in candidates:
         identity = path.absolute()

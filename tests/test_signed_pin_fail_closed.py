@@ -28,6 +28,8 @@ from tests.conftest import make_server_config
 
 TOOL = ToolInfo(name="list_items", description="List items", input_schema={"type": "object"})
 
+POLICIES = Path(__file__).parents[1] / "examples/policies"
+
 
 @pytest.fixture
 def trust(tmp_path: Path) -> Path:
@@ -269,7 +271,7 @@ def test_withheld_artifact_baseline_is_not_reported_as_legacy(
     assert withheld.servers == ["fixture"]
     assert "Re-pin with" not in withheld.message
 
-    policy = load_policy(Path("examples/policies/integrity-aware-ci.yaml"))
+    policy = load_policy(POLICIES / "integrity-aware-ci.yaml")
     result = evaluate_policy(report, policy)
     assert not result.passed
     assert "fail_on.integrity" in {v.rule for v in result.violations}
@@ -280,7 +282,7 @@ def test_withheld_artifact_baseline_is_not_reported_as_legacy(
     "policy_name", ["ci-strict.yaml", "balanced-team-ci.yaml", "integrity-aware-ci.yaml"]
 )
 def test_example_ci_policies_gate_pin_integrity(policy_name: str) -> None:
-    assert load_policy(Path("examples/policies") / policy_name).fail_on_pin_integrity
+    assert load_policy(POLICIES / policy_name).fail_on_pin_integrity
 
 
 def _skipped_report(config: ServerConfig) -> AuditReport:
@@ -1021,7 +1023,7 @@ def test_keys_only_ci_detects_manifest_attacks(
         monkeypatch, signed_store.path, ci_trust, config, [TOOL], skip_connect=True, integrity_check=True
     )
     assert [f.rule_id for f in report.audits[0].pin_integrity_findings] == ["MCP027"]
-    result = evaluate_policy(report, load_policy(Path("examples/policies/integrity-aware-ci.yaml")))
+    result = evaluate_policy(report, load_policy(POLICIES / "integrity-aware-ci.yaml"))
     assert not result.passed
     assert "fail_on.pin_integrity" in {v.rule for v in result.violations}
 
