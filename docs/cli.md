@@ -97,7 +97,8 @@ decides what happens next:
   options outside the frozen translation table, and argument values that cannot
   be printed safely on one line.
   For example, bare `scan` suggests
-  `mcp-audit check --include-discovered --connect-all`, and `scan --json PATH`
+  `mcp-audit check --include-discovered --connect-all` (which tries to start or
+  contact every workstation server, but no project server), and `scan --json PATH`
   suggests a command using `--output-json PATH`. An unsupported `--clients`
   spelling gets no replacement, because any runnable suggestion would widen the
   client selection.

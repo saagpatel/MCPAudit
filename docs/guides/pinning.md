@@ -9,8 +9,10 @@ mcp-audit pin
 mcp-audit check --include-discovered --connect-all --pin-check
 ```
 
-Pinning can start configured servers to obtain their tool surfaces. Run it only
-for configurations you intend to inspect. The default stored representation
+Pinning can start configured servers to obtain their tool surfaces, and the
+`check --include-discovered --connect-all` line tries to start or
+contact every workstation server, but no project server. Run them only for
+configurations you intend to inspect. The default stored representation
 redacts credentials in launch arguments; `--no-redact-args` explicitly stores
 raw arguments, including secrets, and should be avoided.
 

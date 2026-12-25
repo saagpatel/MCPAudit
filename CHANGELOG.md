@@ -144,6 +144,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- npm artifact checks now follow the strongest algorithm in the published
+  integrity value. Before, any matching hash was enough, so a matching SHA-1
+  could hide a sha512 mismatch.
+- `--download-artifacts` pin capture now warns when SHA-1 is the only npm hash
+  it can check. Such bytes are still baselined (the stored baseline is sha256),
+  but the warning says the check against the publisher's hash rests on SHA-1.
 - The PyPI and MCP Registry publish jobs pin uv to CI's version (`0.13.0`)
   instead of installing the latest uv at publish time.
 
