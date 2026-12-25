@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import json
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -15,6 +16,11 @@ Severity = Literal["high", "medium", "low", "info"]
 Verdict = Literal["no_mismatches_observed", "review", "do_not_install", "incomplete"]
 ObservationMode = Literal["container", "outside", "none"]
 ObservationStatus = Literal["complete", "partial", "failed", "skipped"]
+
+
+def whole_text(value: Any) -> Any:
+    """JSON-like data in which half a character, which no output accepts, is replaced."""
+    return json.loads(json.dumps(value, ensure_ascii=False).encode("utf-8", "replace"))
 
 
 class Check(BaseModel):

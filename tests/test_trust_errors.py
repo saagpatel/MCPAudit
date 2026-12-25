@@ -36,6 +36,7 @@ from mcp_audit.trust.sandbox import (
     without_private_text,
 )
 from mcp_audit.trust.session import ExercisePlan, _describe, _without_logs, observe_remote, observe_stdio
+from mcp_audit.trust.verdict import build_card
 from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch, registry_routes, server_json
 
 SECRET = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz123456"
@@ -174,8 +175,15 @@ async def test_a_client_that_disappears_still_gives_a_card(tmp_path: Path, gone_
 @pytest.mark.parametrize(
     ("answer", "left"),
     [
-        ("Error: No such container: x", []),
-        ("Error: x: image not known", []),
+        ("Error: No such container: NAME", ["-run:"]),
+        ("Error: NAME: image not known", ["-server-", "-sink-", "-install-"]),
+        ('Error: no container with name or ID "NAME" found: no such container', ["-run:"]),
+        ("Error: No such image: NAME", ["-server-", "-sink-", "-install-"]),
+        ("Error: No such container: NAME-2", ["-server-", "-sink-", "-install-", "-run:"]),
+        (
+            "cannot remove NAME: no such file; No such container: other",
+            ["-server-", "-sink-", "-install-", "-run:"],
+        ),
         ("daemon says no", ["-server-", "-sink-", "-install-", "-run:"]),
         (
             "dial unix /x/docker.sock: connect: no such file or directory",
@@ -193,7 +201,7 @@ async def test_a_refused_clean_up_is_named_piece_by_piece(
 ) -> None:
     client = tmp_path / "docker"
     (tmp_path / "answer").write_text(answer)
-    client.write_text(f"#!/bin/sh\ncat {tmp_path}/answer >&2\nexit 1\n")
+    client.write_text(f'#!/bin/sh\nsed "s/NAME/$3/" {tmp_path}/answer >&2\nexit 1\n')
     client.chmod(0o755)
     notes: list[str] = []
     sandbox = Sandbox(SandboxConfig(binary=str(client)), notes.append)
@@ -202,7 +210,8 @@ async def test_a_refused_clean_up_is_named_piece_by_piece(
     assert len(notes) == len(left)
     assert all(piece in note for piece, note in zip(left, notes, strict=True))
     assert not any(word in note for word in (SECRET, PASSWORD) for note in notes)
-    assert all((WITHHELD if len(answer) > MAX_ERROR_BYTES else answer[-9:]) in note for note in notes)
+    ending = WITHHELD if len(answer) > MAX_ERROR_BYTES else answer.split("NAME")[-1][-5:]
+    assert all(ending in note for note in notes)
 
 
 @pytest.mark.parametrize("failing", ["commit", "run"])
@@ -381,6 +390,11 @@ def test_the_home_path_is_hidden_without_the_variable(monkeypatch: pytest.Monkey
     monkeypatch.setattr("os.path.expanduser", lambda _: "/Users/made-up")
     text = without_private_text("see /Users/made-up/x and %2FUsers%2Fmade-up%2Fx")
     assert text == "see ~/x and ~%2Fx"
+    monkeypatch.setattr("os.path.expanduser", lambda _: "/home/Example User")
+    text = without_private_text(
+        "file:///home/Example%20User/a %2fhome%2fexample%20user%2Fa /home/Example%20User2/a"
+    )
+    assert text == "file://~/a ~%2Fa /home/Example%20User2/a"
 
 
 @pytest.mark.parametrize("odd", ["digest", "version", "variable"])
@@ -426,3 +440,24 @@ async def test_a_client_that_hangs_is_waited_for_only_once(
     await sandbox.__aexit__()
     assert time.monotonic() - begun < 5 and len(notes) == 1
     assert all(name in notes[0] for name in (sandbox.server, sandbox.sink, sandbox.installer, sandbox.image))
+
+
+async def test_a_package_without_a_command_is_not_named_with_its_credential(tmp_path: Path) -> None:
+    client = tmp_path / "docker"
+    client.write_text(
+        '#!/bin/sh\n[ "$1" = version ] && echo "1 linux/any"\n'
+        '[ "$1" = run ] && echo \'MCPAUDIT_META={"version": "1.0.0"}\'\nexit 0\n'
+    )
+    client.chmod(0o755)
+    package = PackageRef(registry_type="npm", identifier=SECRET, version="1.0.0")
+    options = TrustOptions(sandbox=SandboxConfig(binary=str(client)))
+    observation, _, _ = await run.observe_container(package, options)
+    assert observation.error is not None and SECRET not in observation.model_dump_json()
+
+
+def test_published_text_with_half_a_character_still_gives_a_whole_card() -> None:
+    npm = {"name": "x\ud800", "version": "1.0.0", "repository": "https://github.com/o/\ud800", "bin": "c.js"}
+    fetch = FakeFetch({"https://registry.npmjs.org/x/": npm, REGISTRY: {"servers": []}})
+    resolution = Resolver(fetch, REGISTRY).resolve("npm:x@1.0.0")
+    assert resolution.checks
+    build_card(resolution, Observation(mode="none", status="skipped"), [], None).model_dump_json()

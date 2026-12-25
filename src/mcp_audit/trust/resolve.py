@@ -18,7 +18,16 @@ from typing import Any, cast
 from urllib.parse import quote, urlsplit
 
 from mcp_audit.redaction import redact_text
-from mcp_audit.trust.models import Check, CheckStatus, EnvVar, PackageRef, RemoteRef, Resolution, TargetKind
+from mcp_audit.trust.models import (
+    Check,
+    CheckStatus,
+    EnvVar,
+    PackageRef,
+    RemoteRef,
+    Resolution,
+    TargetKind,
+    whole_text,
+)
 
 DEFAULT_REGISTRY_URL = "https://registry.modelcontextprotocol.io"
 NPM_URL = "https://registry.npmjs.org"
@@ -191,8 +200,7 @@ def default_fetcher(registry_url: str = DEFAULT_REGISTRY_URL) -> Fetcher:
 
 
 def _str(value: object) -> str | None:
-    # Published JSON can hold half a character, which no output accepts.
-    return value.encode("utf-8", "replace").decode() if isinstance(value, str) and value else None
+    return value if isinstance(value, str) and value else None
 
 
 def _prose(value: object, limit: int = 600) -> str | None:
@@ -211,10 +219,12 @@ def _list(value: object) -> list[Any]:
 
 class Resolver:
     def __init__(self, fetch: Fetcher, registry_url: str = DEFAULT_REGISTRY_URL) -> None:
-        self.fetch = fetch
+        # Everything published passes here once, before anything is read from it.
+        self.fetch: Fetcher = lambda url: whole_text(fetch(url))
         self.registry_url = registry_url.rstrip("/")
 
     def resolve(self, raw: str) -> Resolution:
+        raw = whole_text(raw)
         target = parse_target(raw)
         resolution = Resolution(input=raw, kind=target.kind)
         if target.kind == "registry":

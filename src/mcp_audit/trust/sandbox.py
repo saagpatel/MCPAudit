@@ -29,7 +29,7 @@ import anyio
 from mcp.client.stdio import StdioServerParameters
 
 from mcp_audit.redaction import redact_text
-from mcp_audit.trust.models import FileChange, NetworkEvent, PackageRef
+from mcp_audit.trust.models import FileChange, NetworkEvent, PackageRef, whole_text
 
 DEFAULT_NODE_IMAGE = "node:24-slim"
 DEFAULT_PYTHON_IMAGE = "python:3.13-slim"
@@ -101,7 +101,13 @@ class RuntimeUnavailable(RuntimeError):
 
 
 class SandboxError(RuntimeError):
-    """The sandbox could not be prepared; the server was not started."""
+    """The sandbox could not be prepared; the server was not started.
+
+    Its text ends up in the card, and can name a package, a command or a path.
+    """
+
+    def __init__(self, text: str) -> None:
+        super().__init__(without_private_text(text))
 
 
 @dataclass(frozen=True)
@@ -155,7 +161,11 @@ def parse_stat(output: str) -> dict[str, str]:
 
 CLEANUP_SECONDS = 60.0
 MAX_ERROR_BYTES = 65_536
-_ALREADY_GONE = re.compile(rb"no such (container|image)|image not known", re.IGNORECASE)
+# What Docker and Podman say when exactly this container or image isn't there.
+_ALREADY_GONE = {
+    "rm": r"(no such container:? {name}|no container with name or id \"?{name})(?![\w.-])",
+    "rmi": r"(no such image:? {name}|{name}: image not known)(?![\w.-])",
+}
 _DIGEST_LINE = re.compile(r"[\w./:-]{1,255}@sha256:[0-9a-f]{64}")
 _RUNTIME_LINE = re.compile(r"v?\d[\w.+~-]{0,60} (?P<os>[a-z]{1,16})/[a-z0-9_]{1,16}")
 WITHHELD = "[error output too long to check for credentials, left out]"
@@ -166,9 +176,10 @@ def without_private_text(text: str) -> str:
     text = redact_text(text)
     # Without HOME this asks the system, as the clients do.
     if (home := os.path.expanduser("~").rstrip("/\\")) not in {"", "~"}:
-        text = re.sub(re.escape(home) + r"(?![\w-]|\.\w)", "~", text)
-        # Clients also write the path of their socket like this, inside an address.
-        text = re.sub(re.escape(quote(home, safe="")), "~", text, flags=re.IGNORECASE)
+        # Inside an address the path is encoded, with or without its slashes.
+        for form in dict.fromkeys((home, quote(home), quote(home, safe=""))):
+            flags = re.IGNORECASE if "%" in form else re.NOFLAG
+            text = re.sub(re.escape(form) + r"(?![\w-]|\.\w)", "~", text, flags=flags)
     return text
 
 
@@ -400,7 +411,9 @@ class Sandbox:
         try:
             result = await self.docker(verb, "-f", name, check=False, timeout=2 * CLEANUP_SECONDS)
             lines = [line for line in result.stderr.splitlines() if line.strip()]
-            if result.returncode == 0 or (lines and all(map(_ALREADY_GONE.search, lines))):
+            pattern = _ALREADY_GONE[verb].format(name=re.escape(name))
+            gone = [re.search(pattern.encode(), line, re.IGNORECASE) for line in lines]
+            if result.returncode == 0 or (gone and all(gone)):
                 return
             reason = error_tail(result.stderr, 3) or f"exit code {result.returncode}"
         except SandboxError as error:
@@ -729,8 +742,7 @@ def _meta(stdout: str) -> dict[str, object]:
         if line.startswith("MCPAUDIT_META="):
             try:
                 value = json.loads(line.removeprefix("MCPAUDIT_META="))
-                # The package chose this text. Half a character would fit into no output.
-                value = json.loads(json.dumps(value, ensure_ascii=False).encode("utf-8", "replace"))
+                value = whole_text(value)  # The package chose this text.
             except ValueError:
                 break
             if isinstance(value, dict):
