@@ -161,7 +161,8 @@ class _PinServerOptions(TypedDict, total=False):
     "--config-only",
     is_flag=True,
     default=False,
-    help="Use only --config and do not discover workstation MCP configs.",
+    help="Use only --config and do not discover workstation MCP configs. An existing pin is then kept, not "
+    "replaced; that is no error (exit code 0).",
 )
 def pin_command(
     ctx: click.Context,

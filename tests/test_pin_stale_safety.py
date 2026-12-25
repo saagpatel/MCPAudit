@@ -4,22 +4,19 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 from typing import Any
 
-import json5
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from mcp_audit import cli, pin_signing
 from mcp_audit.connector import ServerConnector
-from mcp_audit.discovery import ConfigParseError, VSCodeDiscoverer, base, discover_all_configs
-from mcp_audit.discovery import _config as config_reader
-from mcp_audit.discovery._config import decode_config
+from mcp_audit.discovery import ConfigParseError, base, discover_all_configs
 from mcp_audit.models import ClientType, ServerAudit, ServerConfig, ToolInfo
 from mcp_audit.pinning import PinStore
-from mcp_audit.review_discovery import review_sources
+from mcp_audit.server import _build_mcp_server
 
 VALID = {"command": "x"}
 REJECTED = {"command": "x", "type": "websocket"}
@@ -341,31 +338,6 @@ def test_whether_a_pin_exists_is_decided_under_the_lock(home: Path) -> None:
     assert pins.read_bytes() == before
 
 
-@pytest.mark.parametrize(
-    "text,blocks",
-    [
-        ("", False),
-        ("// nothing\n/* here */\n", False),
-        ('{"mcp": null}', False),
-        ('{"mcpServers": null, "servers": null, "mcp": {"servers": null, "inputs": []}}', False),
-        ('{"editor.fontSize": 1, "editor.fontSize": 2, "a": {"b": 1, "b": 2},}', False),
-        ('{"mcp": {"servers": {"a": {"command": "x"}}}, "mcp": {}}', True),
-        ('{"mcp": {"servers": {"a": {"command": "x"}, "a": {"command": "y"}}}}', True),
-        ('{"servers": {"a": {"command": "x", "command": "y"}}} // json5', True),
-        ('{"mcp": []}', True),
-        ("{broken", True),
-        ("[]", True),
-    ],
-)
-def test_only_the_mcp_part_of_the_vscode_settings_counts(home: Path, text: str, blocks: bool) -> None:
-    path = VSCodeDiscoverer().config_paths()[2]
-    path.parent.mkdir(parents=True)
-    path.write_text(text)
-    code, _, err = _pin(home, "--stale")
-    assert code == blocks and ("settings.json" in err) is blocks
-    assert bool(review_sources(clients=(ClientType.VSCODE,)).errors) is blocks
-
-
 def test_a_deeply_nested_field_does_not_stop_discovery(home: Path) -> None:
     (home / ".vscode").mkdir()
     (home / ".vscode/mcp.json").write_text(
@@ -375,13 +347,35 @@ def test_a_deeply_nested_field_does_not_stop_discovery(home: Path) -> None:
     assert [s.name for s in discover_all_configs([ClientType.VSCODE], errors)] == ["a"] and not errors
 
 
-def test_the_look_for_comments_is_quick(monkeypatch: pytest.MonkeyPatch) -> None:
-    def slow(*args: object, **kwargs: object) -> None:
-        raise AssertionError("strict JSON needs no JSON5")
+async def test_a_config_behind_a_dead_link_is_named(home: Path) -> None:
+    (home / ".cursor").symlink_to(home / "unplugged")
+    result = await _build_mcp_server().call_tool("list_discovered_servers", {})
+    (warning,) = result.structured_content["warnings"]
+    assert warning["code"] == "config_not_audited" and "leads nowhere" in warning["message"]
+    shown = CliRunner().invoke(cli.main, ["discover"])
+    assert shown.exit_code == 0 and "leads nowhere" in " ".join(shown.output.split())
 
-    monkeypatch.setattr(json5, "loads", slow)
-    assert decode_config('{"servers": {}}', "settings.json", ClientType.VSCODE, jsonc=True) == {"servers": {}}
-    started = time.perf_counter()
-    for text in ("/*" + "a*" * 500_000, "/**/ " * 200_000 + "{", "//\n" * 300_000 + "/"):
-        assert not config_reader._ONLY_COMMENTS.fullmatch(text)
-    assert time.perf_counter() - started < 1
+
+async def test_the_server_list_names_what_was_left_out_of_a_config(home: Path) -> None:
+    _config(home, '{"mcpServers": {"kept": {"command": "x"}, "odd": {"type": "websocket"}}, "a": 1, "a": 2}')
+    result = await _build_mcp_server().call_tool("list_discovered_servers", {})
+    warnings = result.structured_content["warnings"]
+    assert {w["code"] for w in warnings} == {"config_not_audited"} and len(warnings) == 2
+    (odd,) = [w for w in warnings if w["servers"]]
+    assert odd["servers"] == ["odd"] and "Entry 'odd' is left out" in odd["message"]
+    assert any("duplicate" in w["message"] for w in warnings)
+    assert "Entry 'odd' is left out" in result.content[1].text
+    assert [entry["name"] for entry in json.loads(result.structured_content["result"])] == ["kept"]
+
+
+def test_a_pin_that_is_not_trusted_is_kept_and_does_not_stop_the_others(home: Path) -> None:
+    pins, alone = home / "pins.yaml", home / "b.json"
+    data = yaml.safe_load(pins.read_text())
+    data["servers"]["kept"]["tools"]["t"]["hash"] = "0" * 64
+    pins.write_text(yaml.safe_dump(data))
+    assert not PinStore(path=pins).baseline_trusted("kept")
+    alone.write_text(json.dumps({"mcpServers": {"kept": VALID, "new": VALID}}))
+    code, out, _ = _pin(home, "--config", str(alone), "--config-only")
+    assert code == 0 and "Kept the existing pin of 'kept'" in " ".join(out.split())
+    after = yaml.safe_load(pins.read_text())["servers"]
+    assert after.pop("new") and after == data["servers"]

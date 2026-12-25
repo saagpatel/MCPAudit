@@ -918,6 +918,8 @@ class PinStore:
             # Re-read under the lock: another process may have written pins
             # since this store loaded, and mutating a stale copy would erase them.
             self._data = self._load(strict=True)
+            if not replace and server_name in (self._data.get("servers") or {}):
+                return False  # also for a pin that is not trusted: it stays, and other servers go on
             self._check_manifest_writable()
             if migrate_unsigned_v2 and not self.unsigned_v2_migration_allowed(server_name):
                 raise PinSigningError("Unsigned v2 migration is no longer eligible; review the pin again.")
@@ -928,8 +930,6 @@ class PinStore:
                 )
             if "servers" not in self._data:
                 self._data["servers"] = {}
-            if not replace and server_name in self._data["servers"]:
-                return False
             if not self.baseline_usable(server_name):
                 # Never carry a withheld (v1 or unauthenticated) entry into the new baseline.
                 self._data["servers"][server_name] = {"tools": {}}
