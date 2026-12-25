@@ -22,7 +22,7 @@ from rich.text import Text
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.discovery import _DISCOVERERS
 from mcp_audit.models import AuditReport, ClientType, ServerAudit
-from mcp_audit.redaction import one_line, one_line_path
+from mcp_audit.redaction import one_line, one_line_error, one_line_path
 from mcp_audit.report import ReportGenerator
 from mcp_audit.report import error_console as _error_console
 from mcp_audit.terminal_text import TerminalSafeLogFilter, terminal_safe
@@ -143,7 +143,7 @@ async def _watch_loop(
                 scan_options, config_paths=read, override_applier=override_applier, console=_console
             )
         except (OSError, ValueError) as exc:
-            raise click.ClickException(one_line(str(exc))) from exc
+            raise click.ClickException(one_line_error(exc, extra_path)) from exc
         if previous is not None:
             _render_diff(previous, report)
         previous = report
@@ -190,7 +190,9 @@ async def _changes(awatch: Any, look: Callable[[], _Seen], seen: _Seen) -> Async
                     return
         except (OSError, RuntimeError) as exc:  # watchfiles raises both
             if (now := look()) == seen:
-                _error_console.print(terminal_safe(f"Cannot watch: {one_line(str(exc))}"), style="red")
+                _error_console.print(
+                    terminal_safe(f"Cannot watch: {one_line_error(exc, *seen)}"), style="red"
+                )
                 raise SystemExit(1) from None
         seen = now
         yield

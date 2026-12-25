@@ -1413,6 +1413,17 @@ def one_line_path(path: str | Path) -> str:
     return one_line(text)
 
 
+def one_line_error(exc: Exception, *paths: Path | None) -> str:
+    """The text of an exception for one message line; its own path and ``paths`` lose a login."""
+    text = str(exc)
+    if isinstance(exc, OSError) and isinstance(exc.filename, str | Path):
+        text = f"{exc.strerror}: {one_line_path(exc.filename)}"
+    for path in paths:
+        if path is not None and "@" in str(path):
+            text = text.replace(str(path), one_line_path(path))
+    return one_line(strip_controls(text))
+
+
 def _redact_text(value: str) -> str:
     """Redact likely credential values while preserving useful context.
 

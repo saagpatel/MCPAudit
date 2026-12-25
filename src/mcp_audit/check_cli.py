@@ -20,7 +20,7 @@ from mcp_audit.checkup import generate_card, load_previous, sticker
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import ClientType, ScanWarning
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
-from mcp_audit.redaction import one_line, one_line_path
+from mcp_audit.redaction import one_line_error, one_line_path
 from mcp_audit.report import ReportGenerator
 from mcp_audit.review_discovery import review_sources, server_identity
 from mcp_audit.terminal_summary import summary_console
@@ -72,13 +72,6 @@ def _recovery_error(
         f"Scanned: {'yes' if scanned else 'no'}\nWritten: {written_state}\nExit code: {exit_code}",
         exit_code=exit_code,
     )
-
-
-def _failure_text(exc: Exception, config: Path | None) -> str:
-    text = str(exc)
-    if config is not None and "@" in str(config):
-        text = text.replace(str(config), one_line_path(config))
-    return one_line(strip_controls(text))
 
 
 def _validate_destinations(
@@ -490,7 +483,9 @@ def check(
                     "Selection must match exactly one server with no config diagnostics. Use inspect."
                 )
             servers = selected
-            out.print(terminal_safe(f"Connecting to {server_id} from {servers[0].config_path}."))
+            out.print(
+                terminal_safe(f"Connecting to {server_id} from {one_line_path(servers[0].config_path)}.")
+            )
         elif connect_all:
             out.print("Connecting to the reviewed fleet; project servers require --connect-project-configs.")
         if connecting:
@@ -623,11 +618,12 @@ def check(
             stage = "--html destination"
             from mcp_audit.htmlreport import HtmlReportGenerator
 
-            html.write_text(HtmlReportGenerator().generate(out_report, show_host=show_host), encoding="utf-8")
+            # Encode first: a text that cannot be encoded must not empty an existing report.
+            html.write_bytes(HtmlReportGenerator().generate(out_report, show_host=show_host).encode())
             written.append(html)
         if card is not None:
             stage = "--card destination"
-            card.write_text(generate_card(report, names=names, previous=previous_report), encoding="utf-8")
+            card.write_bytes(generate_card(report, names=names, previous=previous_report).encode())
             written.append(card)
             stage = "terminal rendering"
             out.print(terminal_safe(sticker(report)))
@@ -641,7 +637,7 @@ def check(
             raise click.exceptions.Exit(2)
     except (OSError, ValueError) as exc:
         raise _recovery_error(
-            _failure_text(exc, config),
+            one_line_error(exc, config),
             stage,
             "check the named input or output path, then rerun mcp-audit check",
             scanned=scanned,
@@ -719,7 +715,7 @@ def inspect(
         sources = review_sources(config, include_discovered, project, clients)
     except (OSError, ValueError) as exc:
         raise _recovery_error(
-            _failure_text(exc, config),
+            one_line_error(exc, config),
             "config discovery and parsing",
             "check the selected config path, then rerun mcp-audit inspect",
             scanned=False,

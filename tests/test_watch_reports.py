@@ -290,13 +290,26 @@ def test_check_protects_the_place_of_a_client_config_that_is_not_there_yet(
     assert result.exit_code == 2 and "aliases an input file" in _text(result)
 
 
-@pytest.mark.parametrize("command", ["check", "inspect"])
-def test_check_and_inspect_name_a_written_file_without_its_login(home: Path, command: str) -> None:
+def test_check_names_a_failed_and_a_written_file_without_their_logins(home: Path) -> None:
     (home / "mcp.json").write_text(EMPTY)
     (home / "user:made-up-password@host").mkdir()
-    out = "user:made-up-password@host/x"
-    text = _text(CliRunner().invoke(main, [command, "--config", "mcp.json", "--output-json", out]))
-    assert "Wrote <redacted>@host/x" in text and "made-up-password" not in text
+    out = ["--output-json", "user:made-up-password@host/x", "--html", "user:made-up-password@missing/x"]
+    for command in ("check", "inspect"):
+        text = _text(CliRunner().invoke(main, [command, "--config", "mcp.json", *out[:2]]))
+        assert "Wrote <redacted>@host/x" in text and "made-up-password" not in text
+    text = _text(CliRunner().invoke(main, ["check", "--config", "mcp.json", *out]))
+    assert "Written: <redacted>@host/x" in text and "No such file or directory: <redacted>@missing/x" in text
+    assert "made-up-password" not in text
+
+
+@pytest.mark.parametrize("flag", ["--html", "--card"])
+def test_a_report_that_cannot_be_encoded_leaves_the_old_one(home: Path, flag: str) -> None:
+    (home / "mcp.json").write_text(ONE.replace('"a"', r'"a\ud800b"'))
+    (home / "old").write_text("old")
+    names = ["--names"] if flag == "--card" else []
+    result = CliRunner().invoke(main, ["check", "--config", "mcp.json", flag, "old", *names])
+    assert result.exit_code == 1 and "surrogates not allowed" in _text(result)
+    assert (home / "old").read_text() == "old"
 
 
 def test_watch_shows_no_login_in_a_server_name_or_a_project_key(
@@ -307,16 +320,10 @@ def test_watch_shows_no_login_in_a_server_name_or_a_project_key(
     key = "user:made-up-password@host/r"
     both = {"mcpServers": {SECRET_URL: shell}, "projects": {key: {"mcpServers": {"a": shell}}}}
     events = [lambda: config.write_text(json.dumps(both))]
-    text = _text(_watch(monkeypatch, events, "--verbose", "--json", "out.json"))
-    assert "(new server)" in text and "made-up-password" not in text
-    pointers = [a["server"]["config_pointer"] for a in json.loads(Path("out.json").read_text())["audits"]]
+    text = _text(_watch(monkeypatch, events, "--verbose", "--json", SECRET_URL))
+    assert "(new server)" in text and "JSON report written to" in text and "made-up-password" not in text
+    pointers = [a["server"]["config_pointer"] for a in json.loads(Path(SECRET_URL).read_text())["audits"]]
     assert "/projects/<redacted>@host~1r/mcpServers/a" in pointers
-
-
-def test_the_written_line_shows_no_password(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (home / ".claude.json").write_text(EMPTY)
-    text = _text(_watch(monkeypatch, [], "--json", SECRET_URL))
-    assert "JSON report written to" in text and "made-up-password" not in text
 
 
 @not_root
