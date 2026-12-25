@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from click.testing import CliRunner
@@ -231,16 +232,11 @@ def test_the_main_file_is_read_once(home: Path, monkeypatch: pytest.MonkeyPatch)
 
     for index in range(5):
         (home / ".codex" / f"p{index}.config.toml").write_text(CODEX_PROFILE)
-    reads: list[Path] = []
-    real = codex._server_table
-
-    def spy(text: str, path: Path) -> dict[str, object]:
-        reads.append(path)
-        return real(text, path)
-
+    spy = Mock(wraps=codex._server_table)
     monkeypatch.setattr(codex, "_server_table", spy)
     _read(ClientType.CODEX)
-    assert [path.name for path in reads].count("config.toml") == 2  # for itself and for all profiles
+    names = [call.args[1].name for call in spy.call_args_list]
+    assert names.count("config.toml") == 2  # for itself and for all profiles
 
 
 def test_every_source_left_out_is_reported(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
