@@ -341,8 +341,9 @@ async def observe_remote(
     """
     capture = ProtocolCapture(ProtocolObservation())
     tools: list[ToolInfo] = []
-    transport = PublicOnlyTransport() if public_only else None
+    transport: PublicOnlyTransport | None = None
     try:
+        transport = PublicOnlyTransport() if public_only else None
         with anyio.fail_after(plan.startup_timeout):
             async with (
                 (
@@ -375,8 +376,7 @@ async def observe_remote(
     for summary in observation.tools:
         summary.skip_reason = "remote server: tools are not called from outside"
     if transport is not None and transport.backend.refused:
-        # As if the refusal had come before connecting, also when an earlier connection was allowed.
-        observation.status, observation.error = "skipped", NOT_PUBLIC
-        observation.tools, observation.tools_listed = [], False
-        return []
+        # Also when an earlier connection was allowed. The tools seen by then stay as evidence.
+        observation.status = "partial" if observation.tools_listed else "skipped"
+        observation.error, observation.refused = NOT_PUBLIC, True
     return tools

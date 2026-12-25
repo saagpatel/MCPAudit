@@ -35,8 +35,8 @@ mcp-audit trust pypi:package==0.4.1             # PyPI project
 mcp-audit trust https://mcp.example.com/mcp     # remote server (outside view only)
 ```
 
-It never discovers, reads or edits your MCP client configuration. The only
-inputs are the target you name and public registry metadata.
+It never discovers, reads or edits your MCP client configuration. Its inputs are
+the target you name, public registry metadata and, with `--pin`, an earlier pin.
 
 ## What it does
 
@@ -83,7 +83,7 @@ inputs are the target you name and public registry metadata.
      placeholder addresses, and every TCP connection and UDP datagram is
      redirected to a local recorder. That recorder notes the host, port, TLS
      SNI and HTTP `Host`, never paths, headers or bodies, then closes the
-     connection. Nothing the server sends leaves the sandbox.
+     connection. No network traffic of the server leaves the sandbox.
 6. **Judge.** It writes a verdict card and a pin of the tool surface.
 
 A remote URL taken from registry metadata is only contacted through
@@ -121,6 +121,8 @@ never the path of the URL.
   permission, because `*` could stand for every tool. The card names it.
 - If the server didn't run, didn't list its tools or lists a tool name twice, the card
   suggests no rules, and there is no pin.
+- If an address turns out not to be public during the run, the card keeps what was seen
+  until then, but suggests nothing, and there is no pin.
 
 ## Verdicts and exit codes
 
@@ -131,8 +133,10 @@ never the path of the URL.
 | `do_not_install` | 1 | At least one high mismatch, such as a read-only tool writing files, an ownership check failing, or injection text. |
 | `incomplete` | 3 | The server could not be observed, or observation stopped early. |
 
+A target, pin or output folder that is refused ends the command with 2.
+
 If a card file can't be written, the verdict is still shown, and a run that would have
-ended with 0 ends with 3.
+ended with 0 ends with 3. It ends with 2 if a link has replaced the output folder.
 
 ## Mismatch rules
 
@@ -159,11 +163,14 @@ the target without its version, so the same target always gets the same folder. 
 
 - `card.json`: the full card (`schema: mcp-audit.trust-card/1`). `--json`
   also prints it to stdout.
-- `card.html`: a small self-contained page with the same content. All
+- `card.html`: a small self-contained page with the main content. All
   server-provided text is escaped.
 - `pin.json`: tool names, redacted descriptions, and SHA-256 hashes of each
   description, input schema and annotation set (`schema:
   mcp-audit.trust-pin/1`).
+
+Only you can read these files (mode `0600`). Two runs of one target at the same time can leave
+the card of one and the pin of the other.
 
 The card ends with suggested lines to paste yourself after review:
 
@@ -181,13 +188,20 @@ that were added, removed, or changed (description, schema or annotations). A
 server that drops every tool is drift too:
 
 ```sh
-cp ./mcp-audit-trust/server-*/pin.json ./server.pin.json
+cp ./mcp-audit-trust/server-4ff14f6459c2653f/pin.json ./server.pin.json
 mcp-audit trust io.github.owner/server --pin ./server.pin.json
 ```
 
-The file passed to `--pin` is never overwritten. If it is the `pin.json` in the
+The file passed to `--pin` is never overwritten. If a card would replace it, also through a
+link, the command ends with 2 before anything starts. Every output is a new file that
+takes the place of the old one, so nothing is written through a link, and all go to the
+folder that was checked, even if its name is moved meanwhile (not on Windows). The output folder
+itself can't be a link either; that also ends with 2. If the `--pin` file is the `pin.json` in the
 output directory, the new surface is written to `pin.new.json` instead, so a
 drifted surface never quietly becomes the next baseline.
+
+If a run makes no pin, a `pin.json` that is still in the folder is from an earlier run, and
+the output says so.
 
 ## Limits
 
@@ -215,9 +229,9 @@ drifted surface never quietly becomes the next baseline.
 
 ## Cleanup
 
-Each run removes its containers and its run image, including after Ctrl-C.
-The base images and the small sinkhole image stay cached. Everything the
-command creates carries the label `io.mcp-audit.trust=1`, so leftovers from
+Each run tries to remove its containers and its run image, also after Ctrl-C.
+The base images and the small sinkhole image stay cached. The
+containers and the run image carry the label `io.mcp-audit.trust=1`, so leftovers from
 a killed process can be found with:
 
 ```sh
