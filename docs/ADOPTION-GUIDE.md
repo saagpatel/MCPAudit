@@ -23,14 +23,15 @@ When you are ready to inspect live MCP metadata, run a connected review:
 mcp-audit check --include-discovered --connect-all --inject-check
 ```
 
-Workstation servers are the ones a client config sets up for all your work.
-Project servers come from project files such as `.mcp.json`, and from the
-per-project entries inside `~/.claude.json`. Discovery reads both kinds, but
-`--connect-all` leaves project servers alone unless you add
-`--connect-project-configs`. Each one it leaves out is reported as
-`project_config_not_connected`, and no live check has seen it. The same holds on
-a CI runner, where the workstation servers are the runner user's. To gate only
-what the repo declares, select its reviewed file with `--config FILE` instead.
+Workstation servers are the ones discovery finds in the user-level client configs
+it supports. It skips linked files. Project servers come from project files such
+as `.mcp.json`, and from the current project's entry in `~/.claude.json`; the
+entries of other projects are not read. `--connect-all` leaves project servers
+alone unless you add `--connect-project-configs`. Each one it found and left out
+is reported as `project_config_not_connected`, and no live check has seen it. The
+same holds on a CI runner, where the workstation servers are the runner user's. To
+gate only what the repo declares, select its reviewed file with `--config FILE`
+instead.
 
 To audit one explicit config file without also reviewing workstation-discovered
 configs, pass `--config` alone:

@@ -46,6 +46,10 @@ installs the scaffold's dependencies and runs its tests. The audit step,
 `mcp-audit check --config`, neither starts the configured server nor contacts its
 endpoint.
 
+On a Mac that has the folder `~/Library/Caches/uv`, first run
+`export UV_CACHE_DIR="$HOME/.cache/uv"`. Without it, `mcpforge validate` 0.3.4
+reports the import and the tests as failed.
+
 ```bash
 tmpdir="$(mktemp -d)"
 
