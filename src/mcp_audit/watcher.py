@@ -22,7 +22,7 @@ from rich.text import Text
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.discovery import _DISCOVERERS
 from mcp_audit.models import AuditReport, ClientType, ServerAudit
-from mcp_audit.redaction import one_line, one_line_error, one_line_path
+from mcp_audit.redaction import one_line, one_line_error, one_line_path, report_path
 from mcp_audit.report import ReportGenerator
 from mcp_audit.report import error_console as _error_console
 from mcp_audit.terminal_text import TerminalSafeLogFilter, terminal_safe
@@ -253,8 +253,8 @@ def _render_diff(prev: AuditReport, curr: AuditReport) -> None:
             # A pointer into a project holds the project's address: keep only the map name.
             parts = pointer.split("/")[1:-1]
             map_name = "/".join(parts[2:] if parts[:1] == ["projects"] else parts)
-            place = (one_line_path(config_path), one_line_path(project_path), one_line(map_name))
-            text += " in " + " ".join(filter(None, place))
+            place = (report_path(config_path), report_path(project_path), map_name)
+            text += " in " + " ".join(one_line(part) for part in place if part)
         return terminal_safe(text).plain
 
     added = set(curr_names) - set(prev_names)

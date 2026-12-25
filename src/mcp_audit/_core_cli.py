@@ -13,6 +13,7 @@ from mcp_audit.models import (
     ClientType,
     ConfigHealthFinding,
 )
+from mcp_audit.redaction import hide_paths, paths_to_hide, report_path
 from mcp_audit.report import error_console
 from mcp_audit.scan_translation import classify_scan_options
 from mcp_audit.taxonomy import config_health_rule_id, finding_url, render_finding_reference
@@ -78,7 +79,7 @@ def discover(client_filter: str | None, verbose: bool) -> None:
     table.add_column("Credentials", style="dim")
 
     for s in servers:
-        scope = "global" if s.project_path is None else _truncate(s.project_path, 30)
+        scope = "global" if s.project_path is None else _truncate(report_path(s.project_path), 30)
         command_or_url = terminal_safe(s.url or s.command or "—")
         if s.args and not verbose:
             command_or_url.append(f" (+{len(s.args)} args)", style="dim")
@@ -412,8 +413,11 @@ def _render_config_health_findings(findings: list[ConfigHealthFinding]) -> None:
 
     console.print("[yellow]Config health warnings found.[/yellow]")
     for finding in findings:
-        console.print(terminal_safe(f"- {finding.summary}"), style="yellow")
+        summary = hide_paths(finding.summary, paths_to_hide(finding.config_paths))
+        console.print(terminal_safe(f"- {summary}"), style="yellow")
         console.print(terminal_safe(f"  How to fix: {finding.remediation}"))
         if finding.config_paths:
-            console.print(terminal_safe("  config_path: " + "; ".join(finding.config_paths)))
+            console.print(
+                terminal_safe("  config_path: " + "; ".join(map(report_path, finding.config_paths)))
+            )
         console.print(terminal_safe(f"  see: {finding_url(config_health_rule_id(finding.finding_type))}"))
