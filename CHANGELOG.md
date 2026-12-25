@@ -83,7 +83,8 @@ before. Report fields, exit codes and `schema_version` do not change.
   normal network access, then run in a second with all capabilities dropped and
   a network sinkhole that records DNS, TCP and UDP attempts without letting them
   out (IPv6 may be blocked without being recorded). Neither has host mounts or
-  credentials.
+  credentials. Proxy settings of the container client are not passed on, so an
+  install behind a proxy can fail.
   Tools declared read-only are eligible for calls with synthetic inputs, and
   `--safe-tool` makes a tool without that hint eligible too. Safety checks and the
   call budget can still leave an eligible tool uncalled; `card.json` and `card.html`

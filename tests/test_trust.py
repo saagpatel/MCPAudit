@@ -916,7 +916,9 @@ async def test_installer_inputs_never_reach_the_run_image_env(monkeypatch: pytes
     docker = sandbox.docker
     assert isinstance(docker, FakeDocker)
     install = next(call for call in docker.calls if call[0] == "run")
-    assert "--env" not in install and not any(arg.startswith("MCPAUDIT_") for arg in install)
+    env = [value for flag, value in zip(install, install[1:], strict=False) if flag == "--env"]
+    assert env and all(value.lower().endswith("_proxy=") for value in env)
+    assert not any(arg.startswith("MCPAUDIT_") for arg in install)
     assert install[-4:-2] == ("notes-mcp@1.2.3", "notes-mcp")
 
 

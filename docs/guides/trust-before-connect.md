@@ -57,7 +57,7 @@ inputs are the target you name and public registry metadata.
    the only step that does. With `--allow-install-scripts`, untrusted install
    code runs there with that access.
 3. **Run.** The server runs in a second container:
-   - no host mounts, no credentials, no host environment
+   - no host mounts, no credentials, no host environment, no proxy settings
    - all Linux capabilities dropped, `no-new-privileges`, and a non-root user
      (`10001`)
    - memory, CPU and process limits
@@ -101,6 +101,11 @@ Desktop, colima or OrbStack. MCPAudit uses the `docker` CLI and respects
 `DOCKER_CONTEXT` and `DOCKER_HOST`. Use `--runtime` for another compatible
 CLI. If no runtime is reachable, nothing is installed or started and the
 command exits with code 3.
+
+Behind a proxy the package install can fail. The Docker client normally copies the
+`proxies` of its `config.json`, password included, into every container. MCPAudit
+sets those variables to empty in each container it starts and in the sinkhole image
+build, so no proxy settings are passed on and there is no option to allow them.
 
 ## Verdicts and exit codes
 
