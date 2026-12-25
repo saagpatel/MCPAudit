@@ -290,8 +290,9 @@ def _missing_local_binary(server: ServerConfig, paths: dict[str, Path] | None = 
         # Cache only lexical parsing; expansion and filesystem state stay live.
         try:
             return not path.expanduser().exists()
-        except (OSError, RuntimeError):
-            # Up to Python 3.13 a command in a folder that may not be opened raises here.
+        except (OSError, RuntimeError, ValueError):
+            # No usable path, such as an unknown ~user or a NUL. Up to Python 3.13 a
+            # command in a folder that may not be opened raises here too.
             return True
     return False
 

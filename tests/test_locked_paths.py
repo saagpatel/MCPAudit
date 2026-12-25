@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner, Result
@@ -84,6 +86,34 @@ def test_watch_starts_on_the_configs_it_can_open(locked: Path) -> None:
         list(watchfiles.watch(locked / "mcp.json", stop_event=stop, rust_timeout=50))
 
 
+@pytest.mark.parametrize("folder_locked", [False, True])
+def test_watch_leaves_out_a_file_that_may_not_be_read_but_protects_it(
+    locked: Path, monkeypatch: pytest.MonkeyPatch, folder_locked: bool
+) -> None:
+    home = locked.parent
+    _config(home)
+    locked.chmod(0o700)
+    secret = locked / "mcp.json"
+    secret.write_text('{"mcpServers": {}}')
+    secret.chmod(0)
+    linked = home / "linked.json"
+    linked.hardlink_to(secret)
+    locked.chmod(0 if folder_locked else 0o700)
+    watched: list[str] = []
+
+    async def awatch(*paths: str) -> AsyncIterator[object]:
+        watched.extend(paths)
+        for path in paths[:0]:
+            yield path
+
+    monkeypatch.setitem(sys.modules, "watchfiles", SimpleNamespace(awatch=awatch))
+    result = _run("watch", "--json", str(home / "out.json"))
+    assert result.exit_code == 0 and watched == [str(home / ".claude.json")], result.output
+    assert (home / "out.json").exists()
+    for output in (secret, linked):
+        assert _run("watch", "--json", str(output)).exit_code == 2
+
+
 def test_a_server_command_in_a_locked_folder_does_not_stop_the_others(locked: Path) -> None:
     _config(locked.parent, command=str(locked / "server"))
     for command in ("discover", "check"):
@@ -92,13 +122,25 @@ def test_a_server_command_in_a_locked_folder_does_not_stop_the_others(locked: Pa
         assert "Permission denied" not in result.output
 
 
+def test_a_command_that_is_no_path_does_not_stop_the_others(locked: Path) -> None:
+    servers = {"bad": {"command": "~no\0one/x"}, "good": {"command": "/no/such/program"}}
+    (locked.parent / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    result = _run("check", "--json")
+    findings = json.loads(result.stdout)["config_health_findings"]
+    assert {"bad", "good"} <= {f["server_name"] for f in findings if "binary" in f["finding_type"]}, findings
+
+
 @pytest.mark.parametrize("text", ["x" * 1500, "a\0b", "~no-such-user-here/x", "{}" * 3000])
 def test_a_launch_text_that_is_no_path_is_no_artifact(text: str) -> None:
     server = make_server_config(command="no-such-command-here", args=[text])
     assert resolve_artifact_paths(server) == []
 
 
-@pytest.mark.parametrize("action", [[], ["--refresh", "a"]])
-def test_a_missing_extra_config_gives_a_message(locked: Path, action: list[str]) -> None:
-    result = _run("pin", *action, "--config", "nope.json", "--pin-file", str(locked.parent / "pins.yaml"))
-    assert result.exit_code == 1 and "Config file not found: nope.json" in result.stderr
+@pytest.mark.parametrize("action", [[], ["--refresh", "a"], ["--stale"]])
+def test_an_unusable_extra_config_gives_a_clean_message(locked: Path, action: list[str]) -> None:
+    pins = str(locked.parent / "pins.yaml")
+    result = _run("pin", *action, "--config", "\x1b[31mtoken=made-up-value", "--pin-file", pins)
+    assert result.exit_code == 1 and "Config file not found" in result.stderr
+    assert "\x1b" not in result.stderr and "made-up-value" not in result.stderr
+    result = _run("pin", *action, "--config", str(locked / "x.json"), "--pin-file", pins)
+    assert result.exit_code == 1 and "Failed to read" in result.stderr and "Permission" in result.stderr

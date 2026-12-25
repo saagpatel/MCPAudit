@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **`pin --clear-stale --apply` no longer deletes anything.** It stops with exit code 1.
+  `pin --clear-stale` only lists stale pins, each with the command that removes it:
+  `mcp-audit pin --clear NAME`. Scripts that use `--apply` there must change.
+- On 3.x do not use `pin --clear-stale --apply`; use `pin --clear NAME` for each server
+  you removed. 3.x treats a server as removed when its config file cannot be read or its
+  entry is malformed, and deletes its baseline and signing expectation.
+- `pin --stale` and `pin --clear-stale` do not list a server whose entry is rejected, and
+  stop with exit code 1 while a config cannot be read in full. They still list servers
+  pinned with `--config` unless you pass the same file again, and servers named only in
+  a project file such as `.mcp.json` of another folder. Check each name before you
+  remove it.
+
 ### Added
 
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
@@ -38,6 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `pin --clear-stale` only lists stale pins and changes nothing. With `--apply` it is
+  refused with exit code 1, because no comparison with the configs it can read tells for
+  certain which pins nobody needs. Remove each pin by name with `pin --clear NAME`.
+  `pin --stale` and `pin --clear-stale` print that command for every stale pin, in
+  `--json` as `clear_command`, with the full path of a `--pin-file` you gave.
 - **Breaking behavior:** MCP `serve` lookup tools no longer connect to servers
   by default. Static results include a coverage warning. Pass `connect=true`
   to restore live probing of workstation-scope servers, which can start
@@ -61,6 +80,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Python 3.11 to 3.13 a very long launch argument stopped `pin` with a traceback, and
   a server command in a folder that may not be opened stopped `check` and `discover`.
 - `pin --config` with a missing or unusable file gives a message instead of a traceback.
+- Reports can be written while a config is in a folder that may not be opened. That
+  config is still protected from being overwritten by a report.
+- `pin --clear ''` removes the pin of a server with an empty name. Before, it pinned
+  every server.
 - Package references follow each runner's option grammar
   (`--verify-artifacts`, MCP025/MCP026, and the checkup's auto-updating
   launch count). `uv run --with pkg==1.0 server.py` resolves `pkg` as a

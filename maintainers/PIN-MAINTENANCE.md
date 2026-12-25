@@ -200,28 +200,21 @@ mcp-audit pin --clear github
 
 `pin --stale` is read-only. It compares stored pin baselines to currently
 discovered MCP client config names without connecting to servers and without
-deleting anything. Use it to find likely removed servers, then clear one
-reviewed server at a time with `pin --clear <server>`.
+deleting anything. For each stale pin it prints the command that removes it
+(`clear_command` in `--json`). Check each name, then run its command.
 
-When a review shows that all stale baselines are intentionally removed, preview
-the bulk cleanup first:
+`pin --clear-stale` prints the same list and changes nothing either. With `--apply` it
+is refused with exit code 1: no comparison with the configs it can read tells for
+certain which pins nobody needs, so there is no command that removes them together.
 
-```bash
-mcp-audit pin --clear-stale
-mcp-audit pin --clear-stale --json
-```
+Both exit with code 1 and print the reason to stderr while a config cannot be read in
+full (broken JSON, an empty file, a folder that may not be opened, a link that leads
+nowhere). Fix the named file first; an empty config can hold `{}` or be deleted.
+`pin --clear <server>` works meanwhile. Servers pinned with `--config FILE` look stale
+unless you pass the same `--config` again, and so do servers named only in a project
+file of another folder. With `--config-only` every pin made from another config is listed.
 
-`pin --clear-stale` is dry-run by default. It prints the same stale server set
-that would be removed and keeps the pin file unchanged. After reviewing every
-server in the list, apply the cleanup explicitly:
-
-```bash
-mcp-audit pin --clear-stale --apply
-```
-
-Prefer `--clear` for removed servers and `--refresh` for changed servers. MCPAudit
-keeps bulk stale cleanup dry-run by default because deleting multiple baselines
-at once can hide accidental config loss.
+Prefer `--clear` for removed servers and `--refresh` for changed servers.
 
 ## Routine Review
 
@@ -232,10 +225,9 @@ bash examples/maintenance/stale-pin-review.sh
 ```
 
 It writes discovered server names, pin status, and stale pin JSON into a local
-review folder. It also writes a dry-run bulk cleanup preview. It does not change
-pins.
+review folder. It does not change pins.
 
 For GitHub Actions, start from `examples/ci/pin-stale-review.yml`. The workflow
-runs `scan --skip-connect` and `pin --stale --json`, then uploads both review
+runs `check --skip-connect` and `pin --stale --json`, then uploads both review
 artifacts. Treat the stale report as a prompt for manual review; clear only
 servers that were intentionally removed.

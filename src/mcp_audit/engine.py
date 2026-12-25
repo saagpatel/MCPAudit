@@ -19,6 +19,7 @@ import os
 import platform
 import shlex
 import socket
+import stat
 import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
@@ -40,6 +41,7 @@ from mcp_audit.confighealth import config_health_findings
 from mcp_audit.connector import ServerConnector, describe_exception
 from mcp_audit.coverage import OPTIONAL_CHECKS, build_coverage
 from mcp_audit.discovery import ConfigParseError, discover_all_configs
+from mcp_audit.discovery.base import present
 from mcp_audit.models import (
     AnnotationFinding,
     AuditReport,
@@ -1329,9 +1331,9 @@ def _parse_extra_config(path: Path, parse_errors: list[ConfigParseError] | None 
     from mcp_audit.api import parse_config
 
     try:
-        if not path.exists():
+        if not present(path):
             raise ValueError(f"Config file not found: {path}")
-        if not path.is_file():
+        if not stat.S_ISREG(path.stat().st_mode):
             raise ValueError(f"Config path is not a regular file: {path}")
         servers = parse_config(
             path.read_text(encoding="utf-8-sig"), source=str(path), parse_errors=parse_errors

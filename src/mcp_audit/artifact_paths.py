@@ -22,8 +22,15 @@ def validate_artifact_paths(outputs: Iterable[tuple[str, Path | None]], inputs: 
     destinations = [(flag, path) for flag, path in outputs if path is not None]
     if not destinations:
         return
+    protected: list[tuple[tuple[Path, tuple[int, int] | None], str]] = []
+    hidden_input = False
     try:
-        protected = [(_identity(path), "an input file") for path in inputs]
+        for path in inputs:
+            try:
+                protected.append((_identity(path), "an input file"))
+            except PermissionError:  # in a folder that may not be opened: only its path is known
+                protected.append(((path.resolve(), None), "an input file"))
+                hidden_input = True
     except (OSError, RuntimeError) as exc:
         raise click.BadParameter(
             f"Cannot verify input paths: {type(exc).__name__}", param_hint=destinations[0][0]
@@ -31,6 +38,8 @@ def validate_artifact_paths(outputs: Iterable[tuple[str, Path | None]], inputs: 
     for flag, path in destinations:
         try:
             resolved, inode = _identity(path)
+            if hidden_input and inode is not None and resolved.stat().st_nlink > 1:
+                raise PermissionError("a hard link could lead to the input that may not be opened")
         except (OSError, RuntimeError) as exc:
             raise click.BadParameter(
                 f"Cannot verify output path: {type(exc).__name__}", param_hint=flag

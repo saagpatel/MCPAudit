@@ -124,14 +124,14 @@ maintainer triage checklist.
 
 Completed issue: <https://github.com/saagpatel/MCPAudit/issues/60>
 
-Bulk stale-pin cleanup is available through `pin --clear-stale`. It is dry-run
-by default and requires `--apply` before writing. Future cleanup feedback should
+Up to 3.x `pin --clear-stale --apply` removed all stale pins together. From 4.0.0 on
+`pin --clear-stale` only lists them with the command that removes each, because no
+comparison tells for certain which pins nobody needs. Future cleanup feedback should
 include:
 
 - the number of stale pinned servers and how often they occur;
 - why `pin --stale` plus `pin --clear <server>` is too cumbersome;
-- the dry-run output a bulk command should show before writing;
-- confirmation that explicit `--apply` behavior would be acceptable.
+- how a command could know for certain that a pin is no longer needed.
 
 ## Redaction Rules
 

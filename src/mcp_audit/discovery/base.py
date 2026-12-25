@@ -64,6 +64,11 @@ def present(path: Path) -> bool:
     return True
 
 
+def broken_link(path: Path) -> Path | None:
+    """The link on the way to a missing path that leads nowhere, such as one to a disk not plugged in."""
+    return next((p for p in (path, *path.parents) if os.path.islink(p) and not os.path.exists(p)), None)
+
+
 class ConfigDiscoverer(ABC):
     """Base class for per-client MCP config discoverers."""
 

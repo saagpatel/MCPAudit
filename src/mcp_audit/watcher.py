@@ -16,6 +16,7 @@ from rich.text import Text
 
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.discovery import discover_all_configs
+from mcp_audit.discovery.base import present
 from mcp_audit.models import AuditReport, ClientType, ServerAudit
 from mcp_audit.report import ReportGenerator
 from mcp_audit.report import error_console as _error_console
@@ -109,12 +110,13 @@ async def _watch_loop(
     gen = ReportGenerator(console=_console)
 
     extra_path = Path(extra_config) if extra_config else None
-    watch_paths = _get_watch_paths(client_list, extra_path)
+    config_paths = _get_config_paths(client_list, extra_path)
+    watch_paths = [path for path in config_paths if _watchable(path)]
     from mcp_audit.pinning import DEFAULT_PIN_PATH
 
-    _validate_watch_outputs(json_output, sarif_output, [*watch_paths, cfg_path, DEFAULT_PIN_PATH])
+    _validate_watch_outputs(json_output, sarif_output, [*config_paths, cfg_path, DEFAULT_PIN_PATH])
     if not watch_paths:
-        _console.print("[yellow]No config files found to watch.[/yellow]")
+        _console.print("[yellow]No config files found that can be watched.[/yellow]")
         return
 
     _console.print(
@@ -130,7 +132,7 @@ async def _watch_loop(
     gen.render_terminal(report, verbose=verbose)
     _render_pin_warnings(report)
     _validate_watch_outputs(
-        json_output, sarif_output, [*_get_watch_paths(client_list, extra_path), cfg_path, DEFAULT_PIN_PATH]
+        json_output, sarif_output, [*_get_config_paths(client_list, extra_path), cfg_path, DEFAULT_PIN_PATH]
     )
     _write_outputs(report, json_output, sarif_output)
 
@@ -144,7 +146,7 @@ async def _watch_loop(
         _validate_watch_outputs(
             json_output,
             sarif_output,
-            [*_get_watch_paths(client_list, extra_path), cfg_path, DEFAULT_PIN_PATH],
+            [*_get_config_paths(client_list, extra_path), cfg_path, DEFAULT_PIN_PATH],
         )
         _write_outputs(new_report, json_output, sarif_output)
         prev_report = new_report
@@ -157,16 +159,23 @@ def _render_pin_warnings(report: AuditReport) -> None:
 
 
 def _watchable(path: Path) -> bool:
-    """watchfiles stops on a path it cannot open. The scan itself still names such a config."""
+    """watchfiles stops on a path it may not read. The scan itself still names such a config."""
     try:
-        path.stat()
+        os.close(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)))
     except OSError:
         return False
     return True
 
 
 def _get_watch_paths(clients: list[ClientType] | None = None, extra_config: Path | None = None) -> list[Path]:
-    """Return deduplicated list of existing MCP config file paths."""
+    """The config files that can be watched."""
+    return [path for path in _get_config_paths(clients, extra_config) if _watchable(path)]
+
+
+def _get_config_paths(
+    clients: list[ClientType] | None = None, extra_config: Path | None = None
+) -> list[Path]:
+    """Return deduplicated list of existing MCP config file paths, those that may not be read included."""
     discovered_paths: list[Path] = []
     servers = discover_all_configs(clients, config_paths=discovered_paths)
     discovered_paths.extend(Path(server.config_path) for server in servers)
@@ -174,10 +183,10 @@ def _get_watch_paths(clients: list[ClientType] | None = None, extra_config: Path
     seen: set[str] = set()
     for p in discovered_paths:
         identity = str(p)
-        if identity not in seen and _watchable(p):
+        if identity not in seen and present(p):
             paths.append(p)
             seen.add(identity)
-    if extra_config is not None and _watchable(extra_config) and extra_config not in paths:
+    if extra_config is not None and present(extra_config) and extra_config not in paths:
         paths.append(extra_config)
     return paths
 

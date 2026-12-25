@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shlex
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
@@ -17,7 +19,8 @@ from rich.text import Text
 
 from mcp_audit.canonical import compact_json_bytes
 from mcp_audit.confighealth import duplicate_server_config_counts
-from mcp_audit.discovery import discover_all_configs
+from mcp_audit.discovery import ConfigParseError, discover_all_configs
+from mcp_audit.discovery.base import broken_link
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import (
     AuditReport,
@@ -35,6 +38,11 @@ from mcp_audit.terminal_text import strip_controls, terminal_safe
 
 console = Console()
 
+_UNSEEN_CONFIGS_NOTE = (
+    "Note: a server can be listed as stale only because its config was not read: one pinned with "
+    "--config FILE (add the same --config again), or one in a project file such as .mcp.json of "
+    "another folder."
+)
 _LEGACY_V1_NOTE = (
     "Legacy v1 baseline is not compared: every current tool is shown as new, as for a "
     "first pin. Review the full surface with `mcp-audit pin --refresh SERVER`, then apply "
@@ -54,6 +62,11 @@ _UNSIGNED_V2_MIGRATION_NOTE = (
 
 # Longest rendered value per surface field in a terminal refresh preview.
 _SURFACE_FIELD_LIMIT = 400
+
+
+def _error(exc: Exception) -> click.ClickException:
+    """A message for the terminal. The text can hold a path that someone else chose."""
+    return click.ClickException(strip_controls(redact_text(str(exc))))
 
 
 class _PinServerOptions(TypedDict, total=False):
@@ -76,7 +89,7 @@ class _PinServerOptions(TypedDict, total=False):
     "clear_stale",
     is_flag=True,
     default=False,
-    help="Review and optionally remove all stale server pin baselines.",
+    help="List stale pins like --stale. Changes nothing; remove each with --clear NAME.",
 )
 @click.option("--status", is_flag=True, default=False, help="Show pin coverage summary.")
 @click.option(
@@ -84,7 +97,7 @@ class _PinServerOptions(TypedDict, total=False):
     "stale",
     is_flag=True,
     default=False,
-    help="Show pinned servers no longer found in MCP client configs.",
+    help="Show pinned servers no longer found in MCP client configs, and how to remove each.",
 )
 @click.option(
     "--refresh",
@@ -98,7 +111,7 @@ class _PinServerOptions(TypedDict, total=False):
     "apply_refresh",
     is_flag=True,
     default=False,
-    help="Write a reviewed --refresh baseline or --clear-stale cleanup.",
+    help="Write a reviewed --refresh baseline.",
 )
 @click.option(
     "--json",
@@ -167,11 +180,19 @@ def pin_command(
     config_only: bool,
 ) -> None:
     """Pin tool schemas for drift detection on subsequent scans."""
+    if clear_stale and apply_refresh:
+        raise click.ClickException(
+            "--clear-stale only lists pins and no longer deletes them: it cannot know for certain which pins "
+            "nobody needs. No pins were changed. Remove each one by name: mcp-audit pin --clear NAME. "
+            "Without --apply it prints that command for every stale pin. Deleting them together may come "
+            "back when it can be made safe."
+        )
     if config_only and not extra_config:
         raise click.UsageError("--config-only requires --config.")
 
     if ctx.invoked_subcommand is not None:
-        if any((server_name, clear_server, clear_stale, status, stale, refresh_server, apply_refresh)):
+        names = (server_name, clear_server, refresh_server)
+        if clear_stale or status or stale or apply_refresh or any(name is not None for name in names):
             raise click.UsageError("Pin actions cannot be combined with a pin subcommand.")
         if unsigned:
             raise click.UsageError("--unsigned applies only to pin writes, not key-management commands.")
@@ -198,32 +219,23 @@ def pin_command(
             unsigned=unsigned,
         )
 
-    if json_status and not (status or stale or clear_stale or refresh_server):
+    if json_status and not (status or stale or clear_stale or refresh_server is not None):
         raise click.ClickException(
             "--json can only be used with --status, --stale, --clear-stale, or --refresh."
         )
 
-    selected_actions = sum(
-        bool(action)
-        for action in (
-            server_name,
-            clear_server,
-            clear_stale,
-            status,
-            stale,
-            refresh_server,
-        )
-    )
-    if selected_actions > 1:
+    # An empty text is a name that a config can hold, so only None means "not given".
+    names = (server_name, clear_server, refresh_server)
+    if sum(name is not None for name in names) + clear_stale + status + stale > 1:
         raise click.ClickException(
             "--server, --clear, --clear-stale, --status, --stale, and --refresh are mutually exclusive."
         )
 
-    if apply_refresh and not (refresh_server or clear_stale):
-        raise click.ClickException("--apply can only be used with --refresh or --clear-stale.")
+    if apply_refresh and refresh_server is None:
+        raise click.ClickException("--apply can only be used with --refresh.")
 
     try:
-        if clear_server:
+        if clear_server is not None:
             store.remove_server(clear_server)
             console.print(terminal_safe(f"Removed pins for server '{clear_server}'."), style="green")
             return
@@ -232,15 +244,11 @@ def pin_command(
             _render_pin_status(store, json_status)
             return
 
-        if stale:
-            _render_pin_stale(store, json_status, extra_config, config_only)
+        if stale or clear_stale:
+            _render_pin_stale(store, json_status, extra_config, config_only, pin_file, clear_stale)
             return
 
-        if clear_stale:
-            _render_pin_clear_stale(store, json_status, apply_refresh, extra_config, config_only)
-            return
-
-        if refresh_server:
+        if refresh_server is not None:
             refresh_args = (
                 refresh_server,
                 store,
@@ -286,7 +294,7 @@ def pin_keygen() -> None:
     try:
         generated = generate_keypair()
     except (OSError, ValueError, PinSigningError) as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise _error(exc) from exc
     click.echo(f"Created signing key {generated.kid}.")
     click.echo(f"Public key: {generated.public_key}")
 
@@ -307,7 +315,7 @@ def pin_rotate_key(store: object, grace_days: int, resign: bool) -> None:
             raise click.ClickException("Pin store was not initialized.")
         public_key = store.resign() if resign else store.rotate_key(grace_days)
     except (OSError, ValueError, PinSigningError) as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise _error(exc) from exc
     click.echo(
         "Re-signed pins with the current key." if resign else f"Rotated signing key ({grace_days}-day grace)."
     )
@@ -323,7 +331,7 @@ def pin_trust_key(public_key: str) -> None:
     try:
         kid = trust_key(public_key)
     except (OSError, ValueError, PinSigningError) as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise _error(exc) from exc
     click.echo(f"Trusted signing key {kid}.")
 
 
@@ -348,7 +356,7 @@ async def _run_pin(
     matched = False
     skipped_ambiguous: set[str] = set()
     for audit in report.audits:
-        if server_name and audit.server.name != server_name:
+        if server_name is not None and audit.server.name != server_name:
             continue
         matched = True
         if audit.server.name in duplicate_names:
@@ -391,7 +399,7 @@ async def _run_pin(
             style="green",
         )
 
-    if server_name and not matched:
+    if server_name is not None and not matched:
         error_console.print(
             terminal_safe(f"Server '{server_name}' not found — nothing was pinned."), style="red"
         )
@@ -688,7 +696,7 @@ async def _scan_for_pins(
     except ValueError as exc:
         if extra_config is None:
             raise
-        raise click.ClickException(str(exc)) from exc
+        raise _error(exc) from exc
     for finding in report.config_health_findings:
         if finding.finding_type == "config_parse_failure":
             click.echo(strip_controls(redact_text(finding.summary)), err=True)
@@ -1037,34 +1045,92 @@ def _status_verification(signing: dict[str, object]) -> str:
     return label
 
 
+def _unreachable_configs() -> list[str]:
+    """Config locations that discovery passes over without an error although something may be there."""
+    from mcp_audit.discovery import _DISCOVERERS
+
+    problems: list[str] = []
+    for client, discoverer in _DISCOVERERS.items():
+        try:
+            paths = discoverer().config_paths()
+        except (OSError, RuntimeError):
+            problems.append(f"{client.value} config locations cannot be resolved")
+            continue
+        for path in paths:
+            try:
+                path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                if link := broken_link(path):
+                    problems.append(f"{path}: link leads nowhere ({link})")
+            except OSError:
+                pass  # discovery reports a location that exists but cannot be read
+    return problems
+
+
 def _configured_pin_server_names(extra_config: str | None, config_only: bool) -> set[str]:
+    """Every server name the configs mention, rejected entries included.
+
+    Refuses when a config or a part of one was not read: a pin whose server is only
+    there would look stale, and cleaning would delete its baseline for good.
+    """
     from mcp_audit.engine import _parse_extra_config
 
-    if config_only:
-        configs = []
-    else:
-        configs = discover_all_configs(None)
+    errors: list[ConfigParseError] = []
+    problems = [] if config_only else _unreachable_configs()
+    configs = [] if config_only else discover_all_configs(None, errors)
     if extra_config:
         try:
-            configs.extend(_parse_extra_config(Path(extra_config)))
+            configs.extend(_parse_extra_config(Path(extra_config), errors))
         except ValueError as exc:
-            raise click.ClickException(str(exc)) from exc
-    return {server.name for server in configs}
+            raise _error(exc) from exc
+    names = {server.name for server in configs}
+    for error in errors:
+        if error.finding_type == "malformed_server_entry" and error.server_name is not None:
+            names.add(error.server_name)
+            note = f"'{error.server_name}' in {error.path} is rejected ({error.reason}); its pin is kept."
+            click.echo(strip_controls(redact_text(note)), err=True)
+        else:
+            problems.append(f"{error.path}: {error.reason}")
+    if problems:
+        raise click.ClickException(
+            strip_controls(
+                "Cannot tell which pins are stale, because not every config was read. No pins were changed. "
+                "Fix this first, then rerun:\n  "
+                + "\n  ".join(redact_text(item) for item in problems)
+                + "\nAn empty config file can hold {} or be deleted. "
+                "To remove one pin now: mcp-audit pin --clear NAME"
+            )
+        )
+    return names
+
+
+def _clear_command(server_name: str, pin_file: str | None) -> str:
+    words = ["mcp-audit", "pin", "--clear", server_name]
+    # Absolute, because a saved list may be used from another folder.
+    return shlex.join(words + (["--pin-file", os.path.abspath(pin_file)] if pin_file else []))
 
 
 def _render_pin_stale(
-    store: object, json_status: bool, extra_config: str | None = None, config_only: bool = False
+    store: object,
+    json_status: bool,
+    extra_config: str | None = None,
+    config_only: bool = False,
+    pin_file: str | None = None,
+    clear_stale: bool = False,
 ) -> None:
+    """List pins whose server no config mentions, with the command that removes each. Changes nothing."""
     from mcp_audit.pinning import PinStore as PS
 
     assert isinstance(store, PS)
     discovered_names = _configured_pin_server_names(extra_config, config_only)
     stale = store.stale_baselines(discovered_names)
+    if stale:
+        click.echo(_UNSEEN_CONFIGS_NOTE, err=True)
 
     if json_status:
         import json
 
-        payload = {
+        payload: dict[str, object] = {
             "pin_file": str(store.path),
             "discovered_server_count": len(discovered_names),
             "pinned_server_count": len(store.status()),
@@ -1078,10 +1144,14 @@ def _render_pin_stale(
                     "age": _pin_age(status.newest_pinned_at),
                     "reason": status.reason,
                     "remediation": status.remediation,
+                    "clear_command": _clear_command(status.server_name, pin_file),
                 }
                 for status in stale
             ],
         }
+        if clear_stale:
+            # 3.x consumers read these. This command never removes anything.
+            payload |= {"applied": False, "removed_server_count": 0, "removed_servers": []}
         click.echo(json.dumps(payload, indent=2, sort_keys=True))
         return
 
@@ -1103,7 +1173,6 @@ def _render_pin_stale(
     table.add_column("Tools", justify="right")
     table.add_column("Last pin")
     table.add_column("Age")
-    table.add_column("Suggested action")
 
     for status in stale:
         table.add_row(
@@ -1111,88 +1180,16 @@ def _render_pin_stale(
             terminal_safe(str(status.tool_count)),
             terminal_safe(_datetime_or_unknown(status.newest_pinned_at)),
             terminal_safe(_pin_age(status.newest_pinned_at)),
-            terminal_safe(status.remediation),
         )
 
     console.print(table)
     console.print("[yellow]Review only; no pins were changed.[/yellow]")
-
-
-def _render_pin_clear_stale(
-    store: object,
-    json_status: bool,
-    apply_clear: bool,
-    extra_config: str | None = None,
-    config_only: bool = False,
-) -> None:
-    from mcp_audit.pinning import PinStore as PS
-
-    assert isinstance(store, PS)
-    discovered_names = _configured_pin_server_names(extra_config, config_only)
-    stale = store.stale_baselines(discovered_names)
-    removed_names = [status.server_name for status in stale] if apply_clear else []
-
-    if apply_clear:
-        for server_name in removed_names:
-            store.remove_server(server_name)
-
-    if json_status:
-        import json
-
-        payload = {
-            "pin_file": str(store.path),
-            "discovered_server_count": len(discovered_names),
-            "pinned_server_count": len(store.status()) + len(removed_names),
-            "stale_server_count": len(stale),
-            "applied": apply_clear,
-            "removed_server_count": len(removed_names),
-            "removed_servers": removed_names,
-            "stale_servers": [
-                {
-                    "name": status.server_name,
-                    "tool_count": status.tool_count,
-                    "oldest_pinned_at": _datetime_or_none(status.oldest_pinned_at),
-                    "newest_pinned_at": _datetime_or_none(status.newest_pinned_at),
-                    "age": _pin_age(status.newest_pinned_at),
-                    "reason": status.reason,
-                    "remediation": status.remediation,
-                }
-                for status in stale
-            ],
-        }
-        click.echo(json.dumps(payload, indent=2, sort_keys=True))
-        return
-
-    console.print(Text.assemble(("Stale pin cleanup review:", "bold"), f" {len(stale)} server(s) not found"))
-    console.print(terminal_safe(f"Pin file: {store.path}"), style="dim")
-
-    if not stale:
-        console.print("[green]No stale server baselines found.[/green]")
-        return
-
-    from rich.table import Table
-
-    table = Table(show_header=True)
-    table.add_column("Server", style="cyan")
-    table.add_column("Tools", justify="right")
-    table.add_column("Last pin")
-    table.add_column("Age")
-
+    click.echo("To remove the pin of a server you removed on purpose:")
     for status in stale:
-        table.add_row(
-            terminal_safe(status.server_name),
-            terminal_safe(str(status.tool_count)),
-            terminal_safe(_datetime_or_unknown(status.newest_pinned_at)),
-            terminal_safe(_pin_age(status.newest_pinned_at)),
-        )
-
-    console.print(table)
-
-    if not apply_clear:
-        console.print("[yellow]Review complete; no pins were changed. Rerun with --apply to clear.[/yellow]")
-        return
-
-    console.print(terminal_safe(f"Removed {len(removed_names)} stale server baseline(s)."), style="green")
+        command = _clear_command(status.server_name, pin_file)
+        if not command.isprintable():
+            command = "(a name with unprintable characters: see clear_command in the --json output)"
+        click.echo(f"  {command}")
 
 
 def _datetime_or_none(value: datetime | None) -> str | None:
