@@ -801,7 +801,7 @@ def _refresh_cli(
 
 
 @pytest.fixture
-def legacy_pin_with_trusted_key(tmp_path: Path) -> Path:
+def legacy_pin_file(tmp_path: Path) -> Path:
     """A genuine v1 pin for tool ``status`` while the default trust store holds a key."""
     from mcp_audit import pin_signing
 
@@ -830,64 +830,62 @@ def legacy_pin_with_trusted_key(tmp_path: Path) -> Path:
 
 
 def test_refresh_reviews_v1_baseline_as_a_new_pin(
-    legacy_pin_with_trusted_key: Path, monkeypatch: pytest.MonkeyPatch
+    legacy_pin_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # 3.0 never hashes v1: the pinned "status" row is not compared or reported
     # removed; every current tool is shown as new, as for a first pin.
-    before = legacy_pin_with_trusted_key.read_bytes()
+    before = legacy_pin_file.read_bytes()
     live = [ToolInfo(name="status_v2", description="Status v2")]
-    code, output = _refresh_cli(monkeypatch, legacy_pin_with_trusted_key, live)
+    code, output = _refresh_cli(monkeypatch, legacy_pin_file, live)
     assert code == 0, output
     assert "No drift found" not in output
     assert "Legacy v1 baseline is not compared" in output
     assert "1 new, 0 changed, 0 removed" in output
 
-    code, output = _refresh_cli(monkeypatch, legacy_pin_with_trusted_key, live, "--json")
+    code, output = _refresh_cli(monkeypatch, legacy_pin_file, live, "--json")
     payload = json.loads(output)
     assert payload["drift_counts"] == {"new": 1, "changed": 0, "removed": 0}
     assert payload["drift"][0]["tool_name"] == "status_v2"
     assert payload["baseline_verified"] is False
     assert "not compared" in payload["baseline_note"]
-    assert legacy_pin_with_trusted_key.read_bytes() == before
+    assert legacy_pin_file.read_bytes() == before
     # Scan semantics: the baseline is withheld there.
-    assert PinStore(legacy_pin_with_trusted_key).check_drift("fixture", live) == []
+    assert PinStore(legacy_pin_file).check_drift("fixture", live) == []
 
 
 def test_refresh_never_claims_a_match_against_a_v1_baseline(
-    legacy_pin_with_trusted_key: Path, monkeypatch: pytest.MonkeyPatch
+    legacy_pin_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     status = ToolInfo(name="status", description="Status")
-    code, output = _refresh_cli(monkeypatch, legacy_pin_with_trusted_key, [status])
+    code, output = _refresh_cli(monkeypatch, legacy_pin_file, [status])
     assert code == 0, output
     assert "No drift found" not in output
     assert "1 new, 0 changed, 0 removed" in output
-    code, output = _refresh_cli(monkeypatch, legacy_pin_with_trusted_key, [])
+    code, output = _refresh_cli(monkeypatch, legacy_pin_file, [])
     assert code == 0, output
     assert "No drift found" not in output and "exposes no tools" in output
-    code, output = _refresh_cli(monkeypatch, legacy_pin_with_trusted_key, [], "--json")
+    code, output = _refresh_cli(monkeypatch, legacy_pin_file, [], "--json")
     payload = json.loads(output)
     assert payload["drift"] == [] and payload["baseline_verified"] is False
 
 
 def test_refresh_apply_replaces_legacy_rows_with_signed_live_surface(
-    legacy_pin_with_trusted_key: Path, monkeypatch: pytest.MonkeyPatch
+    legacy_pin_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     live = [ToolInfo(name="status_v2", description="Status v2")]
-    code, output = _refresh_cli(monkeypatch, legacy_pin_with_trusted_key, live, "--apply")
+    code, output = _refresh_cli(monkeypatch, legacy_pin_file, live, "--apply")
     assert code == 0, output
-    store = PinStore(legacy_pin_with_trusted_key)
+    store = PinStore(legacy_pin_file)
     assert store.verification("fixture").state == "verified"  # type: ignore[union-attr]
-    assert set(yaml.safe_load(legacy_pin_with_trusted_key.read_text())["servers"]["fixture"]["tools"]) == {
-        "status_v2"
-    }
+    assert set(yaml.safe_load(legacy_pin_file.read_text())["servers"]["fixture"]["tools"]) == {"status_v2"}
 
 
 def test_refresh_apply_migrates_v1_entry_under_a_signed_manifest(
-    legacy_pin_with_trusted_key: Path, monkeypatch: pytest.MonkeyPatch
+    legacy_pin_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from mcp_audit import pin_signing
 
-    pins = legacy_pin_with_trusted_key
+    pins = legacy_pin_file
     trust = pin_signing.DEFAULT_TRUSTED_KEYS_PATH
     # A signed peer entry gives the file a signed manifest; the v1 entry stays beside it.
     PinStore(pins).pin_server("peer", [TOOL])
@@ -944,15 +942,13 @@ def test_refresh_of_tampered_baseline_is_still_refused(
 
 
 def test_status_reports_verification_and_withheld_baselines(
-    legacy_pin_with_trusted_key: Path, monkeypatch: pytest.MonkeyPatch
+    legacy_pin_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from click.testing import CliRunner
 
     from mcp_audit import cli, pin_cli
 
-    result = CliRunner().invoke(
-        cli.main, ["pin", "--status", "--json", "--pin-file", str(legacy_pin_with_trusted_key)]
-    )
+    result = CliRunner().invoke(cli.main, ["pin", "--status", "--json", "--pin-file", str(legacy_pin_file)])
     payload = json.loads(result.output)
     server = payload["servers"][0]
     assert server["verification"] == "schema_outdated"
@@ -960,7 +956,7 @@ def test_status_reports_verification_and_withheld_baselines(
     assert payload["warnings"][0]["code"] == "pin_schema_outdated"
     assert "mcp-audit pin --refresh fixture" in payload["warnings"][0]["message"]
     monkeypatch.setattr(pin_cli.console, "width", 240)
-    result = CliRunner().invoke(cli.main, ["pin", "--status", "--pin-file", str(legacy_pin_with_trusted_key)])
+    result = CliRunner().invoke(cli.main, ["pin", "--status", "--pin-file", str(legacy_pin_file)])
     assert "schema_outdated (withheld)" in result.output
     assert "mcp-audit pin --refresh fixture" in result.output
 
