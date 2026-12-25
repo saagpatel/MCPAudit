@@ -94,8 +94,8 @@ before. Report fields, exit codes and `schema_version` do not change.
   repeat, with the server quiet around each, can be reported as MCP055
   (`annotation_findings[]` with `basis: "observed"`), with per-call evidence in
   `canary.observed_calls[]`. One-off effects, writes shared across tools,
-  repeated changes to the same files when only one tool was exercised, writes by
-  every exercised tool, permission errors and errored calls without effects are inconclusive, never
+  repeated changes to the same files when only one tool was exercised, writes by every
+  exercised tool when there were two or more, permission errors and errored calls without effects are inconclusive, never
   MCP055; errored or unscannable calls without effects are left out when judging
   whether every exercised tool wrote. A trap folder the server locked is unlocked
   before removal, and anything left behind is named in a canary warning. Network requests by tools declaring `openWorldHint=false` are listed in a
