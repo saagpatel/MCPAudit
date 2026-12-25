@@ -162,8 +162,10 @@ removes it: `mcp-audit pin --clear NAME`. Scripts that use `--apply` there must 
   leads nowhere is no longer taken for an empty one. `pin` commands stop with exit code 1
   before any server is started, and leave the file and the link as they are. Scans with
   `--pin-check` and `watch` warn. The same goes for trusted keys behind such a link.
-- Writing pins keeps the permissions of the pin file (up to 3.0.0 a file only you could
-  read became readable for others) and writes through a link instead of replacing it.
+  A file with nothing in it still counts as a new pin file.
+- Writing pins keeps the permissions and the group of the pin file (up to 3.0.0 a file
+  only you could read became readable for others) and writes through a link instead of
+  replacing it. If the group cannot be kept, the group loses its access.
 - `pin --refresh NAME --apply` writes nothing if another process changed or removed that
   pin while it was being reviewed.
 - Checks that never ran stay `not_run` when a config could not be parsed.

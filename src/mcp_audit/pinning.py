@@ -1431,7 +1431,11 @@ class PinStore:
             with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb") as handle:
                 handle.write(content)
                 if before is not None:
-                    # Another group than before must not get the group's access.
+                    # A new file can get the folder's group. Another group than before
+                    # must not get the group's access.
+                    if hasattr(os, "fchown"):
+                        with suppress(OSError):
+                            os.fchown(handle.fileno(), -1, before.st_gid)
                     same_group = os.fstat(handle.fileno()).st_gid == before.st_gid
                     tmp.chmod(stat.S_IMODE(before.st_mode) & (0o777 if same_group else 0o707))
             tmp.replace(target)

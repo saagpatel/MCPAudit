@@ -232,6 +232,6 @@ It writes discovered server names, pin status, and stale pin JSON into a local
 review folder. It does not change pins.
 
 For GitHub Actions, start from `examples/ci/pin-stale-review.yml`. The workflow
-runs `scan --skip-connect` and `pin --stale --json`, then uploads both review
+runs `check --skip-connect` and `pin --stale --json`, then uploads both review
 artifacts. Treat the stale report as a prompt for manual review; clear only
 servers that were intentionally removed.

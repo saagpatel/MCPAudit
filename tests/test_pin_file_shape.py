@@ -216,3 +216,25 @@ def test_a_folder_that_may_not_be_written_gives_a_message(home: Path) -> None:
         folder.chmod(0o700)
     assert result.exit_code == 1 and "cannot be written" in " ".join(result.stderr.split())
     assert pins.read_bytes() == before
+
+
+@pytest.mark.skipif(not hasattr(os, "fchown"), reason="needs POSIX groups")
+def test_writing_keeps_the_group_or_takes_its_access(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "pins.yaml"
+    PinStore(path=path).pin_server("a", [ToolInfo(name="t")])
+    others = [group for group in os.getgroups() if group != path.stat().st_gid]
+    if not others:
+        pytest.skip("this user is in one group only")
+    os.chown(path, -1, others[0])
+    path.chmod(0o640)
+    PinStore(path=path).pin_server("b", [ToolInfo(name="t")])
+    assert path.stat().st_gid == others[0] and path.stat().st_mode & 0o777 == 0o640
+
+    def refuse(*_: object) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(os, "fchown", refuse)
+    PinStore(path=path).pin_server("c", [ToolInfo(name="t")])
+    kept = path.stat().st_gid == others[0]  # depends on how the system gives new files a group
+    assert path.stat().st_mode & 0o777 == (0o640 if kept else 0o600)
+    assert set(PinStore(path=path).pinned_servers()) == {"a", "b", "c"}
