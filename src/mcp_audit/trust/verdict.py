@@ -224,6 +224,9 @@ def suggestions(
     resolution: Resolution, observation: Observation, found: list[Mismatch], command: list[str] | None
 ) -> list[Suggestion]:
     key = server_key(resolution)
+    if observation.mode == "outside" and observation.status == "skipped":
+        # What this command refused to contact is not suggested either.
+        resolution = resolution.model_copy(update={"remote": None})
     result = [_launch(resolution, key, command)]
     if observation.tools:
         result.append(_permissions(key, observation, found))
@@ -303,11 +306,8 @@ def _permissions(key: str, observation: Observation, found: list[Mismatch]) -> S
 def _egress(resolution: Resolution, observation: Observation) -> Suggestion:
     lines: list[str] = []
     if observation.mode == "outside" and resolution.remote is not None:
-        try:
-            host, port = endpoint(resolution.remote.url)
-            lines.append(f"allow {host}:{port}  # the remote endpoint itself")
-        except ValueError:
-            lines.append("# The remote URL is malformed.")
+        host, port = endpoint(resolution.remote.url)
+        lines.append(f"allow {host}:{port}  # the remote endpoint itself")
         lines.append("# Server-side egress cannot be seen from outside.")
     else:
         seen: dict[str, list[str]] = {}

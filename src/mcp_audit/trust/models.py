@@ -39,11 +39,11 @@ def endpoint(url: str) -> tuple[str, int]:
     """
     parts = urlsplit(url)
     host = parts.hostname or ""
-    labels = host.removesuffix(".").split(".")
-    if REPLACED in url or not url.isprintable() or " " in url or not re.fullmatch(r"[\w.:%-]+", host):
+    if REPLACED in url or not url.isprintable() or " " in url or parts.scheme not in {"http", "https"}:
         raise ValueError("malformed address")
-    if not all(labels):
-        raise ValueError("malformed host")
+    if not re.fullmatch(r"(?:[^\x00-\x7f]|[\w.:%-])+", host) or parts.port == 0:
+        raise ValueError("malformed host or port")
+    host.encode("idna")  # Refuses empty and overlong labels with a UnicodeError, a ValueError.
     return host, parts.port or (443 if parts.scheme == "https" else 80)
 
 

@@ -339,6 +339,7 @@ class Sandbox:
 
     async def prepare(self, package: PackageRef) -> Prepared:
         """Install the package into a fresh container and commit it as the run image."""
+        from mcp_audit.trust.resolve import _VERSION as VERSION
         from mcp_audit.trust.resolve import TargetError, validate_package
 
         try:
@@ -428,13 +429,15 @@ class Sandbox:
             base,
             check=False,
         )
-        version = meta.get("version")
+        version = meta.get("version") or package.version
+        if version is not None and not (isinstance(version, str) and VERSION.fullmatch(version)):
+            raise SandboxError("The installed package reports a malformed version.")
         return Prepared(
             image=self.image,
             base_image=base,
             base_digest=digest.stdout.decode().strip() or None,
             command=command,
-            version=version if isinstance(version, str) else package.version,
+            version=version,
         )
 
     async def start_sink(self) -> None:

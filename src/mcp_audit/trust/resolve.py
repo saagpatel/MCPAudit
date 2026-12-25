@@ -14,8 +14,10 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Annotated, Any, Literal, cast
 from urllib.parse import quote, urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from mcp_audit.redaction import redact_text
 from mcp_audit.trust.models import (
@@ -44,7 +46,7 @@ LAUNCH_PLACEHOLDER = "<set-me>"
 _SERVER_NAME = re.compile(r"^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$")
 _NPM_NAME = re.compile(r"^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$")
 _PYPI_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
-_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_-]*$")
+_VERSION = re.compile(r"^(?:\d+!)?[A-Za-z0-9][A-Za-z0-9.+_-]*$")  # PyPI allows an epoch: 1!2.0
 _EXACT_NPM = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 _EXACT_PYPI = re.compile(r"^\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[a-z0-9.]+)?$")
 _STATUS_CHECK: dict[str, CheckStatus] = {"active": "pass", "deprecated": "warn", "deleted": "fail"}
@@ -99,10 +101,10 @@ def parse_target(raw: str) -> Target:
             "Use registry:NAME, npm:PACKAGE, pypi:PACKAGE, or an https:// URL."
         )
     if kind == "registry":
-        name, _, version = value.partition("@")
+        name, at, version = value.partition("@")
         if not _SERVER_NAME.fullmatch(name):
             raise TargetError("That is not a registry server name (namespace/name).")
-        return Target("registry", name, _version(version))
+        return Target("registry", name, _version(version) if at else None)
     if kind == "npm":
         scoped = value.startswith("@")
         head, at, version = value[1:].partition("@") if scoped else value.partition("@")
@@ -110,12 +112,10 @@ def parse_target(raw: str) -> Target:
         if not _NPM_NAME.fullmatch(name):
             raise TargetError("That is not a valid npm package name.")
         return Target("npm", name, _version(version) if at else None)
-    name, _, version = value.partition("==")
-    if "==" not in value:
-        name, _, version = value.partition("@")
+    name, at, version = value.partition("==" if "==" in value else "@")
     if not _PYPI_NAME.fullmatch(name):
         raise TargetError("That is not a valid PyPI project name.")
-    return Target("pypi", name, _version(version))
+    return Target("pypi", name, _version(version) if at else None)
 
 
 def validate_package(package: PackageRef) -> None:
@@ -132,9 +132,7 @@ def validate_package(package: PackageRef) -> None:
         raise TargetError("The package version is not an exact version.")
 
 
-def _version(value: str) -> str | None:
-    if not value:
-        return None
+def _version(value: str) -> str:
     if not _VERSION.fullmatch(value):
         raise TargetError("That is not an exact version.")
     return value
@@ -214,9 +212,63 @@ def _str(value: object) -> str | None:
 
 
 def _declared(value: object) -> str | None:
-    """A published value that decides what is contacted or run. None only if there is none:
-    of any other kind it becomes a text that every check refuses."""
+    """Like _str, but a value of another type becomes a text that every check refuses."""
     return REPLACED if value is not None and not isinstance(value, str) else _str(value)
+
+
+_Text = Annotated[str, Field(min_length=1)]
+
+
+class _Published(BaseModel):
+    """What a registry entry says about running or contacting something, in the expected shape.
+
+    Checked once and as a whole: a malformed part must not count as a missing one.
+    """
+
+    model_config = ConfigDict(strict=True)
+
+
+class _Argument(_Published):
+    type: Literal["positional", "named"]
+    name: _Text | None = None
+    value: str | None = None
+    default: str | None = None
+    isRequired: bool | None = None
+
+    @model_validator(mode="after")
+    def _named(self) -> _Argument:
+        if self.type == "named" and self.name is None:
+            raise ValueError("a named argument has no name")
+        return self
+
+
+class _Variable(_Published):
+    name: _Text
+    isRequired: bool | None = None
+    isSecret: bool | None = None
+
+
+class _Transport(_Published):
+    type: _Text
+
+
+class _Package(_Published):
+    registryType: _Text
+    identifier: _Text
+    version: _Text | None = None
+    transport: _Transport | None = None
+    packageArguments: list[_Argument] | None = None
+    environmentVariables: list[_Variable] | None = None
+
+
+class _Remote(_Published):
+    type: Literal["streamable-http", "sse"] = "streamable-http"
+    url: _Text
+
+
+class _Entry(_Published):
+    packages: list[_Package] | None = None
+    remotes: list[_Remote] | None = None
 
 
 def _prose(value: object, limit: int = 600) -> str | None:
@@ -319,6 +371,14 @@ class Resolver:
         resolution.description = _prose(server.get("description"))
         resolution.repository_url = _str(_dict(server.get("repository")).get("url"))
         resolution.checks.extend(schema_checks(server))
+        try:
+            _Entry.model_validate(server)
+        except ValidationError:
+            text = (
+                "The registry entry describes a package or remote in a malformed way; none of them is used."
+            )
+            resolution.checks.append(Check(id="package.malformed", status="unknown", summary=text))
+            return
         packages = [p for p in (_package(raw) for raw in _list(server.get("packages"))) if p is not None]
         remotes = [r for r in (_remote(raw) for raw in _list(server.get("remotes"))) if r is not None]
         if resolution.kind in {"npm", "pypi"} and resolution.package is not None:
@@ -361,12 +421,12 @@ class Resolver:
     def _from_package(self, resolution: Resolution, target: Target) -> None:
         if target.kind == "npm":
             data = self._npm_version(resolution, target.name, target.version)
-            if data is None:
+            if data is None or (version := self._release(resolution, "npm", target.version, data)) is None:
                 return
             resolution.package = PackageRef(
                 registry_type="npm",
                 identifier=target.name,
-                version=_declared(data.get("version")),
+                version=version,
                 transport="stdio",
                 install_scripts=npm_install_scripts(data),
             )
@@ -375,12 +435,12 @@ class Resolver:
             resolution.repository_url = _npm_repository(data)
         else:
             info = self._pypi_info(resolution, target.name, target.version)
-            if info is None:
+            if info is None or (version := self._release(resolution, "pypi", target.version, info)) is None:
                 return
             resolution.package = PackageRef(
                 registry_type="pypi",
-                identifier=_str(info.get("name")) or target.name,
-                version=_declared(info.get("version")),
+                identifier=target.name,
+                version=version,
                 transport="stdio",
             )
             found = _PYPI_MARKER.search(_str(info.get("description")) or "")
@@ -400,7 +460,7 @@ class Resolver:
             return
         if not _SERVER_NAME.fullmatch(marker):
             text = "The package declares a malformed registry name."
-            resolution.checks.append(Check(id="registry.identity", status="fail", summary=text))
+            resolution.checks.append(Check(id="registry.identity", status="warn", summary=text))
             return
         resolution.checks.append(
             Check(id="registry.identity", status="pass", summary=f"Package declares registry name {marker}.")
@@ -422,6 +482,20 @@ class Resolver:
             self._apply_server_json(resolution, entry)
         resolution.server_name = resolution.server_name or marker
         self._check_package(resolution, fetched=True)
+
+    def _release(
+        self, resolution: Resolution, kind: str, wanted: str | None, data: dict[str, Any]
+    ) -> str | None:
+        """The version a package registry answered for; None if that isn't the one asked for."""
+        found = data.get("version")
+        if not isinstance(found, str) or not _VERSION.fullmatch(found):
+            text = "The package registry's answer names no valid version."
+        elif is_exact_version(kind, wanted) and _canonical(kind, found) != _canonical(kind, wanted or ""):
+            text = f"Asked for version {wanted}, but the package registry answered for {found}."
+        else:
+            return found
+        resolution.checks.append(Check(id="package.malformed", status="unknown", summary=text))
+        return None
 
     def _npm_version(self, resolution: Resolution, name: str, version: str | None) -> dict[str, Any] | None:
         url = f"{NPM_URL}/{quote(name, safe='@/')}/{quote(version or 'latest', safe='')}"
@@ -455,7 +529,7 @@ class Resolver:
         """Confirm the listed package exists and points back at the registry name."""
         package = resolution.package
         if package is None:
-            if resolution.remote is None:
+            if resolution.remote is None and not any(c.id == "package.malformed" for c in resolution.checks):
                 resolution.checks.append(
                     Check(
                         id="package.runnable",
@@ -476,8 +550,8 @@ class Resolver:
         try:
             validate_package(package)
         except TargetError as exc:
-            # Neither looked up nor repeated; the sandbox refuses it for the same reason.
-            resolution.checks.append(Check(id="package.malformed", status="fail", summary=str(exc)))
+            resolution.checks.append(Check(id="package.malformed", status="unknown", summary=str(exc)))
+            resolution.package = None
             return
         if not is_exact_version(package.registry_type, package.version):
             resolution.checks.append(
@@ -501,10 +575,11 @@ class Resolver:
             data = info
         if data is None:
             return
-        concrete = _str(data.get("version"))
-        if concrete and concrete != package.version:
-            # A tag or partial version resolves to one release; outputs name that one.
-            package.version = concrete
+        # A tag or partial version resolves to one release; outputs name that one.
+        package.version = self._release(resolution, package.registry_type, package.version, data)
+        if package.version is None:
+            resolution.package = None
+            return
         resolution.checks.append(
             Check(
                 id="package.exists",
@@ -566,7 +641,7 @@ class Resolver:
                 )
                 return
             entries.extend(_list(payload.get("servers")))
-            cursor = _str(_dict(payload.get("metadata")).get("nextCursor"))
+            cursor = _declared(_dict(payload.get("metadata")).get("nextCursor"))
             if not cursor or REPLACED in cursor:
                 break
         for entry in entries:
@@ -645,6 +720,11 @@ def _same_package(kind: str, left: str, right: str) -> bool:
     return left.lower() == right.lower()
 
 
+def _canonical(kind: str, version: str) -> str:
+    """For PyPI 1.0 and 1.0.0 are the same release."""
+    return re.sub(r"(\.0)+$", "", version) if kind == "pypi" else version
+
+
 def is_exact_version(kind: str, version: str | None) -> bool:
     pattern = _EXACT_NPM if kind == "npm" else _EXACT_PYPI
     return version is not None and pattern.fullmatch(version) is not None
@@ -689,8 +769,8 @@ def _package(raw: object) -> PackageRef | None:
     return PackageRef(
         registry_type=cast(Any, kind if kind in {"npm", "pypi", "oci"} else "other"),
         identifier=identifier,
-        version=_declared(data.get("version")),
-        transport=_declared(_dict(data.get("transport")).get("type")),
+        version=_str(data.get("version")),
+        transport=_str(_dict(data.get("transport")).get("type")),
         runtime_hint=_str(data.get("runtimeHint")),
         env=env,
         arguments=synthetic_arguments(_list(data.get("packageArguments"))),
@@ -702,7 +782,7 @@ def synthetic_arguments(arguments: list[Any], fill: str = SYNTHETIC_VALUE) -> li
     """Build argv from declared package arguments; placeholders and required gaps get `fill`."""
     argv: list[str] = []
     for arg in map(_dict, arguments):
-        value = _declared(arg.get("value")) or _declared(arg.get("default"))
+        value = _str(arg.get("value")) or _str(arg.get("default"))
         if value is None and arg.get("isRequired") is not True:
             continue
         value = _PLACEHOLDER.sub(fill, value) if value else fill

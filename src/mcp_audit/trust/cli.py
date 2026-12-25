@@ -9,7 +9,7 @@ import anyio
 import click
 from pydantic import ValidationError
 
-from mcp_audit.trust.models import TrustPin, whole_text
+from mcp_audit.trust.models import TrustPin, endpoint, whole_text
 from mcp_audit.trust.render import html, terminal
 from mcp_audit.trust.resolve import DEFAULT_REGISTRY_URL, Resolver, TargetError, default_fetcher, parse_target
 from mcp_audit.trust.run import TrustOptions, run_trust
@@ -101,6 +101,10 @@ def trust(
         parse_target(target)
     except TargetError as exc:
         raise click.BadParameter(str(exc), param_hint="TARGET") from None
+    try:
+        endpoint(registry_url)
+    except ValueError:
+        raise click.BadParameter("Not an address.", param_hint="--registry-url") from None
     previous = None
     if pin_path is not None:
         try:
