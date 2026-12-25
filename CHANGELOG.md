@@ -69,6 +69,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed after it was listed. If the trust store could not be written, the message names
   the `pin --clear NAME` commands that finish the removal.
 - A pin file is replaced only if its new text reads back the same; otherwise it stays as it is.
+  `pin rotate-key` makes sure of that before it retires the old key.
+- `pin --config-only`, run again after the trust store could not be written, adds the missing
+  record of an authentic pin, or exits 1 if it still cannot.
+- `pin` names a server whose only entry was rejected, with the reason; it was silent or said
+  "not found". `pin --refresh --json` says `baseline_verified: false` for a refused baseline.
 - The pin file is UTF-8 in every locale, and U+0085 in it no longer turns into a space,
   which broke the signature.
 - `watch` notices configs that are replaced, removed, added or restored while it runs.

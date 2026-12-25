@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import logging
 import os
-import shlex
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -28,7 +28,7 @@ from mcp_audit.models import (
     SurfaceFieldChange,
     ToolInfo,
 )
-from mcp_audit.redaction import one_line_path, redact_data, redact_url
+from mcp_audit.redaction import redact_data, redact_url
 from mcp_audit.terminal_text import TerminalSafeLogFilter
 
 try:
@@ -156,12 +156,13 @@ def _parse(data: bytes) -> dict[str, Any]:
     return dict(raw) if isinstance(raw, dict) else {}
 
 
-def _checked_text(data: dict[str, Any]) -> bytes:
-    """The exact text for a pin file, after the normal loader has read the same content back from it."""
+def _checked_text(data: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
+    """The exact text for a pin file and what the normal loader reads from it, if that is the same."""
     try:
         text = _dump(data)
-        if _dump(_parse(text.encode())) == text:
-            return text.encode()
+        parsed = _parse(text.encode())
+        if parsed == data or _dump(parsed) == text:
+            return text.encode(), parsed
     except (yaml.YAMLError, UnicodeError, RecursionError):
         pass
     raise PinRefusedError(
@@ -273,6 +274,8 @@ class PinStore:
         self._entry_results: dict[str, PinVerification | None] = {}
         self._manifest_cache: tuple[str, dict[str, str]] | None = None
         self._read_error: str | None = None
+        self._tmp = self._path.with_suffix(".yaml.tmp")
+        self._read: tuple[bytes, dict[str, Any]] = (b"", {})  # the last text and its content
         self._data: dict[str, Any] = self._load()
 
     @property
@@ -829,17 +832,29 @@ class PinStore:
                         raise PinSigningError(
                             "Cannot rotate keys through an invalid v2 pin baseline."
                         ) from exc
-            generated = rotate_key(
-                self._signing_key.parent, self._trusted_keys_path, self._signing_key, grace_days=grace_days
-            )
-            self._signing_key = generated.private_key_path
+            current = self._signing_key
             signed: list[str] = []
-            for server, entry in self._data.get("servers", {}).items():
-                # Signed and mixed v1/v2 entries must move to the new key before the
-                # old one retires; a genuine v1 entry is never rewritten here.
-                if _resigned_by_rotation(entry) and self._sign_entry(server, entry):
-                    signed.append(server)
-            self._sign_manifest()
+
+            def prepare(replacement: Path) -> None:
+                self._signing_key = replacement
+                for server, entry in self._data.get("servers", {}).items():
+                    # Signed and mixed v1/v2 entries must move to the new key before the
+                    # old one retires; a genuine v1 entry is never rewritten here.
+                    if _resigned_by_rotation(entry) and self._sign_entry(server, entry):
+                        signed.append(server)
+                self._sign_manifest()
+                self._stage()
+
+            try:
+                generated = rotate_key(
+                    current.parent, self._trusted_keys_path, current, grace_days=grace_days, prepare=prepare
+                )
+            except Exception:
+                self._tmp.unlink(missing_ok=True)
+                self._data = self._load()
+                raise
+            finally:
+                self._signing_key = current
             self._write()
             self._record_signed(signed)
             self._reset_verification()
@@ -948,128 +963,189 @@ class PinStore:
         protocol: ProtocolObservation | None = None,
         migrate_unsigned_v2: bool = False,
         replace: bool = True,
-        check_only: bool = False,
     ) -> bool:
         """Upsert pin entries for all tools on a server. Writes atomically.
 
         With ``replace=False`` a server that already has a pin, trusted or not, is
         left alone and the result is False. The file as it is under the lock decides.
-        ``check_only`` stops before the write, to learn of a refusal before connecting.
 
         When ``server_config`` is provided, its launch fields (command, args, url,
         transport, and env/header KEY NAMES — never values) are snapshotted so the
         provenance detector can compare them on later scans. Arguments are
         credential-redacted unless ``redact_args=False``; URLs are always redacted.
         """
-        from mcp_audit.pin_signing import PinSigningError, signature_required, verify_document
-
-        now = datetime.now(UTC).isoformat()
         with _file_lock(self._path):
             # Re-read under the lock: another process may have written pins
             # since this store loaded, and mutating a stale copy would erase them.
             self._data = self._load(strict=True)
-            if not replace and server_name in (self._data.get("servers") or {}):
+            if not replace and self._keep(server_name):
                 return False
-            if len({tool.name for tool in tools}) != len(tools):
-                raise ValueError("Cannot pin duplicate tool names.")
-            self._check_manifest_writable()
-            if migrate_unsigned_v2 and not self.unsigned_v2_migration_allowed(server_name):
-                raise PinSigningError("Unsigned v2 migration is no longer eligible; review the pin again.")
-            if not migrate_unsigned_v2 and not self._write_trusted(server_name):
-                raise PinSigningError(
-                    f"Cannot pin {server_name!a} through an untrusted pin baseline; restore it or explicitly "
-                    "clear the server's pin and re-review before pinning again."
-                )
-            if "servers" not in self._data:
-                self._data["servers"] = {}
-            if not self.baseline_usable(server_name):
-                # Never carry a withheld (v1 or unauthenticated) entry into the new baseline.
-                self._data["servers"][server_name] = {"tools": {}}
-            server_entry: dict[str, Any] = self._data["servers"].setdefault(server_name, {"tools": {}})
-            tool_entries: dict[str, Any] = server_entry.setdefault("tools", {})
-            for name in self.legacy_tool_names(server_name):
-                # Retained v1 rows of a mixed entry are never compared; a reviewed
-                # write drops them rather than carrying uncovered rows forward.
-                del tool_entries[name]
-            for tool in tools:
-                tool_entries[tool.name] = {
-                    "pin_schema": 2,
-                    "canonical_form": TOOL_SURFACE_SCHEMA,
-                    "hash": self.compute_hash(tool),
-                    "pinned_at": now,
-                    "snapshot": self._tool_snapshot(tool),
-                }
-            if server_config is not None:
-                snapshot = self._config_snapshot(server_config, redact_args=redact_args)
-                prior = server_entry.get("config_snapshot")
-                prior_snapshot = prior if isinstance(prior, dict) else {}
-                if package_hashes:
-                    # Registry-published package hashes (npm/PyPI) captured under
-                    # --verify-artifacts; values are hashes only, never package bytes.
-                    snapshot["package_hashes"] = dict(package_hashes)
-                elif isinstance(prior_snapshot.get("package_hashes"), dict):
-                    # Preserve a previously-captured registry baseline when this pin
-                    # call did not supply one (e.g. a schema-only `pin --refresh`), so
-                    # it isn't silently wiped by an unrelated refresh.
-                    snapshot["package_hashes"] = prior_snapshot["package_hashes"]
-                if artifact_hashes:
-                    # Byte-level registry artifact hashes (sha256 over the served npm/PyPI
-                    # bytes) captured under --download-artifacts; hashes only, never bytes.
-                    # NOTE: stored under "registry_artifact_hashes" — distinct from
-                    # "artifact_hashes", which _config_snapshot already owns for the MCP024
-                    # on-disk launch-artifact baseline ({path: sha256}). The two namespaces
-                    # must never share a key.
-                    snapshot["registry_artifact_hashes"] = dict(artifact_hashes)
-                elif isinstance(prior_snapshot.get("registry_artifact_hashes"), dict):
-                    snapshot["registry_artifact_hashes"] = prior_snapshot["registry_artifact_hashes"]
-                server_entry["config_snapshot"] = snapshot
-            server_entry["pin_schema"] = 2
-            server_entry["pinned_at"] = now
-            server_entry["protocol"] = (
-                {"negotiated_version": protocol.negotiated_version, "era": protocol.era}
-                if protocol
-                else {"negotiated_version": None, "era": "unknown"}
+            signed = self._put(
+                server_name,
+                tools,
+                server_config,
+                package_hashes,
+                artifact_hashes,
+                redact_args=redact_args,
+                protocol=protocol,
+                migrate_unsigned_v2=migrate_unsigned_v2,
             )
-            signed = self._sign_entry(server_name, server_entry)
-            if migrate_unsigned_v2 and (
-                not signed
-                or verify_document(
-                    self._server_document(server_name, server_entry),
-                    server_entry,
-                    self._trusted_keys_path,
-                    server_name=server_name,
-                ).state
-                != "verified"
-            ):
-                raise PinSigningError(
-                    "Unsigned v2 migration requires a trusted signing key. Run `mcp-audit pin keygen` "
-                    "or select a trusted key with --signing-key; omit --unsigned, then refresh --apply."
-                )
-            if not signed:
-                from mcp_audit.pin_signing import PinSigningError, has_active_trusted_key
-
-                if has_active_trusted_key(self._trusted_keys_path) or signature_required(
-                    server_name, self._trusted_keys_path
-                ):
-                    # The entry would read back as tampered (MCP027); refuse it.
-                    raise PinSigningError(
-                        "Trusted pin keys exist, so unsigned v2 pins fail verification. Sign with "
-                        "your key (`--signing-key` or `mcp-audit pin keygen`), or remove the trusted "
-                        "keys before writing unsigned pins."
-                    )
-            if signed:
-                self._sign_manifest()
-            self._reset_verification()
-            if check_only:
-                _checked_text(self._data)
-                self._data = self._load(strict=True)
-                return True
-            self._data["pinned_at"] = now
-            self._data["pin_schema"] = 2
             self._write()
             if signed:
                 self._record_signed([server_name])
         return True
+
+    def check_pins(
+        self, server_names: list[str], *, replace: bool = True, migrate_unsigned_v2: bool = False
+    ) -> list[str]:
+        """Learn of a refusal before connecting: all that ``pin_server`` checks without the tools.
+
+        Returns the names whose existing pin ``replace=False`` keeps.
+        """
+        if not server_names:
+            return []
+        with _file_lock(self._path):
+            self._data = self._load(strict=True)
+            kept = [] if replace else [name for name in server_names if self._keep(name)]
+            for name in server_names:
+                if name not in kept:
+                    self._put(name, [], migrate_unsigned_v2=migrate_unsigned_v2)
+            if len(kept) < len(server_names):
+                _checked_text(self._data)
+            self._data = self._load(strict=True)
+        return kept
+
+    def _keep(self, server_name: str) -> bool:
+        """Whether there is a pin already. An authentic one gets a trust record that is missing."""
+        from mcp_audit.pin_signing import PinSigningError, signature_required
+
+        servers: dict[str, Any] = self._data.get("servers") or {}
+        if server_name not in servers:
+            return False
+        entry = servers[server_name]
+        if isinstance(entry, dict) and "signature" in entry and self.baseline_trusted(server_name):
+            try:
+                if not signature_required(server_name, self._trusted_keys_path):
+                    self._record_signed([server_name])
+            except (OSError, PinSigningError) as exc:
+                raise PinSigningError(
+                    f"The pin of {server_name!a} is kept, but the trust store has no record of it "
+                    "and could not be written. Run the same command again."
+                ) from exc
+        return True
+
+    def _put(
+        self,
+        server_name: str,
+        tools: list[ToolInfo],
+        server_config: ServerConfig | None = None,
+        package_hashes: dict[str, str] | None = None,
+        artifact_hashes: dict[str, str] | None = None,
+        *,
+        redact_args: bool = True,
+        protocol: ProtocolObservation | None = None,
+        migrate_unsigned_v2: bool = False,
+    ) -> bool:
+        """Make the new entry in memory, or refuse. Returns whether it is signed."""
+        from mcp_audit.pin_signing import (
+            PinSigningError,
+            has_active_trusted_key,
+            signature_required,
+            verify_document,
+        )
+
+        now = datetime.now(UTC).isoformat()
+        if len({tool.name for tool in tools}) != len(tools):
+            raise ValueError("Cannot pin duplicate tool names.")
+        self._check_manifest_writable()
+        if migrate_unsigned_v2 and not self.unsigned_v2_migration_allowed(server_name):
+            raise PinSigningError("Unsigned v2 migration is no longer eligible; review the pin again.")
+        if not migrate_unsigned_v2 and not self._write_trusted(server_name):
+            raise PinSigningError(
+                f"Cannot pin {server_name!a} through an untrusted pin baseline; restore it or explicitly "
+                "clear the server's pin and re-review before pinning again."
+            )
+        if "servers" not in self._data:
+            self._data["servers"] = {}
+        if not self.baseline_usable(server_name):
+            # Never carry a withheld (v1 or unauthenticated) entry into the new baseline.
+            self._data["servers"][server_name] = {"tools": {}}
+        server_entry: dict[str, Any] = self._data["servers"].setdefault(server_name, {"tools": {}})
+        tool_entries: dict[str, Any] = server_entry.setdefault("tools", {})
+        for name in self.legacy_tool_names(server_name):
+            # Retained v1 rows of a mixed entry are never compared; a reviewed
+            # write drops them rather than carrying uncovered rows forward.
+            del tool_entries[name]
+        for tool in tools:
+            tool_entries[tool.name] = {
+                "pin_schema": 2,
+                "canonical_form": TOOL_SURFACE_SCHEMA,
+                "hash": self.compute_hash(tool),
+                "pinned_at": now,
+                "snapshot": self._tool_snapshot(tool),
+            }
+        if server_config is not None:
+            snapshot = self._config_snapshot(server_config, redact_args=redact_args)
+            prior = server_entry.get("config_snapshot")
+            prior_snapshot = prior if isinstance(prior, dict) else {}
+            if package_hashes:
+                # Registry-published package hashes (npm/PyPI) captured under
+                # --verify-artifacts; values are hashes only, never package bytes.
+                snapshot["package_hashes"] = dict(package_hashes)
+            elif isinstance(prior_snapshot.get("package_hashes"), dict):
+                # Preserve a previously-captured registry baseline when this pin
+                # call did not supply one (e.g. a schema-only `pin --refresh`), so
+                # it isn't silently wiped by an unrelated refresh.
+                snapshot["package_hashes"] = prior_snapshot["package_hashes"]
+            if artifact_hashes:
+                # Byte-level registry artifact hashes (sha256 over the served npm/PyPI
+                # bytes) captured under --download-artifacts; hashes only, never bytes.
+                # NOTE: stored under "registry_artifact_hashes" — distinct from
+                # "artifact_hashes", which _config_snapshot already owns for the MCP024
+                # on-disk launch-artifact baseline ({path: sha256}). The two namespaces
+                # must never share a key.
+                snapshot["registry_artifact_hashes"] = dict(artifact_hashes)
+            elif isinstance(prior_snapshot.get("registry_artifact_hashes"), dict):
+                snapshot["registry_artifact_hashes"] = prior_snapshot["registry_artifact_hashes"]
+            server_entry["config_snapshot"] = snapshot
+        server_entry["pin_schema"] = 2
+        server_entry["pinned_at"] = now
+        server_entry["protocol"] = (
+            {"negotiated_version": protocol.negotiated_version, "era": protocol.era}
+            if protocol
+            else {"negotiated_version": None, "era": "unknown"}
+        )
+        signed = self._sign_entry(server_name, server_entry)
+        if migrate_unsigned_v2 and (
+            not signed
+            or verify_document(
+                self._server_document(server_name, server_entry),
+                server_entry,
+                self._trusted_keys_path,
+                server_name=server_name,
+            ).state
+            != "verified"
+        ):
+            raise PinSigningError(
+                "Unsigned v2 migration requires a trusted signing key. Run `mcp-audit pin keygen` "
+                "or select a trusted key with --signing-key; omit --unsigned, then refresh --apply."
+            )
+        if not signed:
+            if has_active_trusted_key(self._trusted_keys_path) or signature_required(
+                server_name, self._trusted_keys_path
+            ):
+                # The entry would read back as tampered (MCP027); refuse it.
+                raise PinSigningError(
+                    "Trusted pin keys exist, so unsigned v2 pins fail verification. Sign with "
+                    "your key (`--signing-key` or `mcp-audit pin keygen`), or remove the trusted "
+                    "keys before writing unsigned pins."
+                )
+        if signed:
+            self._sign_manifest()
+        self._reset_verification()
+        self._data["pinned_at"] = now
+        self._data["pin_schema"] = 2
+        return signed
 
     def new_pin_review(self, server_name: str, tools: list[ToolInfo]) -> list[DriftFinding]:
         """Every current tool as ``NEW``: the review shown before a first pin.
@@ -1213,15 +1289,10 @@ class PinStore:
             try:
                 forget_servers(expected.intersection(names), self._trusted_keys_path)
             except (OSError, PinSigningError) as exc:
-                file = (
-                    ""
-                    if self._path == DEFAULT_PIN_PATH
-                    else f" --pin-file {shlex.quote(one_line_path(self._path))}"
-                )
                 left = ", ".join(map(ascii, sorted(expected.intersection(names))))
                 raise PinSigningError(
-                    "The pins are removed, but the trust store still remembers some. "
-                    f"Finish with `mcp-audit pin{file} --clear NAME` for: {left}"
+                    "The pins are removed, but the trust store still remembers some. Finish with "
+                    f"`pin --clear NAME` and the same --pin-file and --signing-key, if any, for: {left}"
                 ) from exc
             return [name for name in names if name in removed or name in listed or name in expected]
 
@@ -1450,9 +1521,10 @@ class PinStore:
             # cap between a size check and the read.
             with open(self._path, "rb") as handle:
                 data = handle.read(_MAX_PIN_FILE_BYTES + 1)
-            parsed = _parse(data)
+            if data != self._read[0]:
+                self._read = (data, _parse(data))
             self._read_error = None
-            return parsed
+            return copy.deepcopy(self._read[1])
         except Exception as exc:
             if strict:
                 raise PinFileError(str(self._path), f"{type(exc).__name__}: {exc}") from exc
@@ -1467,11 +1539,14 @@ class PinStore:
 
     def _write(self) -> None:
         """Write pin data atomically (tmp file → rename)."""
-        text = _checked_text(self._data)
+        self._stage()
+        self._tmp.rename(self._path)
+
+    def _stage(self) -> None:
+        """Put the new text beside the pin file, or refuse."""
+        self._read = _checked_text(self._data)
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(".yaml.tmp")
-        tmp.write_bytes(text)
-        tmp.rename(self._path)
+        self._tmp.write_bytes(self._read[0])
 
     def _parse_datetime(self, value: object) -> datetime | None:
         if not isinstance(value, str):

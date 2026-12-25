@@ -1951,7 +1951,8 @@ HIGH `malformed_server_entry` for rejected individual entries (with
 keys repeat at any depth. Duplicate-key details give the count and explain
 that the last values are retained; earlier definitions were not audited, or
 none of the keys is in a server map or on the way to one.
-In a discovered file, an entry that says the same in a second server map is one server, and a `null` server map or only comments (Cursor, VS Code) mean no servers.
+In a discovered file, an entry that says the same in a second server map is one server,
+and a `null` server map or only comments (Cursor, VS Code) mean no servers.
 Valid sibling entries remain in the scan when individual entries are malformed.
 In-memory config-only scans retain the same parsing diagnostics and coverage as
 file-based scans, including partial coverage for malformed entries and duplicate keys.

@@ -209,9 +209,8 @@ def test_the_same_clear_finishes_a_half_done_removal(home: Path, monkeypatch: py
 
     monkeypatch.setattr(pin_signing, "_write_json", fail)
     code, out = _pin(home, "--clear-stale", "--apply")
-    # Only what is left is named, with its own pin file: the default one can have a pin of that name.
-    assert code == 1 and len(writes) == 1 and out.endswith("--clear NAME` for: 'a\\x00b', 'gone'")
-    assert f"pin --pin-file {home / 'pins.yaml'} --clear" in out
+    # Only what is left is named, and no path: a shown one can be another file's.
+    assert code == 1 and len(writes) == 1 and out.endswith("for: 'a\\x00b', 'gone'") and str(home) not in out
     assert _store(home).pinned_servers() == ["kept"]
     monkeypatch.setattr(pin_signing, "_write_json", write)
     assert _pin(home, "--clear", "'a\\x00b'")[0] == _pin(home, "--clear", "gone")[0] == 0
@@ -321,6 +320,8 @@ def test_one_config_alone_keeps_every_pin_and_adds_the_new_ones(
     assert _store(home).baseline_trusted("kept") is trusted
     before = yaml.safe_load(pins.read_text())["servers"]
     _config(home, "kept", "new", command=command)
+    checked = json.loads(_pin(home, "--refresh", "kept", "--json")[1])
+    assert checked["baseline_verified"] is trusted and bool(checked["error"]) is not trusted
     code, out = _alone(home)
     assert code == 0 and "Kept the existing pin of 'kept'. To review it, use --refresh NAME" in out
     assert "--pin-file" not in out
@@ -337,3 +338,52 @@ def test_whether_a_pin_exists_is_decided_under_the_lock(home: Path) -> None:
     assert not second.pin_server("new", [ToolInfo(name="b")], replace=False)
     assert (home / "pins.yaml").read_bytes() == before
     assert second.pin_server("new", [ToolInfo(name="b")])
+
+
+@pytest.mark.parametrize("authentic", [True, False])
+def test_the_same_command_adds_a_trust_record_that_could_not_be_written(
+    home: Path, monkeypatch: pytest.MonkeyPatch, authentic: bool
+) -> None:
+    pins, write = home / "pins.yaml", pin_signing._write_json
+    _config(home, "new")
+
+    def fail(*_: object) -> None:
+        raise pin_signing.PinSigningError("disk full")
+
+    monkeypatch.setattr(pin_signing, "_write_json", fail)
+    assert _alone(home)[0] == 1 and "new" in _store(home).pinned_servers()
+    if not authentic:
+        data = yaml.safe_load(pins.read_text())
+        data["servers"]["new"]["tools"]["other"]["hash"] = "0" * 64
+        pins.write_text(yaml.safe_dump(data))
+    before = pins.read_bytes()
+    code, out = _alone(home)
+    assert code == (1 if authentic else 0) and ("Run the same command again" in out) is authentic
+    monkeypatch.setattr(pin_signing, "_write_json", write)
+    assert _alone(home)[0] == 0 and pins.read_bytes() == before
+    assert pin_signing.expected_servers(home / "trusted.json") == {"kept"} | ({"new"} if authentic else set())
+
+
+def test_a_refused_rotation_changes_nothing(home: Path) -> None:
+    data = yaml.safe_load((home / "pins.yaml").read_text())
+    text = yaml.safe_dump(data).replace("\nservers:\n", '\nservers:\n  ? "KEY"\n  : tools: {}\n', 1)
+    (home / "pins.yaml").write_text(text.replace("KEY", "\\U0010FFFF" * 110))
+    store = _store(home)
+    assert len(store.pinned_servers()) == 2 and store.baseline_trusted("kept")
+
+    def files() -> dict[Path, bytes]:
+        return {path: path.read_bytes() for path in home.rglob("*.[jkpy]*") if path.is_file()}
+
+    before = files()
+    with pytest.raises(pinning.PinRefusedError):
+        store.rotate_key(grace_days=0)
+    assert files() == before
+    assert store.baseline_trusted("kept")
+
+
+def test_a_rejected_entry_is_named_with_its_reason(home: Path) -> None:
+    servers = {"bad": {"command": "x", "type": "websocket"}, "good": {"command": "x"}}
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+    for args, code in (([], 0), (["--server", "bad"], 1), (["--refresh", "bad", "--json"], 0)):
+        assert _pin(home, *args)[0] == code and "unsupported transport" in _pin(home, *args)[1]
+    assert sorted(_store(home).pinned_servers()) == ["good", "kept"]

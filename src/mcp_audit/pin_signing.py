@@ -10,7 +10,7 @@ import re
 import shutil
 import stat
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -302,8 +302,12 @@ def rotate_key(
     *,
     grace_days: int = 30,
     now: datetime | None = None,
+    prepare: Callable[[Path], None] | None = None,
 ) -> GeneratedKey:
-    """Generate a replacement key and start the old key's grace period."""
+    """Generate a replacement key and start the old key's grace period.
+
+    ``prepare`` gets the replacement's path before anything is changed; if it raises, nothing is.
+    """
     _check_grace_days(grace_days)
     if now is not None and now.tzinfo is None:
         raise ValueError("now must include a timezone")
@@ -339,6 +343,8 @@ def rotate_key(
             archived_public = public_path.with_name(f"{public_path.stem}.{old_kid}{public_path.suffix}")
             if archived_private.exists() or archived_public.exists():
                 raise PinSigningError("Retired signing key archive already exists; refusing to replace it.")
+            if prepare:
+                prepare(staged.private_key_path)
             moved_private = moved_public = installed_private = installed_public = False
             try:
                 os.replace(private_path, archived_private)

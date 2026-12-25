@@ -357,11 +357,11 @@ async def _run_pin(
 
     assert isinstance(store, PS)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
-    selected, skipped = _select_for_pins(server_name, extra_config, config_only)
-    for server in filter(_can_start, selected):
-        if not store.pin_server(server.name, [], replace=not config_only, check_only=True):
-            skipped[server.name] = _kept_pin_message(server.name)
-    for message in skipped.values():
+    selected, skipped, unusable = _select_for_pins(server_name, extra_config, config_only)
+    startable = [server.name for server in selected if _can_start(server)]
+    kept = store.check_pins(startable, replace=not config_only)
+    skipped |= {name: _kept_pin_message(name) for name in kept}
+    for message in (skipped | unusable).values():
         console.print(terminal_safe(message), style="yellow")
     selected = [server for server in selected if server.name not in skipped]
     audits = await _connect_for_pins(selected, extra_config, config_only, override_applier)
@@ -408,9 +408,10 @@ async def _run_pin(
         )
 
     if server_name and not audits and not skipped:
-        error_console.print(
-            terminal_safe(f"Server '{server_name}' not found — nothing was pinned."), style="red"
-        )
+        if not unusable:
+            error_console.print(
+                terminal_safe(f"Server '{server_name}' not found — nothing was pinned."), style="red"
+            )
         raise SystemExit(1)
 
 
@@ -469,7 +470,8 @@ async def _run_pin_refresh(
     assert isinstance(store, PS)
     verifier, artifact_verifier = _make_registry_verifiers(verify_artifacts, download_artifacts)
     override_applier = OverrideApplier(load_override_config(DEFAULT_OVERRIDE_PATH))
-    selected, skipped = _select_for_pins(server_name, extra_config, config_only)
+    selected, skipped, unusable = _select_for_pins(server_name, extra_config, config_only)
+    skipped |= unusable
     error = skipped.get(server_name)
     migrate_unsigned_v2 = store.unsigned_v2_migration_allowed(server_name)
     untrusted = not error and not migrate_unsigned_v2 and not store.baseline_trusted(server_name)
@@ -479,14 +481,16 @@ async def _run_pin_refresh(
     audits: list[ServerAudit] = []
     if not error or not (selected or skipped):
         if apply_refresh and any(map(_can_start, selected)):
-            store.pin_server(server_name, [], migrate_unsigned_v2=migrate_unsigned_v2, check_only=True)
+            store.check_pins([server_name], migrate_unsigned_v2=migrate_unsigned_v2)
         audits = await _connect_for_pins(selected, extra_config, config_only, override_applier)
         if not audits:
             error, untrusted = f"Server '{server_name}' not found.", False
     if error:
         if json_status:
             reason = error if audits or selected or skipped else "server not found"
-            click.echo(_pin_refresh_json(server_name, 0, [], applied=False, error=reason))
+            click.echo(
+                _pin_refresh_json(server_name, 0, [], applied=False, error=reason, untrusted=untrusted)
+            )
         else:
             (error_console if untrusted else console).print(
                 terminal_safe(error), style="red" if untrusted else "yellow"
@@ -686,10 +690,8 @@ def _refuse_unread(problems: list[str]) -> None:
         )
 
 
-def _read_configs(
-    extra_config: str | None, config_only: bool
-) -> tuple[list[ServerConfig], list[ConfigParseError], set[str]]:
-    """The configured servers, the diagnostics and the names of rejected entries, or a refusal."""
+def _read_configs(extra_config: str | None, config_only: bool) -> tuple[list[ServerConfig], dict[str, str]]:
+    """The configured servers, and why each rejected entry was rejected by name, or a refusal."""
     from mcp_audit.engine import _parse_extra_config
 
     errors: list[ConfigParseError] = []
@@ -707,22 +709,31 @@ def _read_configs(
         if e.finding_type != "malformed_server_entry" and may_hide_servers(e.finding_type, e.reason)
     ]
     _refuse_unread(problems)
-    rejected = [e.server_name for e in errors if e.finding_type == "malformed_server_entry"]
-    return servers, errors, {name for name in rejected if name is not None}
+    return servers, {
+        e.server_name: f"{one_line_path(e.path)}: {e.reason}"
+        for e in errors
+        if e.finding_type == "malformed_server_entry" and e.server_name is not None
+    }
 
 
 def _select_for_pins(
     server_name: str | None, extra_config: str | None, config_only: bool
-) -> tuple[list[ServerConfig], dict[str, str]]:
-    """The servers to connect to, and why each other one is skipped, by name. Connects to nothing."""
-    servers, _, rejected = _read_configs(extra_config, config_only)
-    ambiguous = rejected | duplicate_server_config_counts(servers).keys()
+) -> tuple[list[ServerConfig], dict[str, str], dict[str, str]]:
+    """The servers to connect to, and by name why others are skipped or have no usable entry at all."""
+    servers, rejected = _read_configs(extra_config, config_only)
+    ambiguous = rejected.keys() | duplicate_server_config_counts(servers).keys()
     wanted = [server for server in servers if not server_name or server.name == server_name]
     skipped: dict[str, str] = {}
     for name in dict.fromkeys(server.name for server in wanted):
         if message := _ambiguous_pin_message(name) if name in ambiguous else _refused_name(name):
             skipped[name] = message
-    return [server for server in wanted if server.name not in skipped], skipped
+    known = {server.name for server in servers}
+    unusable = {
+        name: f"Skipped {name[:80]!a}: its entry was rejected. {reason}"
+        for name, reason in rejected.items()
+        if name not in known and (not server_name or name == server_name)
+    }
+    return [server for server in wanted if server.name not in skipped], skipped, unusable
 
 
 def _can_start(server: ServerConfig) -> bool:
@@ -789,6 +800,7 @@ def _pin_refresh_json(
     baseline_note: str | None = None,
     new_surfaces: dict[str, dict[str, object]] | None = None,
     new_withheld: dict[str, dict[str, int]] | None = None,
+    untrusted: bool = False,
 ) -> str:
     import json
 
@@ -848,7 +860,7 @@ def _pin_refresh_json(
         "artifact_warnings": artifact_warnings,
         "uncovered_fields": uncovered_fields or [],
         # Additive: false when the compared baseline could not be verified.
-        "baseline_verified": baseline_note is None,
+        "baseline_verified": baseline_note is None and not untrusted,
         "baseline_note": baseline_note,
     }
     return json.dumps(payload, indent=2, sort_keys=True)
@@ -1112,8 +1124,8 @@ def _status_verification(signing: dict[str, object]) -> str:
 
 def _configured_pin_server_names(extra_config: str | None, config_only: bool) -> set[str]:
     """Every server name the configs mention, rejected entries included."""
-    servers, _, rejected = _read_configs(extra_config, config_only)
-    return {server.name for server in servers} | rejected
+    servers, rejected = _read_configs(extra_config, config_only)
+    return {server.name for server in servers} | rejected.keys()
 
 
 def _echo_stale(stale: list[StalePinStatus]) -> None:
