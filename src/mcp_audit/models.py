@@ -1622,6 +1622,9 @@ def _copy_redacted_model(
     """Copy validated models whose redacted fields already have their final types."""
     if isinstance(source, ServerConfig):
         data.update(client=source.client, transport=source.transport)
+        for key in ("enabled", "profile"):  # serialized output omits them while unset
+            if data.get(key) is None:
+                data.pop(key, None)
     if isinstance(source, ServerAudit):
         copied = source.model_copy(update=data)
         for key in ("protocol_findings", "authorization_findings", "pin_integrity_findings"):

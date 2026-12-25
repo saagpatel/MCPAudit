@@ -65,7 +65,7 @@ def parse_codex_text(
     servers = parse_server_map(entries, str(path), ClientType.CODEX, parse_errors, map_pointer="/mcp_servers")
     out: list[ServerConfig] = []
     for server in servers:
-        update: dict[str, Any] = {"profile": profile}
+        update: dict[str, Any] = {"profile": profile} if profile else {}
         if server.name in enabled:
             update["enabled"] = enabled[server.name]
         if server.name in bearer_env and bearer_env[server.name] not in server.env_keys:
