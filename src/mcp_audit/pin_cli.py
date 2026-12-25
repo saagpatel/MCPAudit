@@ -244,7 +244,7 @@ def pin_command(
             if shown and clear_server in pinned:
                 raise click.ClickException(
                     f"Two pins match: {clear_server!a} and {shown[0]!a}, as --stale shows them. No pins were "
-                    "changed. Give the first in that whole form, or the second without its quotes."
+                    "changed. Give the first in that whole form, or the second exactly as in --status --json."
                 )
             clear_server = shown[0] if shown else clear_server
             if not store.remove_server(clear_server):
