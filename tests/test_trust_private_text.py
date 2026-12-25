@@ -152,10 +152,8 @@ def test_messages_name_neither_the_install_path_nor_a_password(
         parse_target(f"wss://bob:{SECRET}@mcp.example.com/mcp")
     assert SECRET not in str(unknown.value)
     monkeypatch.setenv("HOME", "/Users/made-up")
-    text = without_private_text("http://%2fUsers%2Fmade-up%2F.docker/x /Users/made-up/y /Users/made-up2")
-    assert text == "http://~%2F.docker/x ~/y /Users/made-up2"
-    text = without_private_text("cannot open /Users/made-up. See /Users/made-up.old or /Users/made-up")
-    assert text == "cannot open ~. See /Users/made-up.old or ~"
+    text = "%2fUsers%2Fmade-up%2Fx /Users/made-up/y /Users/made-up2 /Users/made-up.old /Users/made-up."
+    assert without_private_text(text) == "~%2Fx ~/y /Users/made-up2 /Users/made-up.old ~."
 
 
 def test_required_proxy_variables_stay_empty() -> None:

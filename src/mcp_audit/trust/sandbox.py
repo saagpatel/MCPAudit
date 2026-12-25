@@ -19,7 +19,7 @@ import secrets
 import shutil
 import subprocess
 import tarfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -320,8 +320,9 @@ def sink_context(agent_source: bytes, base_image: str) -> tuple[bytes, str]:
 class Sandbox:
     """One run's containers. Use as an async context manager; exit removes everything it made."""
 
-    def __init__(self, config: SandboxConfig) -> None:
+    def __init__(self, config: SandboxConfig, note: Callable[[str], None] = lambda _: None) -> None:
         self.config = config
+        self.note = note  # Takes what has to be said about the clean-up.
         # Messages and cards never show where it is installed.
         self.name = redact_text(Path(config.binary).name)
         resolved = shutil.which(config.binary)
@@ -375,9 +376,12 @@ class Sandbox:
 
     async def __aexit__(self, *exc: object) -> None:
         with anyio.CancelScope(shield=True):
-            await self.docker("rm", "-f", self.server, self.sink, self.installer, check=False, timeout=60)
-            if self._image_made:
-                await self.docker("rmi", "-f", self.image, check=False, timeout=60)
+            try:
+                await self.docker("rm", "-f", self.server, self.sink, self.installer, check=False, timeout=60)
+                if self._image_made:
+                    await self.docker("rmi", "-f", self.image, check=False, timeout=60)
+            except SandboxError as error:  # A card with a gap is worth more than none.
+                self.note(f"Cleaning up failed: {error} Containers named mcp-audit-trust-* can be left.")
 
     async def prepare(self, package: PackageRef) -> Prepared:
         """Install the package into a fresh container and commit it as the run image."""
