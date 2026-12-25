@@ -16,7 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a key repeated in or on the way to a server map, a locked folder, a dead link.
   `--clear`, `--status` and the key commands still work.
 - **`check` can newly exit 2 under `fail_on.config_health`**: a config behind a link that
-  leads nowhere is now a finding.
+  leads nowhere is now a finding, and so are, with `--scan-compatible-sources`, two
+  different entries of one name in one VS Code file. `pin` and `check_server` refuse it.
+- `pin --config ""`, such as from an unset shell variable, exits 2; it counted as not given.
 
 ### Changed
 
@@ -37,8 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The known limit of 4.0.0 is gone: `pin --clear-stale --apply` deletes nothing while a
   config cannot be read, one behind a link to a disk that isn't connected included. It
-  also keeps the baseline of a server whose entry was rejected. A config that is simply
-  missing still cannot be noticed, so look at the list first.
+  also keeps the baseline of a rejected entry. A missing config still cannot be noticed.
 - Discovery and `check` report a config that cannot be read once and in the same words,
   such as `unreadable config file: PermissionError`. Plain `check` said `unreadable config`.
 - In a discovered config, a server map that is `null`, a Cursor or VS Code file with only

@@ -1,5 +1,7 @@
 """Shared parsing for individual MCP server config entries."""
 
+import hashlib
+import json
 from pathlib import Path
 from typing import Any, Literal
 
@@ -46,7 +48,7 @@ def parse_server_entry(
     if not isinstance(args, list):
         args = []
 
-    return ServerConfig(
+    server = ServerConfig(
         name=name,
         client=client,
         config_path=config_path,
@@ -60,6 +62,11 @@ def parse_server_entry(
         url=entry.get("url") or None,
         headers_keys=headers_keys,
     )
+    # Empty fields and a type that is the default say nothing.
+    stated = {field: value for field, value in entry.items() if value} | {"type": transport.value}
+    text = json.dumps(stated, sort_keys=True, default=str)
+    server._definition = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    return server
 
 
 def parse_server_map(

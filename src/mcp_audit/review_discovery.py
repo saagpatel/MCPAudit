@@ -184,7 +184,7 @@ def review_sources(
     of review's project-bounded one: every Claude Code project scope (so one
     malformed project entry loses the whole file, as in scan), no Cursor
     project file, an empty result for a present file without a server map, and
-    scan's server-level dedup by (name, client, config path, project path).
+    scan's server-level dedup by (name, client, config path, project path, definition).
     The reproduction is subject to check's source limits: a candidate over the
     size, nesting-depth or server cap, or reached through a symlink, is still
     skipped with a diagnostic where scan would have read it.
@@ -206,7 +206,7 @@ def review_sources(
         if ClientType.CURSOR in selected_clients and not scan_compatible:
             candidates.append((project / ".cursor" / "mcp.json", ClientType.CURSOR, False))
     seen: set[Path] = set()
-    seen_servers: set[tuple[str, str, str, str | None]] = set()
+    seen_servers: set[tuple[str | None, ...]] = set()
     for path, client, explicit in candidates:
         identity = path.absolute()
         if identity in seen:
@@ -227,7 +227,7 @@ def review_sources(
             if scan_compatible:
                 kept: list[ServerConfig] = []
                 for server in servers:
-                    key = (server.name, server.client.value, server.config_path, server.project_path)
+                    key = server.identity
                     if key not in seen_servers:
                         seen_servers.add(key)
                         kept.append(server)

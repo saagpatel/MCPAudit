@@ -36,9 +36,6 @@ from mcp_audit.terminal_text import strip_controls, terminal_safe
 
 console = Console()
 
-# A rejected entry is not among them: its name is known, so it takes out only that name.
-_UNREAD_FINDINGS = ("config_parse_failure", "duplicate_config_key")
-
 _LEGACY_V1_NOTE = (
     "Legacy v1 baseline is not compared: every current tool is shown as new, as for a "
     "first pin. Review the full surface with `mcp-audit pin --refresh SERVER`, then apply "
@@ -172,6 +169,8 @@ def pin_command(
     config_only: bool,
 ) -> None:
     """Pin tool schemas for drift detection on subsequent scans."""
+    if extra_config == "":  # such as an unset shell variable
+        raise click.UsageError("--config needs a path. No pins were changed.")
     if config_only and not extra_config:
         raise click.UsageError("--config-only requires --config.")
 
@@ -705,10 +704,12 @@ def _read_configs(
             servers.extend(_parse_extra_config(Path(extra_config), errors))
         except ValueError as exc:
             problems.append(str(exc))
+    # The name of a rejected entry is known, so it takes out only that name.
     problems += [
         f"{error.path}: {error.reason}"
         for error in errors
-        if error.finding_type in _UNREAD_FINDINGS and may_hide_servers(error.finding_type, error.reason)
+        if error.finding_type != "malformed_server_entry"
+        and may_hide_servers(error.finding_type, error.reason)
     ]
     _refuse_unread(problems)
     names = {error.server_name for error in errors if error.finding_type == "malformed_server_entry"}

@@ -1692,7 +1692,7 @@ supported throughout 3.x and in 4.0 because notices print it; see the
 [static scan migration guide](guides/scan-migration.md). Subject to the source
 limits above, it preserves every Claude Code project scope, excludes Cursor's
 project file, includes cwd `.mcp.json` and `.vscode/mcp.json`, and deduplicates
-servers by `(name, client, config path, project path)`. A malformed Claude Code
+servers by `(name, client, config path, project path, definition)`. A malformed Claude Code
 sibling project loses the whole file. A file with no server map is accepted
 empty, avoiding a new config-health finding or policy failure. For VS Code,
 entry diagnostics from earlier maps are collected before a malformed `mcp`
