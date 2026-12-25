@@ -11,12 +11,16 @@ on:
       - "tests/**"
       - "uv.lock"
 
-permissions: read-all
+permissions:
+  contents: read
 
 jobs:
   fuzz:
     name: ClusterFuzzLite (${{ matrix.sanitizer }})
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     concurrency:
       group: ${{ github.workflow }}-${{ matrix.sanitizer }}-${{ github.ref }}
       cancel-in-progress: true

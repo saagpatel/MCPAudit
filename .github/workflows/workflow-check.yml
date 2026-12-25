@@ -27,4 +27,4 @@ jobs:
         with:
           version: "0.13.9"
           enable-cache: false
-      - run: uvx zizmor@1.33.1 --offline --min-severity medium .github/workflows action.yml
+      - run: uvx zizmor@1.33.1 --offline --persona auditor --strict-collection --min-severity medium .github/workflows action.yml
