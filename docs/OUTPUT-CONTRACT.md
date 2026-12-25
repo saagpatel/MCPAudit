@@ -547,11 +547,12 @@ servers. Project-scope entries are never connected by `serve`. For
 | Static, no network | `list_discovered_servers`, `get_integrity_findings` |
 | Static toward MCP servers; contacts npm/PyPI registries only | `get_package_verify_findings`, `get_artifact_verify_findings` |
 
-The lookup tools, except `get_provenance_findings`, return a `static_result`
-warning with `check: "connection"` when `connect` is omitted or `false`. Its
-message explains the tool's coverage without a live listing. Launch-config
-provenance needs no live listing: it compares configuration with a saved pin
-snapshot.
+Seven tools return a `static_result` warning with `check: "connection"` when
+`connect` is omitted or `false`: `get_high_risk_servers`, `check_server`, and the
+injection, SSRF, trifecta, shadowing and escalation findings. Its message explains
+the tool's coverage without a live listing. The other tools do not return it.
+`get_provenance_findings` needs no live listing: it compares configuration with a
+saved pin snapshot.
 
 Tools that run pin-dependent checks (`check_server`, and the escalation,
 provenance, integrity, package-verify and artifact-verify findings) return a
