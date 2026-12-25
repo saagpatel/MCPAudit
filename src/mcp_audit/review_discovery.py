@@ -10,7 +10,7 @@ from pathlib import Path
 from mcp_audit.discovery import _DISCOVERERS
 from mcp_audit.discovery._config import decode_config
 from mcp_audit.discovery._entry import parse_server_map
-from mcp_audit.discovery.base import ConfigParseError, present, unread_reason
+from mcp_audit.discovery.base import ConfigParseError, look
 from mcp_audit.discovery.claude_code import parse_mapping
 from mcp_audit.models import ClientType, ScanWarning, ServerConfig
 from mcp_audit.redaction import report_path
@@ -212,9 +212,9 @@ def review_sources(
         if identity in seen:
             continue
         seen.add(identity)
-        if not explicit and not present(path):
+        unread = explicit or look(path)
+        if unread is not True:
             # Missing adapter candidates are not evidence to open or parse.
-            unread = unread_reason(path)
             if unread:
                 sources.errors.append(ConfigParseError(str(path), client, unread))
                 if unread.startswith(("it is a link", "a link")):  # links are one of review's limits

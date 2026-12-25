@@ -59,13 +59,12 @@ def record_issue(issue: ConfigParseError, parse_errors: list[ConfigParseError] |
         parse_errors.append(issue)
 
 
-def present(path: Path) -> bool:
-    """Whether something is there, or may not be looked at: reading it then records why."""
+def _stat_error(path: Path) -> OSError | None:
     try:
         path.stat()
     except OSError as exc:
-        return exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
-    return True
+        return exc
+    return None
 
 
 def _broken_link(path: Path) -> Path | None:
@@ -73,15 +72,27 @@ def _broken_link(path: Path) -> Path | None:
     return next((p for p in (path, *path.parents) if os.path.islink(p) and not os.path.exists(p)), None)
 
 
-def unread_reason(path: Path) -> str | None:
-    """Why a config that was not found may still be one (a link even if it works by now), or None."""
-    if os.path.islink(path):
-        return "it is a link whose target was not found"
-    if link := _broken_link(path):
+def look(path: Path) -> bool | str:
+    """Whether a config is there, or why it was not read although it may be.
+
+    The first error decides. What is found after it can only word the reason, or add one.
+    """
+    link = _broken_link(path)  # looked for before it, too: a link can be gone right after
+    error = _stat_error(path)
+    if error is None or error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+        return True  # reading it then records any other error
+    if link := link or _broken_link(path):
+        if link == path:
+            return "it is a link whose target was not found"
         return f"a link on its path leads nowhere: {report_path(link)}"
-    if not (nearest := next(p for p in path.parents if os.path.lexists(p))).is_dir():
+    nearest = next(p for p in path.parents if os.path.lexists(p))
+    if not os.path.isdir(nearest):
         return f"there is no folder at {report_path(nearest)}"
-    return "it appeared while the configs were being read" if present(path) else None
+    if error.errno != errno.ENOENT:
+        return f"unreadable config file: {type(error).__name__}"
+    error = _stat_error(path)
+    appeared = error is None or error.errno != errno.ENOENT
+    return "it appeared while the configs were being read" if appeared else False
 
 
 class ConfigDiscoverer(ABC):
@@ -130,13 +141,14 @@ class ConfigDiscoverer(ABC):
             return []
         results: list[ServerConfig] = []
         for path in paths:
-            if present(path):
+            seen = look(path)
+            if seen is True:
                 if config_paths is not None:
                     config_paths.append(path)
                 try:
                     results.extend(self.parse(path, parse_errors))
                 except ConfigParseError as exc:
                     record_issue(exc, parse_errors)
-            elif self.client and (unread := unread_reason(path)):
-                record_issue(ConfigParseError(str(path), self.client, unread), parse_errors)
+            elif self.client and seen:
+                record_issue(ConfigParseError(str(path), self.client, seen), parse_errors)
         return results
