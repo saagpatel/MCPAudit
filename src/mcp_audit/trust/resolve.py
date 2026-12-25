@@ -37,13 +37,17 @@ _NPM_NAME = re.compile(r"^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$")
 _PYPI_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
 _VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_-]*$")
 _EXACT = {
-    "npm": re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"),
+    "npm": re.compile(
+        r"(?:0|[1-9][0-9]{0,14})(?:\.(?:0|[1-9][0-9]{0,14})){2}"
+        r"(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?"
+    ),
     "pypi": re.compile(r"[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?"),
 }
 # Packages are only ever fetched from these registries, whatever an entry says.
 _BASE_URLS = {"npm": NPM_URL, "pypi": PYPI_URL}
 _STATUS_CHECK: dict[str, CheckStatus] = {"active": "pass", "deprecated": "warn", "deleted": "fail"}
-_PYPI_MARKER = re.compile(r"mcp-name:\s*(\S+?)(?:-->|\s|$)")
+# A whole name: what follows is no part of a name, apart from the end of a sentence or comment.
+_PYPI_MARKER = re.compile(r"mcp-name:\s*([A-Za-z0-9.-]+/[A-Za-z0-9._-]*?[A-Za-z0-9_-])(?=-->|\.*(?![\w./-]))")
 _HOST = re.compile(r"(?:[^\x00-\x7f]|[A-Za-z0-9_.:%-])+")
 _PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 
@@ -328,7 +332,9 @@ def _problem(model: type[BaseModel], data: object) -> str | None:
     except ValidationError as exc:
         first = exc.errors()[0]
         reason = str(first["ctx"]["error"]) if first["type"] == "value_error" else "Unexpected type or value."
-        return f"{'.'.join(map(str, first['loc'])) or 'top level'}: {reason.rstrip('.')}"
+        # The keys below a field of a release come from outside; an entry has only our field names.
+        where = first["loc"][:1] if model is _Release else first["loc"]
+        return f"{'.'.join(map(str, where)) or 'top level'}: {reason.rstrip('.')}"
     return None
 
 
@@ -483,13 +489,14 @@ class Resolver:
         else:
             urls = _dict(data.get("project_urls"))
             resolution.repository_url = _str(urls.get("Source")) or _str(urls.get("Repository"))
-        marker = _marker(kind, data)
-        if marker is None or not _SERVER_NAME.fullmatch(marker):
+        markers = _markers(kind, data)
+        marker = next(iter(markers)) if len(markers) == 1 else ""
+        if not _SERVER_NAME.fullmatch(marker):
             resolution.checks.append(
                 Check(
                     id="registry.identity",
-                    status="info" if marker is None else "warn",
-                    summary=f"Package declares no {'' if marker is None else 'single valid '}MCP Registry "
+                    status="warn" if markers else "info",
+                    summary=f"Package declares no {'single valid ' if markers else ''}MCP Registry "
                     "name, so publisher identity is unverified.",
                 )
             )
@@ -538,7 +545,9 @@ class Resolver:
             return None
 
     def _pypi_info(self, resolution: Resolution, name: str, version: str | None) -> dict[str, Any] | None:
-        path = f"{quote(name, safe='')}/{quote(version, safe='')}" if version else quote(name, safe="")
+        path = quote(name, safe="")
+        if version not in {None, "latest"}:  # PyPI knows no latest; without a version it names one.
+            path += f"/{version}"
         try:
             return _dict(_dict(self.fetch(f"{PYPI_URL}/pypi/{path}/json")).get("info"))
         except FetchError as exc:
@@ -599,7 +608,7 @@ class Resolver:
         )
         expected = resolution.server_name
         where = "package.json mcpName" if package.registry_type == "npm" else "PyPI description mcp-name"
-        owned = expected is not None and _marker(package.registry_type, data) == expected
+        owned = expected is not None and expected in _markers(package.registry_type, data)
         resolution.checks.append(
             Check(
                 id="namespace.package_ownership",
@@ -607,7 +616,7 @@ class Resolver:
                 summary=(
                     f"{where} matches {expected}."
                     if owned
-                    else f"{where} is missing or is not {expected}; "
+                    else f"{where} does not name {expected}; "
                     "the package does not confirm this registry entry."
                 ),
             )
@@ -740,15 +749,15 @@ def is_exact_version(kind: str, version: str | None) -> bool:
 def _malformed(resolution: Resolution, summary: str) -> None:
     """Nothing published is run after this, so the card is incomplete instead of a guess."""
     resolution.checks.append(Check(id="metadata.malformed", status="unknown", summary=summary))
-    resolution.package = None
+    resolution.package = resolution.remote = None
 
 
-def _marker(kind: str, data: dict[str, Any]) -> str | None:
-    """The registry name a release declares, as a whole token; "" if it declares several."""
+def _markers(kind: str, data: dict[str, Any]) -> set[str]:
+    """The registry names a release declares; an empty text stands for one that is malformed."""
     if kind == "npm":
-        return cast(str | None, data.get("mcpName"))
-    names = set(_PYPI_MARKER.findall(data.get("description") or ""))
-    return "" if len(names) > 1 else next(iter(names), None)
+        return {data["mcpName"]} if "mcpName" in data else set()
+    text = data.get("description") or ""
+    return set(_PYPI_MARKER.findall(text)) or ({""} if "mcp-name:" in text else set())
 
 
 def _normal_url(url: str) -> str | None:

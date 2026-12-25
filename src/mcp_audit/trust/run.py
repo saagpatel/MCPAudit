@@ -147,7 +147,7 @@ def remote_refusal(url: str, user_supplied: bool) -> str | None:
     host = urlsplit(url).hostname or ""
     try:
         infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
-    except (OSError, UnicodeError):
+    except OSError:
         return "The remote host did not resolve."
     addresses = {ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]) for info in infos}
     if not addresses or any(not address.is_global for address in addresses):
@@ -165,7 +165,11 @@ async def _run_trust(target: str, resolver: Resolver, options: TrustOptions) -> 
     package = resolution.package
     tools: list[ToolInfo] = []
     command: list[str] | None = None
-    if package is not None and package.registry_type in {"npm", "pypi"} and package.transport == "stdio":
+    if (
+        package is not None
+        and package.registry_type in {"npm", "pypi"}
+        and package.transport in {None, "stdio"}
+    ):
         observation, tools, command = await observe_container(package, options, resolution.checks)
     elif resolution.remote is not None:
         observation = Observation(mode="outside", status="failed", limits=list(REMOTE_LIMITS))

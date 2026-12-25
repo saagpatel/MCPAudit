@@ -108,7 +108,8 @@ def trust(
     except TargetError as exc:
         raise click.BadParameter(str(exc), param_hint="TARGET") from None
     try:
-        checked_url(registry_url)
+        if not checked_url(registry_url).startswith("https://"):
+            raise TargetError("The registry address must use https://.")
     except TargetError as exc:
         raise click.BadParameter(str(exc), param_hint="--registry-url") from None
     previous = None

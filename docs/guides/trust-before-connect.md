@@ -117,7 +117,7 @@ Some valid but unusual targets are refused with a message instead of guessed at:
   or `https://pypi.org`, matching its type
 - a remote address that is not `https://`, or that has credentials, a query or a
   fragment
-- a registry entry with a field set to `null`, or a package without a transport
+- a registry entry in which a field that `trust` reads is `null`, or a package without a transport
 - published text with an invalid Unicode character
 
 ## Requirements
