@@ -840,19 +840,25 @@ def test_a_folder_is_not_excused_by_what_was_deleted_in_it() -> None:
 @pytest.mark.parametrize("stopped", [True, False])
 @pytest.mark.parametrize("kind", ["symbolic link", "directory", "unreadable"])
 async def test_a_harmless_place_that_becomes_a_link_is_a_mismatch(
-    monkeypatch: pytest.MonkeyPatch, stopped: bool, kind: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stopped: bool, kind: str
 ) -> None:
     def stat(kind: str) -> tuple[int, str]:
         return 0, f"{kind}\t9\t2026-01-01 00:00:00\t/scratch/.cache\n"
 
     member = tarfile.TarInfo(".cache")
     member.type = tarfile.SYMTYPE if kind == "symbolic link" else tarfile.DIRTYPE
-    copied = (0, member.tobuf().decode() + "\0" * 1024) if kind != "unreadable" else (1, "")
+    (tmp_path / "first").write_bytes(member.tobuf())
+    # Without an end, so that only a reader who stops after the first header gets on.
+    copy = "exit 1" if kind == "unreadable" else f'cat "{tmp_path}/first"; exec yes'
+    (tmp_path / "docker").write_text(f"#!/bin/sh\n{copy}\n")
+    (tmp_path / "docker").chmod(0o755)
     listing = (0, "A /scratch/.cache\n")
     answers = {"diff": [listing] * 2, "exec": [stat("directory"), (1, "") if stopped else stat(kind)]}
-    answers |= {"cp": [copied], "logs": [(0, "")] * 2, "inspect": [(0, "true")] * 2}
+    answers |= {"logs": [(0, "")] * 2, "inspect": [(0, "true")] * 2}
     sandbox = fake_sandbox(monkeypatch, answers)
-    before, after = await sandbox.snapshot(), await sandbox.snapshot()
+    sandbox.binary = str(tmp_path / "docker")
+    with anyio.fail_after(10):
+        before, after = await sandbox.snapshot(), await sandbox.snapshot()
     verdicts = [
         build_card(_resolved(), _observed(phases=[Phase(name=name, file_changes=record.changes)]), [], None)
         for name, record in (("startup", before), ("shutdown", after))

@@ -21,9 +21,11 @@ import shutil
 import subprocess
 import tarfile
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
+from subprocess import DEVNULL
 
 import anyio
 from mcp.client.stdio import StdioServerParameters
@@ -43,6 +45,7 @@ STAT_BATCH = 500
 MAX_STAT_PATHS = 20000
 MAX_CHANGES = 20000  # Per phase. Beyond it, recording is unconfirmed.
 ATTEST_SECONDS = 20.0
+MAX_TAR_START = 16 * 1024
 _PASSTHROUGH_ENV = (
     "PATH",
     "HOME",
@@ -764,11 +767,23 @@ class Sandbox:
 
     async def _is_link(self, path: str) -> bool:
         """Whether a path of the stopped server is a link; also True if that can't be read."""
-        copied = await self.docker("cp", f"{self.server}:{path}", "-", check=False)
+        command, start = [self.binary, "cp", f"{self.server}:{path}", "-"], b""
         try:
-            with tarfile.open(fileobj=io.BytesIO(copied.stdout)) as tar:
+            with anyio.fail_after(60):
+                async with await anyio.open_process(
+                    command, stdin=DEVNULL, stderr=DEVNULL, env=self.env
+                ) as copy:
+                    # Only the first header matters; what follows can be as large as the server likes.
+                    while copy.stdout is not None and len(start) < MAX_TAR_START:
+                        try:
+                            start += await copy.stdout.receive()
+                        except anyio.EndOfStream:
+                            break
+                    with suppress(ProcessLookupError):
+                        copy.kill()
+            with tarfile.open(fileobj=io.BytesIO(start), mode="r:") as tar:
                 first = tar.next()
-        except tarfile.TarError:
+        except (OSError, tarfile.TarError):  # TimeoutError is an OSError, too.
             return True
         return first is None or first.issym()
 
