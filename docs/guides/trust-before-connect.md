@@ -323,7 +323,9 @@ off by a time limit can still finish in the runtime later.
 It removes only what carries the label of this one run, by the id that the runtime reports.
 If a container of the same name already exists, it is left alone and the run ends.
 Volumes that an image declares are removed with their container. They carry no label.
-The base images and the small sinkhole image stay cached. Everything else the
+The base images and the small sinkhole image stay cached. The sinkhole image is built again
+in every run, mostly from the cache, and started by the id that the build returns. The first
+build needs a network connection. Only the base images are started by their names. Everything else the
 command creates carries the label `io.mcp-audit.trust=1`, so leftovers from
 a killed process can be found with:
 

@@ -387,6 +387,7 @@ case "$1" in
       *name=*) [ "{fail}" = absent ] || echo {server};;
       *) [ -e "{log}.made" ] && echo {server};;
     esac;;
+  build) cat > /dev/null; case "{fail}" in build|image) exit 1;; esac; echo sha256:{recorder};;
   images) [ -e "{log}.image" ] && echo sha256:{digest};;
   commit) touch "{log}.image"; [ "{fail}" = commit ] && exit 9; echo sha256:{digest};;
   rm) [ "{fail}" = rm ] && exit 9; rm -f "{log}.made";;
@@ -424,7 +425,7 @@ exit 0
 
 
 VOLUME = "0123456789abcdef" * 4
-IDS = {"server": "5" * 64, "sink": "6" * 64}
+IDS = {"server": "5" * 64, "sink": "6" * 64, "recorder": "7" * 64}
 SINK_LOG = [
     '{"seq": 1, "kind": "ready", "ipv6": true}',
     '{"seq": 2, "kind": "tcp_detail", "conn": 1, "bytes": 0, "http_method": "GET", "http_host": null}',
@@ -823,6 +824,22 @@ async def test_isolation_facts_are_our_own_words(tmp_path: Path, home: str) -> N
         facts, doubts = await sandbox.attest()
     assert doubts.startswith("The container has a mount.") and "The server was stopped" in doubts
     assert facts[0] == "Capabilities: all dropped, none added." and home not in str(facts)
+
+
+@pytest.mark.parametrize(
+    ("fail", "reason"), [("", ""), ("build", "is there, but the first build"), ("image", "was not found")]
+)
+async def test_the_recorder_is_the_image_that_was_just_built(tmp_path: Path, fail: str, reason: str) -> None:
+    async with Sandbox(_client(tmp_path, "", fail or "none")) as sandbox:
+        if reason:
+            with pytest.raises(SandboxError, match=reason):
+                await sandbox.start_sink()
+        else:
+            await sandbox.start_sink()
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert len([call for call in calls if call.startswith("build ") and "--tag" not in call]) == 1
+    started = [call.split()[-1] for call in calls if call.startswith("run ")]
+    assert started == ([] if reason else [f"sha256:{IDS['recorder']}"])
 
 
 async def test_a_missing_image_is_named_and_no_step_is_claimed(tmp_path: Path) -> None:

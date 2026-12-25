@@ -44,6 +44,7 @@ if flag:
         log.write(json.dumps({"verb": args[0], "env": env, "leaked": leaked}) + "\n")
 if args[0] == "build":
     sys.stdin.buffer.read()
+    print("sha256:" + "b" * 64)
 elif args[0] == "version":
     print("1 linux/any")
 elif args[0] == "commit" or "--detach" in args:
@@ -54,8 +55,6 @@ elif args[0] == "run":
     print('MCPAUDIT_META={"version": "1.0.0", "bin": "cli.js"}')
 elif args[0] == "logs":
     print('{"kind": "ready", "seq": 1, "ipv6": true}')
-elif args[:2] == ["image", "inspect"] and "--format" not in args:
-    sys.exit(1)
 """
 )
 

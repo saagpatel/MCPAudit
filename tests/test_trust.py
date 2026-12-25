@@ -46,7 +46,6 @@ from mcp_audit.trust.sandbox import (
     choose_command,
     parse_diff,
     parse_sink_log,
-    sink_context,
 )
 from mcp_audit.trust.session import skip_reason, summarize_tool, synthesize_arguments
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin, hosts
@@ -173,13 +172,6 @@ def test_choose_command() -> None:
     assert choose_command(pypi, {"scripts": ["helper", "my-tool"]}) == ["/srv/venv/bin/my-tool"]
     with pytest.raises(SandboxError):
         choose_command(pypi, {"scripts": []})
-
-
-def test_sink_context_is_content_addressed() -> None:
-    first, tag = sink_context(b"print(1)", "python:3.13-alpine")
-    _, same = sink_context(b"print(1)", "python:3.13-alpine")
-    _, other = sink_context(b"print(2)", "python:3.13-alpine")
-    assert tag == same != other and first[:100]
 
 
 def test_missing_runtime_binary(monkeypatch: pytest.MonkeyPatch) -> None:

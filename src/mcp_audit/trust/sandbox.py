@@ -23,7 +23,6 @@ import tarfile
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from hashlib import sha256
 from pathlib import Path
 from subprocess import DEVNULL
 
@@ -376,8 +375,8 @@ def choose_command(package: PackageRef, meta: dict[str, object]) -> list[str]:
     return [f"/srv/venv/bin/{pick}"]
 
 
-def sink_context(agent_source: bytes, base_image: str) -> tuple[bytes, str]:
-    """Build an in-memory docker build context for the sinkhole image and its content tag."""
+def sink_context(agent_source: bytes, base_image: str) -> bytes:
+    """Build an in-memory docker build context for the sinkhole image."""
     dockerfile = (
         f"FROM {base_image}\n"
         "RUN apk add --no-cache iptables ip6tables iproute2\n"
@@ -390,8 +389,7 @@ def sink_context(agent_source: bytes, base_image: str) -> tuple[bytes, str]:
             info = tarfile.TarInfo(name)
             info.size, info.mode = len(data), 0o644
             tar.addfile(info, io.BytesIO(data))
-    tag = "mcp-audit-trust-sinkhole:" + sha256(dockerfile + agent_source).hexdigest()[:16]
-    return buffer.getvalue(), tag
+    return buffer.getvalue()
 
 
 class Sandbox:
@@ -624,16 +622,24 @@ class Sandbox:
 
     async def start_sink(self) -> None:
         source = Path(__file__).with_name("sinkhole_agent.py").read_bytes()
-        context, tag = sink_context(source, self.config.sink_base_image)
-        exists = await self.docker("image", "inspect", tag, check=False)
-        if exists.returncode != 0:
-            build = ("build", "--quiet", "--label", LABEL, *_NO_PROXY_BUILD_ARGS, "--tag", tag, "-")
-            built = await self.docker(*build, input=context, timeout=300, check=False)
-            if built.returncode != 0:
-                base = self.config.sink_base_image
-                raise SandboxError(
-                    f"The recorder's image could not be built from {base} (exit code {built.returncode})."
+        base = self.config.sink_base_image
+        # Built in every run, and started by the id that the build returns: a name could stand for
+        # another image. The runtime's cache makes this quick.
+        build = ("build", "--quiet", "--label", LABEL, *_NO_PROXY_BUILD_ARGS, "-")
+        built = await self.docker(*build, input=sink_context(source, base), timeout=300, check=False)
+        image = built.stdout.decode("utf-8", "replace").strip()
+        if built.returncode != 0:
+            there = await self.docker("image", "inspect", base, check=False)
+            raise SandboxError(
+                f"The recorder's image could not be built (exit code {built.returncode}). "
+                + (
+                    f"Its base image {base} is there, but the first build also has to download packages."
+                    if there.returncode == 0
+                    else f"Its base image {base} was not found and could not be pulled."
                 )
+            )
+        if _ID.fullmatch(image) is None:
+            raise SandboxError("The runtime returned no id for the recorder's image.")
         self._started = True
         started = await self.docker(
             "run",
@@ -659,7 +665,7 @@ class Sandbox:
             "--pids-limit",
             "64",
             *_NO_PROXY_ENV,
-            tag,
+            image,
             check=False,
         )
         self._refused(started, self.sink)

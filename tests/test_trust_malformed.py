@@ -227,7 +227,7 @@ def test_real_addresses_are_accepted(host: str) -> None:
         ({"version": "1.0.0\ud800"}, "metadata could not be read"),
         ({"bin": {"a\ud800": "x"}}, "metadata could not be read"),
         ({"version": SECRET}, "no exact version"),
-        ({"version": "1.0.0+build.5"}, "recorder could not be started"),
+        ({"version": "1.0.0+build.5"}, "no id for the recorder"),
     ],
 )
 async def test_malformed_installed_metadata_still_gives_a_card(
