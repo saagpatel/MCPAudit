@@ -172,8 +172,6 @@ def pin_command(
     config_only: bool,
 ) -> None:
     """Pin tool schemas for drift detection on subsequent scans."""
-    if extra_config == "":  # such as an unset shell variable
-        raise click.UsageError("--config needs a path. No pins were changed.")
     if config_only and not extra_config:
         raise click.UsageError("--config-only requires --config.")
 
