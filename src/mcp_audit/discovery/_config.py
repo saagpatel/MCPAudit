@@ -17,6 +17,31 @@ def record_issue(issue: ConfigParseError, parse_errors: list[ConfigParseError] |
         parse_errors.append(issue)
 
 
+SETTINGS_FILE = "settings.json"  # VS Code's settings for everything, of which a few keys are about MCP
+_MCP_KEYS = ("mcpServers", "servers", "mcp")
+
+
+class _Object(dict[str, object]):
+    """A JSON object that remembers which of its keys were repeated."""
+
+    repeated: list[str]
+
+
+def _repeated_keys(value: object) -> int:
+    if isinstance(value, list):
+        return sum(_repeated_keys(item) for item in value)
+    if not isinstance(value, _Object):
+        return 0
+    return len(value.repeated) + sum(_repeated_keys(item) for item in value.values())
+
+
+def _only_comments(text: str) -> bool:
+    try:
+        return json5.loads(f"{text}\nnull") is None
+    except (ValueError, RecursionError):
+        return False
+
+
 def decode_config(
     text: str,
     source: str,
@@ -26,16 +51,18 @@ def decode_config(
     jsonc: bool = False,
 ) -> dict[str, object]:
     text = text.lstrip("\ufeff")
+    settings = client == ClientType.VSCODE and Path(source).name == SETTINGS_FILE
+    if settings and _only_comments(text):
+        return {}
     if not text.strip():
         raise ConfigParseError(source, client, "empty config file")
-    duplicates = 0
 
-    def pairs_hook(pairs: Iterable[tuple[str, object]]) -> dict[str, object]:
-        nonlocal duplicates
-        result: dict[str, object] = {}
+    def pairs_hook(pairs: Iterable[tuple[str, object]]) -> _Object:
+        result = _Object()
+        result.repeated = []
         for key, value in pairs:
             if key in result:
-                duplicates += 1
+                result.repeated.append(key)
             result[key] = value
         return result
 
@@ -45,8 +72,6 @@ def decode_config(
             try:
                 data = json.loads(text, object_pairs_hook=pairs_hook)
             except ValueError:
-                # A failed partial decode may already have counted nested keys.
-                duplicates = 0
                 data = json5.loads(text, object_pairs_hook=pairs_hook)
         else:
             data = json.loads(text, object_pairs_hook=pairs_hook)
@@ -56,6 +81,16 @@ def decode_config(
         raise ConfigParseError(source, client, f"invalid JSON: {type(exc).__name__}") from exc
     if not isinstance(data, dict):
         raise ConfigParseError(source, client, "top-level structure is not an object")
+    if settings:
+        # The other settings are none of our business, and null means "not set" here.
+        top = sum(key in _MCP_KEYS for key in data.repeated) if isinstance(data, _Object) else 0
+        data = {key: data[key] for key in _MCP_KEYS if data.get(key) is not None}
+        duplicates = top + sum(_repeated_keys(value) for value in data.values())
+        section = data.get("mcp")
+        if isinstance(section, dict) and section.get("servers", ...) is None:
+            del section["servers"]
+    else:
+        duplicates = _repeated_keys(data)
     if duplicates:
         record_issue(
             ConfigParseError(

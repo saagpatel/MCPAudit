@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
     from mcp_audit.overrides import OverrideApplier
+    from mcp_audit.pinning import PinStore
     from mcp_audit.pkgverify import ArtifactCapture, ArtifactVerifier, PackageVerifier
 
 import anyio
@@ -30,7 +31,7 @@ from mcp_audit.models import (
     ServerAudit,
     ServerConfig,
 )
-from mcp_audit.redaction import one_line
+from mcp_audit.redaction import one_line, redact_data, redact_url
 from mcp_audit.report import error_console
 from mcp_audit.terminal_text import strip_controls, terminal_safe
 
@@ -370,11 +371,17 @@ async def _run_pin(
                 console.print(terminal_safe(_ambiguous_pin_message(audit.server.name)), style="yellow")
                 skipped_ambiguous.add(audit.server.name)
             continue
-        length = _typed_length(audit.server.name)
-        if length is None or length > _MAX_NAME_BYTES:
-            shown = one_line(audit.server.name[:80])
-            message = f"Skipped '{shown}': no command could safely name it to remove its pin."
-            console.print(terminal_safe(message), style="yellow")
+        if refused := _refused_name(audit.server.name):
+            console.print(terminal_safe(refused), style="yellow")
+            continue
+        if config_only and _pinned_with_another_launch(store, audit.server):
+            message = (
+                f"Kept the pin of '{audit.server.name}': it was made for another launch command "
+                "or address, or does not say which. If this is the same server, review it with "
+                f"`mcp-audit pin --refresh {audit.server.name}`. If not, give this config a pin file of its "
+                "own with --pin-file."
+            )
+            console.print(terminal_safe(one_line(message)), style="yellow")
             continue
         if audit.connection_status != "connected":
             console.print(
@@ -482,8 +489,9 @@ async def _run_pin_refresh(
             return
         console.print(terminal_safe(f"Server '{server_name}' not found."), style="yellow")
         return
-    if len(matching_audits) > 1 or server_name in _rejected_server_names(report):
-        error = _ambiguous_pin_message(server_name)
+    refused = _refused_name(server_name)
+    if refused or len(matching_audits) > 1 or server_name in _rejected_server_names(report):
+        error = refused or _ambiguous_pin_message(server_name)
         if json_status:
             click.echo(_pin_refresh_json(server_name, 0, [], applied=False, error=error))
             return
@@ -702,7 +710,8 @@ def _refuse_unread(problems: list[str]) -> None:
             "No pins were changed.\n  "
             + "\n  ".join(one_line(problem) for problem in problems)
             + "\nRepair this first (an empty config file can hold {} or be deleted), or use one config "
-            "only: --config FILE --config-only. To remove one pin: mcp-audit pin --clear NAME"
+            "only, with a pin file of its own: --config FILE --config-only --pin-file PINS. "
+            "To remove one pin: mcp-audit pin --clear NAME"
         )
 
 
@@ -733,14 +742,9 @@ async def _scan_for_pins(
         if extra_config is None:
             raise
         raise _config_error(extra_config, exc) from exc
-    _refuse_unread(
-        [
-            finding.summary
-            for finding in report.config_health_findings
-            if finding.finding_type in ("config_parse_failure", "duplicate_config_key")
-            or (finding.finding_type == "malformed_server_entry" and finding.server_name is None)
-        ]
-    )
+    health = report.config_health_findings
+    unread = ("config_parse_failure", "duplicate_config_key")  # a rejected entry always has its name
+    _refuse_unread([finding.summary for finding in health if finding.finding_type in unread])
     return report
 
 
@@ -1133,6 +1137,27 @@ def _typed_length(name: str) -> int | None:
     except UnicodeEncodeError:
         return None
     return len(encoded) if b"\0" not in encoded and os.fsdecode(encoded) == name else None
+
+
+def _refused_name(name: str) -> str | None:
+    length = _typed_length(name)
+    if length is not None and length <= _MAX_NAME_BYTES:
+        return None
+    return f"Skipped '{one_line(name)[:80]}': no command could safely name it to remove its pin."
+
+
+def _pinned_with_another_launch(store: PinStore, server: ServerConfig) -> bool:
+    """Whether the pin of this name may belong to another server. A tampered pin is refused elsewhere."""
+    if server.name not in store.pinned_servers() or not store.baseline_trusted(server.name):
+        return False
+    saved = store.baseline_config(server.name) or {}
+    url = redact_url(server.url) if server.url is not None else None
+    return (
+        saved.get("command") != server.command
+        or saved.get("url") != url
+        or saved.get("transport") != server.transport.value
+        or redact_data(saved.get("args")) != redact_data(server.args)
+    )
 
 
 def _render_pin_stale(

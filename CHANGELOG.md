@@ -19,13 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pin: `pin`, `pin --server`, `--refresh` with and without `--apply`, `--stale` and
   `--clear-stale`. Up to 3.0.0 it went on with the configs it could read and could replace
   the pin of another server of the same name. The message names each config: broken JSON,
-  an empty file, a repeated key, a link that leads nowhere, a folder that may not be
-  opened. Repair it, or use one config only with `--config FILE --config-only`.
-  `pin --clear NAME`, `--status` and the key commands still work. One rejected entry, such
-  as one with an unsupported `type`, takes out only its own name.
-- `pin --stale` and `pin --clear-stale` still list servers pinned with `--config` unless
-  you pass the same file again, and servers named only in a project file such as
-  `.mcp.json` of another folder. Check each name before you remove it.
+  an empty file, a repeated key, a dead link, a folder that may not be opened. Repair it,
+  or use one config only, with a pin file of its own: `--config FILE --config-only
+  --pin-file PINS`. `pin --clear NAME`, `--status` and the key commands still work. One
+  rejected entry, such as one with an unsupported `type`, takes out only its own name.
+- `pin --config FILE --config-only` keeps an existing pin that was made for a server with
+  another launch command or address, because it does not see the other configs. Review it
+  with `pin --refresh NAME`, or use a separate `--pin-file`.
+- A server defined twice in one VS Code file (under `mcpServers`, `servers` or
+  `mcp.servers`) now counts twice: `pin` and `pin --refresh` skip it, and `check_server`
+  says that the name is ambiguous. Remove one of the two.
+- `pin --stale` still lists servers pinned with `--config` unless you pass that file again,
+  and servers named only in a project file of another folder. Check before you remove one.
 
 ### Added
 
@@ -62,12 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `pin`, `pin --server`, `pin --refresh`, `pin --stale` and `pin --clear-stale` stop with
-  exit code 1 and change nothing while a config cannot be read in full; see the upgrade
-  notes.
-- `pin --clear-stale` only lists stale pins and changes nothing. With `--apply` it is
-  refused with exit code 1, because no comparison with the configs it can read tells for
-  certain which pins nobody needs. Remove each pin by name with `pin --clear NAME`.
+- `pin` changes nothing while a config cannot be read in full, and `pin --clear-stale`
+  only lists pins, because no comparison with the configs it can read tells for certain
+  which ones nobody needs. See the upgrade notes.
 - **Breaking behavior:** MCP `serve` lookup tools no longer connect to servers
   by default. Static results include a coverage warning. Pass `connect=true`
   to restore live probing of workstation-scope servers, which can start
@@ -84,26 +86,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Discovery reports a client config behind a link that leads nowhere, one in a folder that
+- `discover` names a client config behind a link that leads nowhere, one in a folder that
   may not be opened, and client folders that cannot be found out. Before, the servers
-  there were missing without a word, or the command stopped with a traceback. The `serve`
-  tool `list_discovered_servers` lists such configs as `config_not_audited` warnings.
+  there were missing without a word, or it stopped with a traceback. The `serve` tool
+  `list_discovered_servers` lists such configs, rejected entries and repeated keys as
+  `config_not_audited` warnings.
+- In VS Code's `settings.json` only the MCP keys count. An empty file or one with only
+  comments, `null` for an MCP key, or another setting that is repeated is no problem any more.
 - `pin` and `pin --refresh` skip a server whose name a rejected entry also uses, as
   they already do for two valid entries, so the shared pin is not overwritten.
-- `pin --config` with a missing or unusable file gives a message instead of a traceback.
-  The message repeats no password from the argument.
-- An empty `--pin-file`, `--signing-key` or `--config` of `pin` is refused instead of
-  meaning the default.
-- `pin --clear ''` removes the pin of a server with an empty name. Before, it pinned
-  every server.
+- `pin --config` with an unusable file gives a message without passwords, not a traceback.
+- `pin --clear ''` removes the pin of a server with an empty name; it pinned every server.
+  An empty `--pin-file`, `--signing-key` or `--config` is refused; it meant the default.
 - `pin` skips a server whose name would not reach a command unchanged, such as one with a
   NUL, or is longer than 1,000 bytes: `pin --clear` could remove another server's pin.
 - A server name or tool text with a rare line break, such as U+0085, is stored unchanged.
   Before, such a name became the name of another server. Letters outside ASCII are now
   written as escapes; pin files with readable ones still load and verify.
-- Two servers of one name in different maps of one VS Code file (`mcpServers`, `servers`,
-  `mcp.servers`) are both found. Before, `pin`, `discover`, `watch` and `serve` knew only the
-  first, while `check` already listed both.
 - Package references follow each runner's option grammar
   (`--verify-artifacts`, MCP025/MCP026, and the checkup's auto-updating
   launch count). `uv run --with pkg==1.0 server.py` resolves `pkg` as a

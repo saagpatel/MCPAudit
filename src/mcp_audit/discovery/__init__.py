@@ -53,13 +53,8 @@ def discover_all_configs(
         )
         for server in discovered:
             # The pointer keeps apart two entries of one name in different maps of one file.
-            key = (
-                server.name,
-                server.client.value,
-                server.config_path,
-                server.project_path,
-                server.config_pointer,
-            )
+            where = (server.config_path, server.project_path, server.config_pointer)
+            key = (server.name, server.client.value, *where)
             if key in seen:
                 logger.debug("Skipping duplicate server %r from %s", server.name, server.config_path)
                 continue
