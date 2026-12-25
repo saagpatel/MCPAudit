@@ -13,7 +13,7 @@ mcp-audit scan --skip-connect --inject-check
 mcp-audit check --skip-connect --inject-check --include-discovered --scan-compatible-sources
 ```
 
-`--scan-compatible-sources` is hidden from help but supported throughout 3.x,
+`--scan-compatible-sources` is hidden from help but supported throughout 3.x and in 4.0,
 because translation notices print it. It requires `--include-discovered` and
 conflicts with `--config`, `--project`, `--config-only`, `--connect` and
 `--connect-all`. Static discovery translations use it for all five clients,

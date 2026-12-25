@@ -18,12 +18,12 @@ not that a server is malicious or unsafe.
 
 > [!IMPORTANT]
 > The package is `mcp-audits`; the command is `mcp-audit`.
-> The default check is static, as are [`serve` tools](docs/OUTPUT-CONTRACT.md#serve-tool-reach) without `connect=true`.
-> `check --connect` and `--connect-all` can start configured local programs or
-> contact configured endpoints. Legacy `scan` never connects: it refuses
-> connecting forms with exit 2 before discovery. Package verification, downloads,
-> and LLM analysis are separate opt-in operations. MCPAudit does not edit configs,
-> and reports environment variable key names, never their values. Review generated reports before sharing them.
+> The default check is static, and [`serve` tools](docs/OUTPUT-CONTRACT.md#serve-tool-reach) contact no MCP server without `connect=true`;
+> two of them ask npm or PyPI about packages in your saved baseline. `check --connect` and `--connect-all` can
+> start configured local programs or contact configured endpoints. Legacy `scan` never connects: it refuses
+> connecting forms with exit 2 before discovery. Package verification, downloads, and LLM analysis are separate
+> opt-in operations. Audits do not edit configs; `serve --install` adds an MCPAudit entry to them. Reports name
+> environment variable keys, never their values. Review generated reports before sharing them.
 
 ## Try it
 

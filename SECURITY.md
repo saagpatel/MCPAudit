@@ -112,16 +112,16 @@ Understanding what MCPAudit does and does not do is important for evaluating its
 ### What MCPAudit does
 
 - Reads local MCP server configuration files (e.g., `claude_desktop_config.json`, Cursor/VS Code equivalents)
-- Bare `mcp-audit` and `check` review configs statically. Legacy `scan` connects to workstation servers; discovered project configs require `--connect-project-configs`
+- Bare `mcp-audit` and `check` review configs statically. Legacy `scan` never connects; it refuses connecting forms with exit 2. `check --connect --server CLIENT:SCOPE:NAME` connects to the one server you name, also when it comes from a project config: naming it is the permission. `check --connect-all` connects to workstation servers, and to project servers only with `--connect-project-configs`. `pin` and `watch` connect to workstation servers by default (`watch --skip-connect` does not). `serve` tools connect to your MCP servers only when a call says `connect=true`. Two of them contact npm or PyPI without that switch: `get_package_verify_findings` and `get_artifact_verify_findings` send package names and versions there if there is a baseline to compare with, and the second one downloads the packages
 - For stdio servers, starts the configured server command with timeout guards; for HTTP/SSE servers, opens a client connection to the configured URL
 - Scores permission risk and flags potential prompt injection patterns in tool, prompt, and resource text
-- Detects schema drift across capability declarations with `mcp-audit pin` and `scan --pin-check`
+- Detects changed tool schemas: `mcp-audit pin` saves a baseline, and `check --connect --server CLIENT:SCOPE:NAME --pin-check` compares the server with it. Without a connection `--pin-check` only verifies the saved baseline itself; it compares no tools
 - Supports `--skip-connect` for config-only review when you do not want MCPAudit to spawn or connect to audited servers
 
 ### What MCPAudit does not do
 
-- Ordinary connected scans enumerate metadata without calling audited tools; the opt-in bounded canary can exercise eligible tools
-- MCPAudit does not exfiltrate config data
+- Ordinary connected scans enumerate metadata without calling audited tools; the opt-in bounded canary can exercise eligible tools, on HTTP and SSE servers too. `--canary-observe` confines and observes canary calls of local stdio servers only
+- MCPAudit does not exfiltrate config data. `--verify-artifacts` and `--download-artifacts` ask npm or PyPI about packages named in your configs, so those registries see the package names and versions
 - MCPAudit does not modify MCP configs during scans
 - `mcp-audit serve --install` is an explicit setup command that writes an MCPAudit server entry to detected Claude config files
 - Optional LLM analysis sends selected metadata to a third-party API. Connected HTTP scans also make a credential-free authorization probe and may review bounded public authorization metadata
@@ -189,6 +189,7 @@ themselves. See
 
 | Version | Supported |
 |---------|-----------|
+| 4.x | Yes |
 | 3.x | Yes |
 | 2.x | Security fixes only, until 2027-03-01 |
 | 1.x and earlier | No |

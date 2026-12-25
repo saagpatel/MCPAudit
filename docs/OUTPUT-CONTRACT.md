@@ -547,10 +547,12 @@ servers. Project-scope entries are never connected by `serve`. For
 | Static, no network | `list_discovered_servers`, `get_integrity_findings` |
 | Static toward MCP servers; contacts npm/PyPI registries only | `get_package_verify_findings`, `get_artifact_verify_findings` |
 
-The lookup tools return a `static_result` warning with `check: "connection"`
-when `connect` is omitted or `false`. Its message explains the tool's coverage
-without a live listing. Launch-config provenance can still compare configuration
-against a saved pin snapshot, and trifecta findings can use configuration evidence.
+Seven tools return a `static_result` warning with `check: "connection"` when
+`connect` is omitted or `false`: `get_high_risk_servers`, `check_server`, and the
+injection, SSRF, trifecta, shadowing and escalation findings. Its message explains
+the tool's coverage without a live listing. The other tools do not return it.
+`get_provenance_findings` needs no live listing: it compares configuration with a
+saved pin snapshot.
 
 Tools that run pin-dependent checks (`check_server`, and the escalation,
 provenance, integrity, package-verify and artifact-verify findings) return a
@@ -1331,7 +1333,7 @@ Additive, optional fields for compatibility with older reports:
   exercised, a server that writes a new file on every request can still be
   reported against that tool.
 
-- `client_identity`: the presented MCP client name/version, e.g. `mcp-audit/3.0.0`;
+- `client_identity`: the presented MCP client name/version, e.g. `mcp-audit/4.0.0`;
   MCPAudit presents this explicit identity on stdio, Streamable HTTP, and SSE,
   in canary and ordinary connected scans. Older reports load with an empty string
   (identity unrecorded), not the current package identity.
@@ -1597,7 +1599,8 @@ The report top level also includes:
     omitted a tool, or returned malformed output; no model findings were
     admitted),
     `option_ignored` (an option passed without the check that consumes it),
-    `static_result` (a `serve` lookup tool ran without `connect=true`, so no
+    `static_result` (a `serve` lookup tool other than `get_provenance_findings` ran
+    without `connect=true`, so no
     server was started or contacted; the message names what live metadata the
     result lacks),
     `no_sources_reviewed` (`check` accepted no config sources; absent or rejected
@@ -1677,7 +1680,7 @@ notice and then runs the translated `check`, so `check`'s warning path applies.
 
 Discovering static translations append
 `--include-discovered --scan-compatible-sources`. The hidden selector is
-supported throughout 3.x because notices print it; see the
+supported throughout 3.x and in 4.0 because notices print it; see the
 [static scan migration guide](guides/scan-migration.md). Subject to the source
 limits above, it preserves every Claude Code project scope, excludes Cursor's
 project file, includes cwd `.mcp.json` and `.vscode/mcp.json`, and deduplicates
