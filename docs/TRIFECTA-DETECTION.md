@@ -148,10 +148,9 @@ policy files keep their previous behavior unchanged.
 ## Example
 
 ```bash
-# Starts every server configured on this machine (on a CI runner: only the repo's own config).
-#
-# Detect lethal-trifecta attack surface, write JSON + SARIF, gate in CI
-mcp-audit check --include-discovered --connect-all --trifecta-check --output-json audit.json --sarif audit.sarif --policy policy.yaml
+# Detect lethal-trifecta attack surface, write JSON + SARIF, gate in CI.
+# This connects to the servers in the reviewed file, and to nothing else.
+mcp-audit check --config ./mcp.json --connect-all --trifecta-check --output-json audit.json --sarif audit.sarif --policy policy.yaml
 ```
 
 ## Rule of Two Posture

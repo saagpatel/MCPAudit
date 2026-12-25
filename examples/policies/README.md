@@ -24,19 +24,24 @@ not a universal security baseline.
 
 To try a policy without connecting to anything, point `check` at one config file,
 for example `mcp-audit check --config ./mcp.json --policy examples/policies/local-review.yaml`.
-The commands below connect to servers; each says so beside the command.
+The commands below connect to servers; each says so beside the command. Servers
+from project configs are read but not connected, unless you add
+`--connect-project-configs`. In CI, replace `--include-discovered` with
+`--config ./mcp.json`, so that only the servers in the repo's reviewed file run.
+A reviewed `.mcp.json` or `.cursor/mcp.json` is a project config too and needs
+`--connect-project-configs`.
 
 Use `local-review.yaml` for an initial workstation pass:
 
 ```bash
-# Starts every server configured on this machine.
+# Starts or contacts every server in this machine's own client configs.
 mcp-audit check --include-discovered --connect-all --inject-check --output-json mcp-audit.json --policy examples/policies/local-review.yaml
 ```
 
 Use `balanced-team-ci.yaml` when the team is still learning the server set:
 
 ```bash
-# Starts every server configured on this machine.
+# Starts or contacts every server in this machine's own client configs.
 mcp-audit check --include-discovered --connect-all --inject-check --pin-check --output-json mcp-audit.json --policy examples/policies/balanced-team-ci.yaml
 ```
 
@@ -48,7 +53,7 @@ or resources whose interface lets a caller steer a server-side request target.
 Run the scan with `--ssrf-check` so SSRF findings are produced:
 
 ```bash
-# Starts every server configured on this machine.
+# Starts or contacts every server in this machine's own client configs.
 mcp-audit check --include-discovered --connect-all --ssrf-check --output-json mcp-audit.json --policy examples/policies/ssrf-aware-ci.yaml
 ```
 
@@ -57,7 +62,7 @@ destinations outside your allowlist, unbounded caller-controlled targets, and th
 trusted-but-multi-tenant residual:
 
 ```bash
-# Starts every server configured on this machine.
+# Starts or contacts every server in this machine's own client configs.
 mcp-audit check --include-discovered --connect-all --egress-check --output-json mcp-audit.json --policy examples/policies/egress.yaml
 ```
 
@@ -65,7 +70,7 @@ Use `trifecta-aware-ci.yaml` when you want to fail CI on servers (or fleets)
 that assemble the lethal-trifecta attack surface. Run with `--trifecta-check`:
 
 ```bash
-# Starts every server configured on this machine.
+# Starts or contacts every server in this machine's own client configs.
 mcp-audit check --include-discovered --connect-all --trifecta-check --output-json mcp-audit.json --policy examples/policies/trifecta-aware-ci.yaml
 ```
 
@@ -74,7 +79,7 @@ expose colliding tool names (exact, case/separator-normalised, or homoglyph).
 Run with `--shadow-check`:
 
 ```bash
-# Starts every server configured on this machine.
+# Starts or contacts every server in this machine's own client configs.
 mcp-audit check --include-discovered --connect-all --shadow-check --output-json mcp-audit.json --policy examples/policies/shadowing-aware-ci.yaml
 ```
 
@@ -84,7 +89,7 @@ Capture a baseline once with `mcp-audit pin`, then run with `--escalation-check`
 
 ```bash
 mcp-audit pin
-# Starts every server configured on this machine.
+# Starts or contacts every server in this machine's own client configs.
 mcp-audit check --include-discovered --connect-all --escalation-check --output-json mcp-audit.json --policy examples/policies/escalation-aware-ci.yaml
 ```
 

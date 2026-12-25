@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -145,9 +147,22 @@ def test_mcp_trust_packet_is_discoverable_and_safe() -> None:
     assert "uvx --from mcp-audits==3.0.0 mcp-audit check" in packet
     assert "examples/ci/forge-then-audit.yml" in packet
     assert "It has been smoke-checked" in packet
-    assert "mcp-audit check" in packet
-    assert "connects to nothing" in packet
     assert "mcp-audit scan" not in packet
+    audits = [
+        shlex.split(command, comments=True)
+        for block in re.findall(r"```bash\n(.*?)```", packet, re.DOTALL)
+        for command in re.split(r"(?<!\\)\n", block)
+        if " mcp-audit " in command
+    ]
+    pinned = [audit for audit in audits if audit[0] == "uvx"]
+    assert len(pinned) == 3
+    for audit in audits:
+        assert not [part for part in audit if part.startswith("--connect")], audit
+    for audit in pinned:
+        # The demos read one named file, so they cannot reach the reader's own servers.
+        assert audit[audit.index("mcp-audit") + 1] == "check", audit
+        assert "--config" in audit, audit
+        assert not [part for part in audit if part.startswith(("--include", "--project"))], audit
     assert "--redact" in packet
     assert "maintainers/FIELD-REPORTS.md#minimal-public-example" in packet
     assert "`remote_endpoint` config-health finding" in packet

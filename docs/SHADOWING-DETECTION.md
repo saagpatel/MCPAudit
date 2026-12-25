@@ -170,12 +170,11 @@ programs or contact configured endpoints.
 ## Example
 
 ```bash
-# Both commands start every server configured on this machine (on a CI runner: only the repo's own config).
-#
-# Detect tool-name shadowing across all configured MCP servers
+# Detect tool-name shadowing across the servers in this machine's own client configs.
+# This starts or contacts every one of them.
 mcp-audit check --include-discovered --connect-all --shadow-check
 
-# Export JSON + SARIF and gate CI
-mcp-audit check --include-discovered --connect-all --shadow-check --output-json mcp-audit.json --sarif mcp-audit.sarif \
+# Export JSON + SARIF and gate CI: only the servers in the repo's reviewed file
+mcp-audit check --config ./mcp.json --connect-all --shadow-check --output-json mcp-audit.json --sarif mcp-audit.sarif \
   --policy examples/policies/shadowing-aware-ci.yaml
 ```

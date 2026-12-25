@@ -22,8 +22,10 @@ When you are ready to inspect live MCP metadata, run a connected review:
 mcp-audit check --include-discovered --connect-all --inject-check
 ```
 
-This starts every server configured on this machine. Use it only for a
-server set you have reviewed.
+This starts the local servers in this machine's own client configs and contacts
+the remote ones. Use it only for a server set you have reviewed. Servers from a
+project's config are read but not connected, unless you add
+`--connect-project-configs`; each one is reported as `project_config_not_connected`.
 
 To audit one explicit config file without also reviewing workstation-discovered
 configs, pass `--config` alone:
@@ -42,14 +44,18 @@ package-runner launches, or duplicated server names.
 
 ## Team CI Policy Gate
 
-Use a local policy file and keep reports even when the gate fails. A CI runner
-has only the repo's own config, so `--include-discovered --connect-all` there
-starts every server configured on that runner, which is only the servers the
-repo declares. On a workstation it starts every server configured on this
-machine, so show the connecting form to a reviewer first:
+Use a local policy file and keep reports even when the gate fails. Point the
+gate at the repo's own reviewed config file. It then connects to the servers in
+that file and to nothing else. `--include-discovered --connect-all` is not a
+repo gate: it connects to servers from the runner user's own configs, and only
+reads the repo's project config.
+
+If the reviewed file is itself a project config, such as `.mcp.json` or
+`.cursor/mcp.json`, add `--connect-project-configs`. Without it the gate only
+reads that file and reports `project_config_not_connected`.
 
 ```bash
-mcp-audit check --include-discovered --connect-all \
+mcp-audit check --config ./mcp.json --connect-all \
   --output-json mcp-audit.json \
   --policy examples/policies/balanced-team-ci.yaml
 ```
@@ -87,8 +93,8 @@ Export SARIF and upload it with GitHub's SARIF action:
 
 ```yaml
 - name: Audit MCP servers
-  # On a CI runner this starts every server configured there: only the repo's own config.
-  run: mcp-audit check --include-discovered --connect-all --inject-check --sarif mcp-audit.sarif
+  # Connects to the servers in this reviewed file, and to nothing else.
+  run: mcp-audit check --config ./mcp.json --connect-all --inject-check --sarif mcp-audit.sarif
 - name: Upload SARIF
   uses: github/codeql-action/upload-sarif@v4
   with:
@@ -167,8 +173,9 @@ mcp-audit pin --refresh github
 mcp-audit pin --refresh github --apply
 ```
 
-The `check --include-discovered --connect-all` line starts every server
-configured on this machine, so run it only for a reviewed server set.
+The `check --include-discovered --connect-all` line starts or contacts every
+server in this machine's own client configs, so run it only for a reviewed
+server set.
 
 Use `mcp-audit pin --clear <server>` only when the server was intentionally
 removed from MCP client configuration.

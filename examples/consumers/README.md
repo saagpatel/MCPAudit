@@ -15,14 +15,16 @@ The examples:
 Run them against any JSON report:
 
 ```bash
-# Connects to nothing: reads one config file.
-mcp-audit check --config ./mcp.json --output-json mcp-audit.json
-# Connecting form. Starts every server configured on this machine.
-# mcp-audit check --include-discovered --connect-all --inject-check --output-json mcp-audit.json
+# Reads one made-up config file and connects to nothing.
+mcp-audit check --config examples/sandbox/fixtures/synthetic-mcp-config.json --output-json mcp-audit.json
 python examples/consumers/parse_report.py mcp-audit.json
 python examples/consumers/dashboard_summary.py mcp-audit.json
 node examples/consumers/parse-report.mjs mcp-audit.json
 ```
+
+For a report on live servers, use the same command with your own reviewed config
+file and `--connect-all --inject-check`. That starts or contacts every server in
+the file.
 
 You can also try the dashboard example against the checked-in status-page style
 fixture:

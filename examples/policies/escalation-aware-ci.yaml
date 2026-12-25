@@ -3,8 +3,8 @@
 #
 # Run with:
 #   mcp-audit pin                       # once, to capture the approved baseline
-#   mcp-audit check --include-discovered --connect-all --escalation-check --output-json mcp-audit.json --policy escalation-aware-ci.yaml
-#   (the check line starts every server configured on this machine)
+#   mcp-audit check --config ./mcp.json --connect-all --escalation-check --output-json mcp-audit.json --policy escalation-aware-ci.yaml
+#   (starts or contacts the servers in ./mcp.json, the repo's reviewed config file, and nothing else)
 #
 # Escalation gating is opt-in: the broad fail_on.severity shortcut does NOT cover
 # it, so it must be requested explicitly via fail_on.escalation. Pair with

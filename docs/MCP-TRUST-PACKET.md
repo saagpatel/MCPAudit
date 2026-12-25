@@ -41,7 +41,10 @@ commands, generated server files, MCPAudit reports, and issue/fixture links.
 
 This demo uses the no-LLM scaffold path so anyone can reproduce it without API keys.
 It has been smoke-checked with `fastmcp-builder==0.3.4` and
-`mcp-audits==3.0.0`. None of these commands starts a server or contacts an endpoint.
+`mcp-audits==3.0.0`. `uvx` downloads the pinned tools, and `mcpforge validate`
+installs the scaffold's dependencies and runs its tests. The audit step,
+`mcp-audit check --config`, neither starts the configured server nor contacts its
+endpoint.
 
 ```bash
 tmpdir="$(mktemp -d)"

@@ -1,8 +1,8 @@
 # CI gate for teams that want to block lethal-trifecta MCP servers.
 #
 # Run with:
-#   mcp-audit check --include-discovered --connect-all --trifecta-check --output-json mcp-audit.json --policy trifecta-aware-ci.yaml
-#   (this starts every server configured on this machine)
+#   mcp-audit check --config ./mcp.json --connect-all --trifecta-check --output-json mcp-audit.json --policy trifecta-aware-ci.yaml
+#   (starts or contacts the servers in ./mcp.json, the repo's reviewed config file, and nothing else)
 #
 # Trifecta gating is opt-in: the broad fail_on.severity shortcut does NOT cover
 # it, so it must be requested explicitly via fail_on.trifecta. Pair with

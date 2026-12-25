@@ -136,10 +136,9 @@ no escalation findings are produced, so the gate has nothing to trip on. See
 # 1. Capture and review the baseline once (connects to capture real schemas).
 mcp-audit pin
 
-# Step 2 starts every server configured on this machine (on a CI runner: only the repo's own config).
-#
 # 2. On every later audit / in CI, compare against the approved baseline.
-mcp-audit check --include-discovered --connect-all --escalation-check --output-json mcp-audit.json --sarif mcp-audit.sarif \
+#    This connects to the servers in the reviewed file, and to nothing else.
+mcp-audit check --config ./mcp.json --connect-all --escalation-check --output-json mcp-audit.json --sarif mcp-audit.sarif \
   --policy examples/policies/escalation-aware-ci.yaml
 
 # 3. When an escalation is intentional and trusted, re-review and refresh the pin.
