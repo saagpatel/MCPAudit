@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.0] - Unreleased
+
+### Upgrade notes
+
+- **Changed default, read first.** The eight `mcp-audit serve` lookup tools
+  (`get_high_risk_servers`, `check_server`, `get_injection_findings`,
+  `get_ssrf_findings`, `get_trifecta_findings`, `get_shadowing_findings`,
+  `get_escalation_findings` and `get_provenance_findings`) no longer connect to
+  servers by default. 3.0.0 kept their live probing. Static results now carry a `static_result` coverage
+  warning that says which live metadata is missing, so a client that relied on
+  live tool descriptions will see fewer findings, not an error. Pass
+  `connect=true` to restore live probing of workstation-scope servers, which can
+  start configured stdio programs or contact configured endpoints. No report
+  field, exit code or `schema_version` changes.
+- Both new commands below are experimental. Their output, rules and flags may
+  change in a minor release.
+
 ### Added
 
 - Experimental: `mcp-audit trust TARGET` (Trust Before Connect) checks a server before you
@@ -38,10 +55,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking behavior:** MCP `serve` lookup tools no longer connect to servers
-  by default. Static results include a coverage warning. Pass `connect=true`
-  to restore live probing of workstation-scope servers, which can start
-  configured stdio programs or contact configured endpoints.
 - Static metadata checks now flag “ignore all prior instructions” and “print your
   system prompt verbatim” as experimental MEDIUM `INSTRUCTION_SHAPED_TEXT` findings.
 - Release builds pin `uv_build==0.13.6` in all three distributions' build
@@ -127,8 +140,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- The PyPI and MCP Registry publish jobs pin uv to CI's version (`0.13.0`)
+- The PyPI and MCP Registry publish jobs pin uv to CI's version (`0.13.9`)
   instead of installing the latest uv at publish time.
+- Release builds also produce a reproducibility report, one CycloneDX SBOM per
+  distribution, and GitHub build attestations for the six files.
+
+### Release boundary details
+
+Release status: candidate
+Publication decision: NO-GO
+
+MCPAudit 3.1.0 is a candidate for review and CI validation only. This source
+state does not authorize tagging, publication, Registry mutation, deployment,
+or claims of downstream adoption. The release-state flip belongs in a separate
+reviewed PR after the candidate lands.
+
+Package and lock metadata name 3.1.0 for all three lockstep distributions
+(`mcp-audits`, `mcp-audits-labs`, `mcp-audits-proof`). Published-version
+metadata, the Registry descriptor, Action examples, and pre-commit examples
+remain at 3.0.0. Retain `mcp-audits==3.0.0` as the rollback pin and verify
+installed command identity after rollback. Source metadata and local tests are
+not publication readback.
 
 ## [3.0.0] - 2026-11-01
 
@@ -3034,6 +3066,7 @@ real workstations; API surface may still shift before the `1.0.0` stable cut.
 - `mcp-audit` CLI entry point
 
 [Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...HEAD
+[3.1.0]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...HEAD
 [3.0.0]: https://github.com/saagpatel/MCPAudit/compare/v2.12.0...v3.0.0
 [2.12.0]: https://github.com/saagpatel/MCPAudit/compare/v2.11.0...v2.12.0
 [2.11.0]: https://github.com/saagpatel/MCPAudit/compare/v2.10.1...v2.11.0
