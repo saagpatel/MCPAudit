@@ -200,29 +200,45 @@ mcp-audit pin --clear github
 
 `pin --stale` is read-only. It compares stored pin baselines to currently
 discovered MCP client config names without connecting to servers and without
-deleting anything. Check each name, then remove it with `pin --clear <server>` and the
-same `--pin-file` and `--signing-key`.
+deleting anything. Use it to find likely removed servers, then clear one
+reviewed server at a time with `pin --clear <server>`.
 
-`pin --clear-stale` prints the same list and changes nothing either. With `--apply` it
-is refused with exit code 1: no comparison with the configs it can read tells for
-certain which pins nobody needs, so there is no command that removes them together.
+When a review shows that all stale baselines are intentionally removed, preview
+the bulk cleanup first:
 
-Both, like `pin`, `pin --server` and `pin --refresh`, exit with code 1, connect to no server
-and change nothing while a config cannot be read in full (broken JSON, an empty file, a repeated key, a folder
-that may not be opened, a link that leads nowhere). An empty or comment-only VS Code
-`settings.json` is not one of those: it counts as no servers. Repair the named file first;
-a config that is not needed can hold `{}` or be deleted. `pin --clear <server>` and
-`pin --status` work meanwhile. Servers pinned with `--config FILE` look stale unless you
-pass the same `--config` again, and so do servers named only in a project file of another
-folder.
+```bash
+mcp-audit pin --clear-stale
+mcp-audit pin --clear-stale --json
+```
+
+`pin --clear-stale` is dry-run by default. It prints the same stale server set
+that would be removed and keeps the pin file unchanged. After reviewing every
+server in the list, apply the cleanup explicitly:
+
+```bash
+mcp-audit pin --clear-stale --apply
+```
+
+Every `pin` action except `--clear`, `--status` and the key commands exits with code 1,
+connects to no server and changes nothing while a config cannot be read in full: broken
+JSON, an empty file, a repeated key, a folder that may not be opened, a link that leads
+nowhere. Repair the named file first; a config that is not needed can hold `{}` or be
+deleted. An empty or comment-only VS Code `settings.json` counts as no servers.
+
+A config that is simply missing, such as one on a disk that is not connected, cannot be
+noticed, so look at the list before `--apply`. Servers pinned with `--config FILE` look
+stale unless you pass the same `--config` again, and so do servers named only in a project
+file of another folder.
 
 `pin` and `pin --refresh` take only names of 1 to 1,000 bytes made of printable characters
-and skip any other server. An older pin can still have another name. `pin --stale` shows
-every name in quotes, with a code such as `\x80` for each character outside ASCII, so that
+and skip any other server. An older pin can still have another name. `pin --stale` and
+`pin --clear-stale` show every name in quotes, with a code such as `\x80` for each character outside ASCII, so that
 no two names look alike. `--clear` takes the exact name, or that whole quoted form:
 `mcp-audit pin --clear "'a\x80b'"`. `--json` has the exact name.
 
-Prefer `--clear` for removed servers and `--refresh` for changed servers.
+Prefer `--clear` for removed servers and `--refresh` for changed servers. MCPAudit
+keeps bulk stale cleanup dry-run by default because deleting multiple baselines
+at once can hide accidental config loss.
 
 ## Routine Review
 
@@ -233,9 +249,10 @@ bash examples/maintenance/stale-pin-review.sh
 ```
 
 It writes discovered server names, pin status, and stale pin JSON into a local
-review folder. It does not change pins.
+review folder. It also writes a dry-run bulk cleanup preview. It does not change
+pins.
 
 For GitHub Actions, start from `examples/ci/pin-stale-review.yml`. The workflow
-runs `check --skip-connect` and `pin --stale --json`, then uploads both review
+runs `scan --skip-connect` and `pin --stale --json`, then uploads both review
 artifacts. Treat the stale report as a prompt for manual review; clear only
 servers that were intentionally removed.

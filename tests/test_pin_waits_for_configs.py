@@ -12,6 +12,7 @@ from click.testing import CliRunner
 
 from mcp_audit import cli, pin_signing
 from mcp_audit.connector import ServerConnector
+from mcp_audit.discovery import discover_all_configs
 from mcp_audit.models import ServerAudit, ServerConfig, ToolInfo
 from mcp_audit.pinning import PinStore
 
@@ -24,6 +25,7 @@ REFUSED = [
     ["--refresh", "kept", "--apply", "--json"],
     ["--stale"],
     ["--clear-stale", "--json"],
+    ["--clear-stale", "--apply"],
 ]
 
 
@@ -120,21 +122,35 @@ def test_a_rejected_entry_takes_out_only_its_own_name(home: Path, extra: bool) -
     assert [entry["name"] for entry in stale] == ["gone"]
 
 
-def test_clear_stale_only_lists(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_clear_stale_removes_what_it_listed_and_nothing_else(home: Path) -> None:
     before = (home / "pins.yaml").read_bytes()
-    code, out, _ = _pin(home, "--clear-stale")
-    assert code == 0 and "gone" in out and "mcp-audit pin --clear NAME" in out
-    payload = json.loads(_pin(home, "--clear-stale", "--json")[1])
-    assert payload["applied"] is False and payload["removed_servers"] == []
-    assert [entry["name"] for entry in payload["stale_servers"]] == ["gone"]
+    listed = json.loads(_pin(home, "--clear-stale", "--json")[1])
+    assert listed["applied"] is False and [entry["name"] for entry in listed["stale_servers"]] == ["gone"]
     assert (home / "pins.yaml").read_bytes() == before
+    code, out, _ = _pin(home, "--clear-stale", "--apply", "--json")
+    assert code == 0 and json.loads(out)["removed_servers"] == ["gone"]
+    store = PinStore(path=home / "pins.yaml")
+    assert store.pinned_servers() == ["kept"] and store.baseline_trusted("kept")
 
-    def read(*args: object, **kwargs: object) -> None:
-        raise AssertionError("must not read anything")
+
+def test_clear_stale_judges_by_one_reading_of_the_configs(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A config that is unreadable for that one reading is enough, whatever it is before and after."""
+    readings: list[int] = []
+
+    def read(*args: object, **kwargs: object) -> list[ServerConfig]:
+        readings.append(1)
+        good = (home / ".claude.json").read_text()
+        _config(home, "{broken")
+        try:
+            return discover_all_configs(*args, **kwargs)  # type: ignore[arg-type]
+        finally:
+            _config(home, good)
 
     monkeypatch.setattr("mcp_audit.pin_cli.discover_all_configs", read)
-    for output in ([], ["--json"]):
-        assert "mcp-audit pin --clear NAME" in _refused(home, "--clear-stale", "--apply", *output)
+    _refused(home, "--clear-stale", "--apply")
+    assert len(readings) == 1
 
 
 def _vscode_settings(home: Path) -> Path:

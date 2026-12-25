@@ -73,11 +73,11 @@ Candidate follow-ups:
 
 ## 3. Pin Maintenance UX
 
-Status: bulk cleanup was shipped, and taken out again in 4.1.0.
+Status: shipped explicit bulk cleanup.
 
 Keep `pin --stale` read-only and keep cleanup server-scoped through
-`pin --clear <server>`. `pin --clear-stale` only lists stale pins;
-deleting them together may come back when it can be made safe.
+`pin --clear <server>`. `pin --clear-stale` now previews bulk stale cleanup and
+requires `--apply` before writing.
 
 Completed issue: <https://github.com/saagpatel/MCPAudit/issues/60>.
 
