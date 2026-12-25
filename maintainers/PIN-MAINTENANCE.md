@@ -223,8 +223,9 @@ Every `pin` action except `--clear`, `--status` and the key commands exits with 
 connects to no server and changes nothing while a config cannot be read in full: broken
 JSON, an empty file, a key repeated in a server map or on the way to one, a folder that
 may not be opened, a link that leads nowhere. Repair the named file first; an empty config
-is read once it holds `{"mcpServers": {}}`. An empty or comment-only VS Code
-`settings.json` counts as no servers, and other repeated settings do not matter.
+is read once it holds `{"mcpServers": {}}`. A server map that is `null`, a Cursor or VS Code
+file with only comments and an empty VS Code `settings.json` count as no servers, and other
+repeated settings do not matter.
 
 A config that is simply missing, such as one on a disk that is not connected, cannot be
 noticed, so look at the list before `--apply`. Servers pinned with `--config FILE` look

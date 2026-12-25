@@ -73,6 +73,8 @@ def parse_server_map(
     map_pointer: str = "/mcpServers",
 ) -> list[ServerConfig]:
     """Keep valid sibling entries and report malformed entries without their values."""
+    if servers is None:  # null says "no servers"
+        return []
     if not isinstance(servers, dict):
         raise ConfigParseError(config_path, client, "server map is not an object")
     results: list[ServerConfig] = []
@@ -136,21 +138,23 @@ def parse_server_map(
 
 
 def parse_server_maps(
-    maps: list[tuple[object, str]],
+    maps: list[tuple[Any, str]],
     config_path: str,
     client: ClientType,
     parse_errors: list[ConfigParseError] | None = None,
 ) -> list[ServerConfig]:
     """Parse the server maps of one file, each with its pointer.
 
-    An entry repeated unchanged in a later map is the same server. A different one of that name stays.
+    An entry that says the same as one of that name in an earlier map is the same server.
     """
-    seen: dict[object, list[object]] = {}
+    seen: dict[str, list[object]] = {}
     results: list[ServerConfig] = []
     for servers, pointer in maps:
-        if isinstance(servers, dict):
-            servers = {name: entry for name, entry in servers.items() if entry not in seen.get(name, [])}
-            for name, entry in servers.items():
-                seen.setdefault(name, []).append(entry)
-        results.extend(parse_server_map(servers, config_path, client, parse_errors, map_pointer=pointer))
+        for server in parse_server_map(servers, config_path, client, parse_errors, map_pointer=pointer):
+            # Empty fields and a type that is the default say nothing. Values of env and the like do.
+            stated = {field: value for field, value in servers[server.name].items() if value}
+            definition = stated | {"type": server.transport}
+            if definition not in seen.setdefault(server.name, []):
+                seen[server.name].append(definition)
+                results.append(server)
     return results

@@ -152,15 +152,20 @@ def test_an_empty_config_option_is_not_no_option(home: Path) -> None:
     assert code == 2 and "--config needs a path" in err and (home / "pins.yaml").read_bytes() == before
 
 
-def test_one_definition_in_two_maps_of_one_file_is_pinned(home: Path) -> None:
+@pytest.mark.parametrize(
+    ("other", "same"),
+    [({}, True), ({"type": "stdio", "args": []}, True), ({"env": {"K": "2"}}, False), ({"cwd": "/p"}, False)],
+)
+def test_one_definition_in_two_maps_of_one_file_is_one_server(
+    home: Path, other: dict[str, object], same: bool
+) -> None:
     (home / ".vscode").mkdir()
     entry = {"command": "x", "env": {"K": "1"}}
-    maps = {"mcpServers": {"twice": entry}, "servers": {"twice": entry}}
+    maps = {"mcpServers": {"twice": entry}, "servers": {"twice": entry | other}}
     (home / ".vscode" / "mcp.json").write_text(json.dumps(maps))
-    assert _pin(home)[0] == 0 and "twice" in PinStore(path=home / "pins.yaml").pinned_servers()
-    maps["servers"] = {"twice": entry | {"env": {"K": "2"}}}
-    (home / ".vscode" / "mcp.json").write_text(json.dumps(maps))
-    assert "multiple discovered MCP configs" in _pin(home)[1]
+    code, out, _ = _pin(home)
+    assert code == 0 and ("multiple discovered MCP configs" in out) is not same
+    assert ("twice" in PinStore(path=home / "pins.yaml").pinned_servers()) is same
 
 
 @pytest.mark.parametrize("extra", [False, True])
@@ -221,21 +226,25 @@ def _vscode_settings(home: Path) -> Path:
     return folder / "settings.json"
 
 
-@pytest.mark.parametrize("payload", [b"", b"// none\n/* still none */\n", b"\xef\xbb\xbf", b"\r\n"])
-def test_empty_vscode_settings_count_as_no_servers(home: Path, payload: bytes) -> None:
-    _vscode_settings(home).write_bytes(payload)
-    assert _pin(home, "--stale")[0] == 0
+@pytest.mark.parametrize("text", ["", "\ufeff", "\r\n", "// none", '{"mcp": null, "servers": null}'])
+def test_vscode_settings_without_servers_remove_no_more_than_before(home: Path, text: str) -> None:
+    _vscode_settings(home).write_text(text)
     assert _pin(home)[0] == 0
+    code, out, _ = _pin(home, "--clear-stale", "--apply", "--json")
+    assert code == 0 and json.loads(out)["removed_servers"] == ["gone"]
 
 
-def test_vscode_settings_comment_without_an_end_refuses(home: Path) -> None:
-    _vscode_settings(home).write_text("/* not closed")
+def test_broken_vscode_settings_refuse_and_name_the_line(home: Path) -> None:
+    settings = _vscode_settings(home)
+    settings.write_text('{\n  // size\n  "editor.fontSize": 12\n  "mcp": {}\n}')
+    err = _refused(home)
+    assert "settings.json" in err and "in line 4" in err and "editor" not in err
+    settings.write_text("/* not closed")
     assert "settings.json" in _refused(home)
 
 
-@pytest.mark.parametrize("payload", [b"", b"// none\n/* still none */\n", b"\xef\xbb\xbf", b"\r\n"])
-def test_same_empty_text_in_another_client_is_refused(home: Path, payload: bytes) -> None:
-    folder = home / ".cursor"
-    folder.mkdir()
-    (folder / "mcp.json").write_bytes(payload)
-    _refused(home)
+@pytest.mark.parametrize("text", ["", "\ufeff", "\r\n"])
+def test_an_empty_config_of_another_client_is_refused(home: Path, text: str) -> None:
+    (home / ".cursor").mkdir()
+    (home / ".cursor" / "mcp.json").write_text(text)
+    assert "empty config file" in _refused(home)

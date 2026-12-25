@@ -20,11 +20,7 @@ def record_issue(issue: ConfigParseError, parse_errors: list[ConfigParseError] |
         parse_errors.append(issue)
 
 
-# VS Code's settings.json holds every editor setting. Empty or comment-only text is normal.
-_SETTINGS_FILE = "settings.json"
 _ONLY_COMMENTS = re.compile(r"(?:\s++|//[^\n\r]*+|/\*(?s:.*?)\*/)*+")  # possessive: never goes back
-
-
 _NO_SERVER_AFFECTED = "last values retained; none is in a server map or on the way to one"
 
 
@@ -77,8 +73,12 @@ def decode_config(
     jsonc: bool = False,
 ) -> dict[str, object]:
     text = text.lstrip("\ufeff")
-    if client == ClientType.VSCODE and Path(source).name == _SETTINGS_FILE and _ONLY_COMMENTS.fullmatch(text):
-        return {}
+    # Only comments say "no servers". No text at all does not, except in VS Code's settings.json,
+    # which holds every editor setting and is often empty.
+    settings = client == ClientType.VSCODE and Path(source).name == "settings.json"
+    commented = client in (ClientType.CURSOR, ClientType.VSCODE) and text.strip()
+    if (settings or commented) and _ONLY_COMMENTS.fullmatch(text):
+        return {"mcpServers": {}}
     if not text.strip():
         raise ConfigParseError(source, client, "empty config file")
     duplicates = 0
@@ -102,8 +102,11 @@ def decode_config(
             data = json.loads(text, object_pairs_hook=pairs_hook)
     except (ValueError, RecursionError) as exc:
         # Parser exceptions can quote credential-bearing input; retain only
-        # their type, never the source excerpt.
-        raise ConfigParseError(source, client, f"invalid JSON: {type(exc).__name__}") from exc
+        # their type and the line, never the source excerpt.
+        line = re.match(r"<string>:(\d+) ", str(exc))  # as json5 words it
+        number = line[1] if line else getattr(exc, "lineno", None)
+        where = f" in line {number}" if number else ""
+        raise ConfigParseError(source, client, f"invalid JSON: {type(exc).__name__}{where}") from exc
     if not isinstance(data, dict):
         raise ConfigParseError(source, client, "top-level structure is not an object")
     if duplicates:

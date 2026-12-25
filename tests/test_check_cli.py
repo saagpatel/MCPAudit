@@ -549,7 +549,7 @@ def test_explicit_general_settings_without_mcp_remain_unsupported(
         review_sources(general_settings)
 
 
-@pytest.mark.parametrize("contents", ["{bad json", "[]", '{"mcpServers":null}', '{"mcpServers":[]}'])
+@pytest.mark.parametrize("contents", ["{bad json", "[]", '{"mcpServers":[]}'])
 def test_malformed_general_settings_still_block_selection(
     tmp_path: Path, general_settings: Path, contents: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
