@@ -121,6 +121,9 @@ never the path of the URL.
 | `do_not_install` | 1 | At least one high mismatch, such as a read-only tool writing files, an ownership check failing, or injection text. |
 | `incomplete` | 3 | The server could not be observed, or observation stopped early. |
 
+If a card file can't be written, the verdict is still shown, and a run that would have
+ended with 0 ends with 3.
+
 ## Mismatch rules
 
 | Rule | Severity | Raised when |

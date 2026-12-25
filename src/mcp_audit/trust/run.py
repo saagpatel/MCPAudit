@@ -10,7 +10,16 @@ from urllib.parse import urlsplit
 import anyio
 
 from mcp_audit.models import ToolInfo
-from mcp_audit.trust.models import Check, Observation, PackageRef, Phase, Resolution, TrustPin, VerdictCard
+from mcp_audit.trust.models import (
+    REPLACED,
+    Check,
+    Observation,
+    PackageRef,
+    Phase,
+    Resolution,
+    TrustPin,
+    VerdictCard,
+)
 from mcp_audit.trust.resolve import SYNTHETIC_VALUE, Resolver
 from mcp_audit.trust.sandbox import PROXY_NAMES, Sandbox, SandboxConfig, SandboxError
 from mcp_audit.trust.session import ExercisePlan, observe_remote, observe_stdio
@@ -141,17 +150,22 @@ def remote_refusal(url: str, user_supplied: bool) -> str | None:
     """
     if "{" in url or "}" in url:
         return "The remote URL is a template; fill in its variables and pass the URL directly."
+    if REPLACED in url:
+        return "The remote URL holds text that is not valid Unicode; not connecting."
     if user_supplied:
         return None
-    host = urlsplit(url).hostname or ""
     try:
-        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+        parts = urlsplit(url)
+        _ = parts.port
+        infos = socket.getaddrinfo(parts.hostname or "", 443, proto=socket.IPPROTO_TCP)
     except OSError:
-        return f"The remote host {host} did not resolve."
+        return "The remote host did not resolve."
+    except ValueError:  # Also a name that cannot be encoded for the lookup.
+        return "The remote URL is malformed; not connecting."
     addresses = {ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]) for info in infos}
     if not addresses or any(not address.is_global for address in addresses):
         return (
-            f"The registry-supplied remote host {host} resolves to a non-public address; "
+            "The registry-supplied remote host resolves to a non-public address; "
             "not connecting. Pass the URL directly to connect anyway."
         )
     return None

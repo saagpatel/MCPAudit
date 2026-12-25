@@ -27,7 +27,7 @@ from pathlib import Path
 import anyio
 from mcp.client.stdio import StdioServerParameters
 
-from mcp_audit.trust.models import FileChange, NetworkEvent, PackageRef
+from mcp_audit.trust.models import REPLACED, FileChange, NetworkEvent, PackageRef, whole_text
 
 DEFAULT_NODE_IMAGE = "node:24-slim"
 DEFAULT_PYTHON_IMAGE = "python:3.13-slim"
@@ -404,6 +404,8 @@ class Sandbox:
             raise SandboxError(f"Package install failed: {' | '.join(tail)}.{hint}")
         meta = _meta(result.stdout.decode("utf-8", "replace"))
         command = choose_command(package, meta)
+        if REPLACED in command[0]:
+            raise SandboxError("The package's command is not valid Unicode.")
         await self.docker(
             "commit",
             "--change",
@@ -649,7 +651,8 @@ def _meta(stdout: str) -> dict[str, object]:
         if line.startswith("MCPAUDIT_META="):
             try:
                 value = json.loads(line.removeprefix("MCPAUDIT_META="))
-            except ValueError:
+                value = whole_text(value)  # The package chose this text.
+            except (ValueError, RecursionError):
                 break
             if isinstance(value, dict):
                 return value

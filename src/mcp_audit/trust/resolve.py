@@ -18,7 +18,17 @@ from typing import Any, cast
 from urllib.parse import quote, urlsplit
 
 from mcp_audit.redaction import redact_text
-from mcp_audit.trust.models import Check, CheckStatus, EnvVar, PackageRef, RemoteRef, Resolution, TargetKind
+from mcp_audit.trust.models import (
+    REPLACED,
+    Check,
+    CheckStatus,
+    EnvVar,
+    PackageRef,
+    RemoteRef,
+    Resolution,
+    TargetKind,
+    whole_text,
+)
 
 DEFAULT_REGISTRY_URL = "https://registry.modelcontextprotocol.io"
 NPM_URL = "https://registry.npmjs.org"
@@ -42,7 +52,10 @@ _PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 
 
 class TargetError(ValueError):
-    """The target string cannot be parsed into a supported kind."""
+    """The target string cannot be parsed into a supported kind.
+
+    Messages never repeat a rejected value: it could hold a credential.
+    """
 
 
 class FetchError(Exception):
@@ -81,25 +94,26 @@ def parse_target(raw: str) -> Target:
         kind = "registry"
     else:
         raise TargetError(
-            f"Cannot tell what {raw!r} is. Use registry:NAME, npm:PACKAGE, pypi:PACKAGE, or an https:// URL."
+            "Cannot tell what the target is. "
+            "Use registry:NAME, npm:PACKAGE, pypi:PACKAGE, or an https:// URL."
         )
     if kind == "registry":
         name, _, version = value.partition("@")
         if not _SERVER_NAME.fullmatch(name):
-            raise TargetError(f"{name!r} is not a registry server name (namespace/name).")
+            raise TargetError("That is not a registry server name (namespace/name).")
         return Target("registry", name, _version(version))
     if kind == "npm":
         scoped = value.startswith("@")
         head, at, version = value[1:].partition("@") if scoped else value.partition("@")
         name = ("@" + head) if scoped else head
         if not _NPM_NAME.fullmatch(name):
-            raise TargetError(f"{name!r} is not a valid npm package name.")
+            raise TargetError("That is not a valid npm package name.")
         return Target("npm", name, _version(version) if at else None)
     name, _, version = value.partition("==")
     if "==" not in value:
         name, _, version = value.partition("@")
     if not _PYPI_NAME.fullmatch(name):
-        raise TargetError(f"{name!r} is not a valid PyPI project name.")
+        raise TargetError("That is not a valid PyPI project name.")
     return Target("pypi", name, _version(version))
 
 
@@ -107,25 +121,27 @@ def validate_package(package: PackageRef) -> None:
     """Refuse identifiers that npm or pip would read as URLs, paths, or option flags."""
     pattern = _NPM_NAME if package.registry_type == "npm" else _PYPI_NAME
     if not pattern.fullmatch(package.identifier):
-        raise TargetError(
-            f"Package identifier {package.identifier!r} is not a plain {package.registry_type} name."
-        )
+        raise TargetError(f"The package identifier is not a plain {package.registry_type} name.")
+    if any(REPLACED in text for text in (*package.arguments, *package.launch_arguments)):
+        raise TargetError("The package declares an argument that is not valid Unicode.")
     # Docker ends a name at the first "=", so such a name could set another variable.
-    if any("=" in var.name or not var.name.isprintable() for var in package.env):
+    if any("=" in var.name or REPLACED in var.name or not var.name.isprintable() for var in package.env):
         raise TargetError("The package declares an environment variable with a malformed name.")
     if package.version is not None and not _VERSION.fullmatch(package.version):
-        raise TargetError(f"Package version {package.version!r} is not an exact version.")
+        raise TargetError("The package version is not an exact version.")
 
 
 def _version(value: str) -> str | None:
     if not value:
         return None
     if not _VERSION.fullmatch(value):
-        raise TargetError(f"{value!r} is not an exact version.")
+        raise TargetError("That is not an exact version.")
     return value
 
 
 def _url_target(value: str) -> Target:
+    if REPLACED in value:
+        raise TargetError("Remote URL holds text that is not valid Unicode.")
     try:
         parts = urlsplit(value)
         _ = parts.hostname, parts.port
@@ -171,13 +187,13 @@ def https_fetcher(allowed_hosts: frozenset[str]) -> Fetcher:
                 raw = response.read(MAX_METADATA_BYTES + 1)
         except urllib.error.HTTPError as exc:
             raise FetchError(url, exc.code, f"HTTP {exc.code}") from None
-        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+        except (http.client.HTTPException, OSError, ValueError) as exc:
             raise FetchError(url, None, type(exc).__name__) from None
         if len(raw) > MAX_METADATA_BYTES:
             raise FetchError(url, None, "response exceeded the metadata size cap")
         try:
             return json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (ValueError, RecursionError):
             raise FetchError(url, None, "response was not JSON") from None
 
     return fetch
@@ -208,10 +224,18 @@ def _list(value: object) -> list[Any]:
 
 class Resolver:
     def __init__(self, fetch: Fetcher, registry_url: str = DEFAULT_REGISTRY_URL) -> None:
-        self.fetch = fetch
+        # Everything published passes here once, before anything is read from it.
+        def fetch_whole(url: str) -> Any:
+            try:
+                return whole_text(fetch(url))
+            except RecursionError:
+                raise FetchError(url, None, "response was nested too deeply") from None
+
+        self.fetch: Fetcher = fetch_whole
         self.registry_url = registry_url.rstrip("/")
 
     def resolve(self, raw: str) -> Resolution:
+        raw = whole_text(raw)
         target = parse_target(raw)
         resolution = Resolution(input=raw, kind=target.kind)
         if target.kind == "registry":
@@ -632,14 +656,14 @@ def _package(raw: object) -> PackageRef | None:
     kind = _str(data.get("registryType")) or "other"
     env = [
         EnvVar(
-            name=str(e["name"]),
+            name=name,
             required=e.get("isRequired") is True,
             secret=e.get("isSecret") is True,
             has_default=e.get("default") is not None or e.get("value") is not None,
             description=_str(e.get("description")),
         )
         for e in map(_dict, _list(data.get("environmentVariables")))
-        if _str(e.get("name"))
+        if (name := _str(e.get("name")))
     ]
     return PackageRef(
         registry_type=cast(Any, kind if kind in {"npm", "pypi", "oci"} else "other"),

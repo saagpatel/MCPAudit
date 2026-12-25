@@ -303,9 +303,12 @@ def _permissions(key: str, observation: Observation, found: list[Mismatch]) -> S
 def _egress(resolution: Resolution, observation: Observation) -> Suggestion:
     lines: list[str] = []
     if observation.mode == "outside" and resolution.remote is not None:
-        parts = urlsplit(resolution.remote.url)
-        port = parts.port or (443 if parts.scheme == "https" else 80)
-        lines.append(f"allow {parts.hostname}:{port}  # the remote endpoint itself")
+        try:
+            parts = urlsplit(resolution.remote.url)
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+            lines.append(f"allow {parts.hostname}:{port}  # the remote endpoint itself")
+        except ValueError:
+            lines.append("# The remote URL is malformed.")
         lines.append("# Server-side egress cannot be seen from outside.")
     else:
         seen: dict[str, list[str]] = {}

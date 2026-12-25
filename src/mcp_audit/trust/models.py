@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import json
+import re
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -15,6 +17,18 @@ Severity = Literal["high", "medium", "low", "info"]
 Verdict = Literal["no_mismatches_observed", "review", "do_not_install", "incomplete"]
 ObservationMode = Literal["container", "outside", "none"]
 ObservationStatus = Literal["complete", "partial", "failed", "skipped"]
+
+
+REPLACED = "\ufffd"
+
+
+def whole_text(value: Any) -> Any:
+    """JSON-like data in which half a character, which no output accepts, is replaced.
+
+    For display only: an address, argument, command or variable name that holds the replacement
+    is refused, never contacted or passed on.
+    """
+    return json.loads(re.sub("[\ud800-\udfff]", REPLACED, json.dumps(value, ensure_ascii=False)))
 
 
 class Check(BaseModel):
