@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from mcp_audit import __version__
 from mcp_audit.models import AuditReport
 from mcp_audit.pkgverify import resolve_package_refs
-from mcp_audit.redaction import redacted_excerpt
+from mcp_audit.redaction import redacted_excerpt, report_path
 
 _STYLE = """
 *{box-sizing:border-box}
@@ -101,7 +101,8 @@ def _comparison(report: AuditReport, previous: AuditReport | None) -> str:
 
     def identities(r: AuditReport) -> list[tuple[str, str, str, str]]:
         return sorted(
-            (a.server.client.value, a.server.scope, a.server.name, a.server.config_path) for a in r.audits
+            (a.server.client.value, a.server.scope, a.server.name, report_path(a.server.config_path))
+            for a in r.audits
         )
 
     if identities(report) != identities(previous) or report.coverage != previous.coverage:

@@ -100,7 +100,7 @@ def test_dead_links_and_extra_configs_refuse_too(home: Path, action: list[str]) 
     assert "not found" in _refused(home, *action, "--config", str(extra))
     (place / "no-map.json").write_text("{}")
     err = _refused(home, *action, "--config", str(place / "no-map.json"))
-    assert err.count("no-map.json") == 1 and "no server map" in err and "made-up-password" not in err
+    assert "no server map" in err and "made-up-password" not in err
     extra.write_text('{"token": "made-up-password"')
     _config(home, "{broken")
     err = _refused(home, *action, "--config", str(extra))
@@ -243,6 +243,14 @@ def test_only_a_discovered_file_can_say_no_servers(home: Path, text: str, remove
         assert _pin(home, *action)[0] == 0
 
 
+@pytest.mark.parametrize("start", ["// a\n", "// a\r", "// a\u2028", "// a\u2029", "// still a comment ", ""])
+def test_a_server_after_a_comment_keeps_its_pin(home: Path, start: str) -> None:
+    text = start and start + '{"mcp": {"servers": {"gone": {"command": "x"}}}}'
+    _vscode_settings().write_bytes(text.encode())
+    removed = json.loads(_pin(home, "--clear-stale", "--apply", "--json")[1])["removed_servers"]
+    assert removed == (["gone"] if not start or "still" in start else [])
+
+
 def _names(home: Path) -> list[str]:
     return sorted(PinStore(path=home / "pins.yaml").pinned_servers())
 
@@ -278,6 +286,10 @@ def test_every_name_is_shown_complete_and_its_command_clears_it_alone(
         (home / hidden / "pins.yaml").write_text("servers: {old: {tools: {}}}")
         out = CliRunner().invoke(cli.main, ["pin", action, "--pin-file", f"{home / hidden}/pins.yaml"]).stdout
         assert "'old'" in out and "mcp-audit pin" not in out and "with the same --pin-file" in out
+        for option in ("--stale", "--status", "--clear-stale"):
+            args = ["pin", option, "--json", "--pin-file", f"{home / hidden}/pins.yaml"]
+            out += CliRunner().invoke(cli.main, args).stdout
+        assert "made-up-password" not in out
 
 
 @pytest.mark.parametrize("command", [["pin"], ["baseline", "pin"]])

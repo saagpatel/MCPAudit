@@ -727,7 +727,7 @@ def inspect(
                 {
                     "identity": server_identity(server),
                     "source": server.source_label,
-                    "config_path": server.config_path,
+                    "config_path": report_path(server.config_path),
                 }
                 for server in sources.servers
             ],
@@ -769,7 +769,10 @@ def inspect(
         out.print("PARTIAL: config diagnostics or skipped sources reduce coverage.")
     for server in sources.servers:
         out.print(
-            terminal_safe(f"{server_identity(server)} | source: {server.source_label} | {server.config_path}")
+            terminal_safe(
+                f"{server_identity(server)} | source: {server.source_label} | "
+                f"{report_path(server.config_path)}"
+            )
         )
         if details:
             out.print(

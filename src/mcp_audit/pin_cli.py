@@ -31,7 +31,7 @@ from mcp_audit.models import (
     ServerAudit,
     ServerConfig,
 )
-from mcp_audit.redaction import one_line, redact_text
+from mcp_audit.redaction import one_line, redact_text, report_path
 from mcp_audit.report import error_console
 from mcp_audit.terminal_text import strip_controls, terminal_safe
 
@@ -705,7 +705,7 @@ def _read_configs(
             problems.append(str(exc))
     # The name of a rejected entry is known, so it takes out only that name.
     problems += [
-        f"{one_line(e.path)}: {e.reason}"
+        f"{one_line(report_path(e.path))}: {e.reason}"
         for e in errors
         if e.finding_type != "malformed_server_entry" and may_hide_servers(e.finding_type, e.reason)
     ]
@@ -997,7 +997,7 @@ def _render_pin_status(store: object, json_status: bool) -> None:
             for warning in store.schema_warnings(status.server_name)
         ]
         payload = {
-            "pin_file": str(store.path),
+            "pin_file": report_path(store.path),
             "server_count": len(statuses),
             "total_tools": total_tools,
             "warnings": warnings,
@@ -1019,7 +1019,7 @@ def _render_pin_status(store: object, json_status: bool) -> None:
     console.print(
         Text.assemble(("Pin baseline:", "bold"), f" {len(statuses)} server(s), {total_tools} tool(s)")
     )
-    console.print(terminal_safe(f"Pin file: {store.path}"), style="dim")
+    console.print(terminal_safe(f"Pin file: {report_path(store.path)}"), style="dim")
 
     if not statuses:
         console.print("[dim]No servers pinned.[/dim]")
@@ -1108,7 +1108,7 @@ def _render_pin_stale(
         import json
 
         payload = {
-            "pin_file": str(store.path),
+            "pin_file": report_path(store.path),
             "discovered_server_count": len(discovered_names),
             "pinned_server_count": len(store.status()),
             "stale_server_count": len(stale),
@@ -1133,7 +1133,7 @@ def _render_pin_stale(
             ("Stale pin baselines:", "bold"), f" {len(stale)} server(s) not found in current configs"
         )
     )
-    console.print(terminal_safe(f"Pin file: {store.path}"), style="dim")
+    console.print(terminal_safe(f"Pin file: {report_path(store.path)}"), style="dim")
 
     if not stale:
         console.print("[green]No stale server baselines found.[/green]")
@@ -1167,7 +1167,7 @@ def _render_pin_clear_stale(
         import json
 
         payload = {
-            "pin_file": str(store.path),
+            "pin_file": report_path(store.path),
             "discovered_server_count": len(discovered_names),
             "pinned_server_count": pinned_count,
             "stale_server_count": len(stale),
@@ -1191,7 +1191,7 @@ def _render_pin_clear_stale(
         return
 
     console.print(Text.assemble(("Stale pin cleanup review:", "bold"), f" {len(stale)} server(s) not found"))
-    console.print(terminal_safe(f"Pin file: {store.path}"), style="dim")
+    console.print(terminal_safe(f"Pin file: {report_path(store.path)}"), style="dim")
 
     if not stale:
         console.print("[green]No stale server baselines found.[/green]")

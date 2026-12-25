@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   printed "Removed" and exited 0.
 - `pin --stale` and `--clear-stale` print each name complete, in quotes and on a line of its
   own instead of in a table, with the command that clears it. `--json` keeps its fields.
+  A login in the path of the pin file is not shown.
 - `pin --config ""` and `pin --clear ""`, such as from an unset shell variable, exit 2; they
   counted as not given. `pin --server ""` no longer means every server.
 
@@ -46,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   config cannot be read, one behind a link to a disk that isn't connected included. It
   also keeps the baseline of a rejected entry. A missing config still cannot be noticed.
 - Discovery and `check` report a config that cannot be read once and in the same words,
-  such as `unreadable config file: PermissionError`, without a login that is part of its path.
+  such as `unreadable config file: PermissionError`. Plain `check` said `unreadable config`.
 - In a discovered config, a server map that is `null`, a Cursor or VS Code file with only
   comments and an empty VS Code `settings.json` count as no servers.
 - `pin --clear-stale --apply` leaves a pin that changed after it was listed.
@@ -62,8 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   half a character give a message or a finding instead of a traceback.
 - Error and written-file messages of `check`, `inspect` and `watch` no longer show a login in a
   `--config` or report path that names no existing file. Neither do the change lines of `watch`
-  or config pointers into a Claude Code project. An existing config can still appear by its full
-  name.
+  or config pointers into a Claude Code project.
+- A login in a folder name, such as `user:password@host`, is no longer shown when a config or
+  project below it is named, in messages, `inspect`, every report format, `watch` and the answers
+  of `serve`. The path then starts with `<redacted>@`. All other paths stay exactly as they were.
 - `check --html` and `--card` leave an existing report intact if the new one cannot be encoded.
 - Servers of the same name in one config keep separate review actions and `watch` change lines.
 - A client folder that is a link to itself or to a place below a file no longer stops reports.
