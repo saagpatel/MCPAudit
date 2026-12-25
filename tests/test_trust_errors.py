@@ -362,7 +362,8 @@ async def test_rejected_package_data_is_not_repeated(tmp_path: Path, field: str)
 async def test_every_container_is_removed_on_its_own(tmp_path: Path) -> None:
     client = tmp_path / "docker"
     client.write_text(
-        '#!/bin/sh\ncase "$3" in *-install-*) echo busy;; *) echo "No such container: $3";; esac >&2\nexit 1\n'
+        "#!/bin/sh\nexec >&2\n"
+        'case "$3" in *-install-*) echo busy;; *) echo "No such container: $3";; esac\nexit 1\n'
     )
     client.chmod(0o755)
     notes: list[str] = []
@@ -375,7 +376,5 @@ async def test_every_container_is_removed_on_its_own(tmp_path: Path) -> None:
 def test_the_home_path_is_hidden_without_the_variable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HOME")
     monkeypatch.setattr("os.path.expanduser", lambda _: "/Users/made-up")
-    assert (
-        home
-        and without_private_text("see /Users/made-up/x and %2FUsers%2Fmade-up%2Fx") == "see ~/x and ~%2Fx"
-    )
+    text = without_private_text("see /Users/made-up/x and %2FUsers%2Fmade-up%2Fx")
+    assert text == "see ~/x and ~%2Fx"
