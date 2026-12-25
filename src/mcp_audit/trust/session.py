@@ -7,9 +7,11 @@ synthetic inputs only; tool results are never resolved, stored, or forwarded.
 
 from __future__ import annotations
 
+import json
 import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from hashlib import sha256
 from typing import Any, cast
 
 import anyio
@@ -91,6 +93,10 @@ def summarize_tool(tool: ToolInfo) -> ToolSummary:
         open_world_hint=hints.open_world_hint if hints else None,
         inferred=inferred,
         injection=injection,
+        description_sha256=sha256((tool.description or "").encode()).hexdigest(),
+        input_schema_sha256=sha256(
+            json.dumps(tool.input_schema or {}, sort_keys=True, separators=(",", ":"), default=str).encode()
+        ).hexdigest(),
     )
 
 

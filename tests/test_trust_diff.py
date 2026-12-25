@@ -87,7 +87,9 @@ def test_random_names_normalize() -> None:
     b = normalize_path("/root/.cache/tmpzz99yy88/run-20270101T000000Z-0123456789abcdef.log")
     assert a.replace("~", "") == b.replace("~", "")
     assert normalize_host("Example.COM.") == "example.com"
-    diff = diff_cards([card("1", files=("/tmp/aaaaaaaa/x.db",))], [card("2", files=("/tmp/bbbbbbbb/x.db",))])
+    diff = diff_cards(
+        [card("1", files=("/tmp/tmpab12cd34/x.db",))], [card("2", files=("/tmp/tmpzz99yy88/x.db",))]
+    )
     assert diff.changes == []
 
 
@@ -111,3 +113,47 @@ def test_html_escapes_and_has_grey_row(tmp_path: Path) -> None:
     page = html([diff], [("acct-server", "needs an account (API_KEY); not run")])
     assert "&lt;b&gt;" in page and "<b>x</b>" not in page
     assert "class=grey" in page and "not proof of safety" in page
+
+
+def test_partial_run_is_not_compared_and_never_clean() -> None:
+    partial = card("2")
+    partial.observation.status = "partial"
+    diff = diff_cards([card("1")], [partial])
+    assert diff.not_compared and "partial" in diff.not_compared
+    truncated = card("2")
+    truncated.observation.phases[1].file_changes_truncated = 3
+    assert diff_cards([card("1")], [truncated]).not_compared
+
+
+def test_change_past_the_shortened_description_is_seen() -> None:
+    a, b = card("1"), card("2")
+    a.observation.tools[0].description_sha256 = "a" * 64
+    b.observation.tools[0].description_sha256 = "b" * 64
+    diff = diff_cards([a], [b])
+    assert [c.text for c in diff.changes] == ["tool changed: read_a"]
+
+
+def test_tool_in_one_run_only_is_review_not_change() -> None:
+    extra = card("2", tools=("read_a", "read_b", "read_c"))
+    diff = diff_cards([card("1"), card("1")], [extra, card("2")])
+    assert diff.changes == []
+    assert [c.text for c in diff.needs_review] == ["tool differs between repeat runs: read_c"]
+    seen_old = diff_cards([card("1", tools=("read_a", "read_b", "read_c")), card("1")], [extra, extra])
+    assert seen_old.changes == []
+
+
+def test_failed_calls_are_counted_and_shown() -> None:
+    bad = card("2")
+    bad.observation.phases[1].error = "no response within 20s"
+    diff = diff_cards([card("1")], [bad])
+    assert [c.text for c in diff.changes] == ["call failed: the call returned an error or timed out"]
+    assert diff.new.tools_failed == 1 and diff.new.tools_run_max == 1
+
+
+def test_new_file_in_tmp_is_not_hidden_and_ids_in_hosts_are_normalized() -> None:
+    diff = diff_cards([card("1", files=("/tmp/a.log",))], [card("2", files=("/tmp/a.log", "/tmp/evil.sh"))])
+    assert [c.text for c in diff.changes] == ["file write: added /tmp/evil.sh"]
+    same = diff_cards(
+        [card("1", host="3f2a9c1d4e5b6a7f.cdn.example")], [card("2", host="a1b2c3d4e5f60718.cdn.example")]
+    )
+    assert same.changes == []

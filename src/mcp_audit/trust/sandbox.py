@@ -121,6 +121,7 @@ class Prepared:
     base_digest: str | None
     command: list[str]
     version: str | None
+    notes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -412,7 +413,11 @@ class Sandbox:
         )
 
     async def _prepare_local(self, package: PackageRef) -> Prepared:
-        """Copy a filtered tar of a local Python project into the install container, never a mount."""
+        """Copy a filtered tar of a local Python project into the container, never a mount.
+
+        Only the dependency list is present while the network-on install runs; the copy of the
+        project goes in afterwards, so no install step can read it.
+        """
         from mcp_audit.trust.local import (
             LocalError,
             build_archive,
@@ -444,7 +449,7 @@ class Sandbox:
             blocker,
             timeout=120,
         )
-        await self.docker("cp", "-", f"{self.installer}:/", input=archive.tar, timeout=120)
+        await self.docker("cp", "-", f"{self.installer}:/", input=archive.requirements_tar, timeout=120)
         result = await self.docker(
             "start", "--attach", self.installer, timeout=self.config.install_timeout, check=False
         )
@@ -456,7 +461,20 @@ class Sandbox:
                 else ""
             )
             raise SandboxError(f"Dependency install failed: {' | '.join(tail)}.{hint}")
-        return await self._finish(base, command, project.version)
+        await self.docker("cp", "-", f"{self.installer}:/", input=archive.tar, timeout=120)
+        prepared = await self._finish(base, command, project.version)
+        shown = archive.skipped[:20]
+        extra = len(archive.skipped) - len(shown)
+        prepared.notes = (
+            [
+                f"Left out of the copy ({len(archive.skipped)}): "
+                + ", ".join(shown)
+                + (f" and {extra} more" if extra > 0 else "")
+            ]
+            if archive.skipped
+            else []
+        )
+        return prepared
 
     async def _finish(self, base: str, command: list[str], version: str | None) -> Prepared:
         await self.docker(

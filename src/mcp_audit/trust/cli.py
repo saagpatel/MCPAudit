@@ -9,7 +9,7 @@ import anyio
 import click
 from pydantic import ValidationError
 
-from mcp_audit.trust.local import LocalError, resolve_folder, tree_digest
+from mcp_audit.trust.local import LocalError, read_project, resolve_folder, tree_digest
 from mcp_audit.trust.models import TrustPin
 from mcp_audit.trust.render import html, terminal
 from mcp_audit.trust.resolve import DEFAULT_REGISTRY_URL, Resolver, TargetError, default_fetcher, parse_target
@@ -116,6 +116,13 @@ def trust(
     if target.startswith("local:"):
         try:
             local_folder = resolve_folder(target.partition(":")[2].strip())
+            read_project(local_folder)
+            written_to = (out_dir or Path("mcp-audit-trust")).resolve()
+            if written_to == local_folder or local_folder in written_to.parents:
+                raise LocalError(
+                    "The output folder is inside the project folder, which would change it. "
+                    "Use --out with a folder elsewhere."
+                )
             before = tree_digest(local_folder)
         except (LocalError, OSError) as exc:
             click.echo(f"Error: {exc}", err=True)
@@ -131,9 +138,14 @@ def trust(
         click.echo("Nothing was installed or started. Start a container runtime and rerun.", err=True)
         raise SystemExit(3) from None
     card = result.card
-    if local_folder is not None and tree_digest(local_folder) != before:
-        click.echo("Error: the folder changed while it was checked; do not trust this card.", err=True)
-        raise SystemExit(3)
+    if local_folder is not None:
+        try:
+            changed = tree_digest(local_folder) != before
+        except (LocalError, OSError):
+            changed = True
+        if changed:
+            click.echo("Error: the folder changed while it was checked; do not trust this card.", err=True)
+            raise SystemExit(3)
     directory = out_dir or Path("mcp-audit-trust") / server_key(card.target)
     directory.mkdir(parents=True, exist_ok=True)
     payload = card.model_dump_json(by_alias=True, indent=2)
