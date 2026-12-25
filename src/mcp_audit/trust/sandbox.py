@@ -177,7 +177,7 @@ def without_private_text(text: str) -> str:
     # Without HOME this asks the system, as the clients do.
     if (home := os.path.expanduser("~").rstrip("/\\")) not in {"", "~"}:
         # Inside an address the path is encoded, with or without its slashes.
-        for form in dict.fromkeys((home, quote(home), quote(home, safe=""))):
+        for form in dict.fromkeys((home, quote(home), quote(home, safe="/@+"), quote(home, safe=""))):
             flags = re.IGNORECASE if "%" in form else re.NOFLAG
             text = re.sub(re.escape(form) + r"(?![\w-]|\.\w)", "~", text, flags=flags)
     return text
@@ -743,7 +743,7 @@ def _meta(stdout: str) -> dict[str, object]:
             try:
                 value = json.loads(line.removeprefix("MCPAUDIT_META="))
                 value = whole_text(value)  # The package chose this text.
-            except ValueError:
+            except (ValueError, RecursionError):
                 break
             if isinstance(value, dict):
                 return value

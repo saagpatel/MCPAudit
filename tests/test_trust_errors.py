@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 from mcp.client.stdio import StdioServerParameters
 
 from mcp_audit.cli import main
@@ -395,6 +395,8 @@ def test_the_home_path_is_hidden_without_the_variable(monkeypatch: pytest.Monkey
         "file:///home/Example%20User/a %2fhome%2fexample%20user%2Fa /home/Example%20User2/a"
     )
     assert text == "file://~/a ~%2Fa /home/Example%20User2/a"
+    monkeypatch.setattr("os.path.expanduser", lambda _: "/Users/a b@c")
+    assert without_private_text("file:///Users/a%20b@c/x") == "file://~/x"
 
 
 @pytest.mark.parametrize("odd", ["digest", "version", "variable"])
@@ -461,3 +463,33 @@ def test_published_text_with_half_a_character_still_gives_a_whole_card() -> None
     resolution = Resolver(fetch, REGISTRY).resolve("npm:x@1.0.0")
     assert resolution.checks
     build_card(resolution, Observation(mode="none", status="skipped"), [], None).model_dump_json()
+
+
+def _invoke(monkeypatch: pytest.MonkeyPatch, fetch: Any, *arguments: str) -> Result:
+    monkeypatch.setattr("mcp_audit.trust.cli.default_fetcher", lambda _: fetch)
+    return CliRunner().invoke(main, ["trust", *arguments, "--registry-url", REGISTRY])
+
+
+def test_a_target_with_an_invalid_byte_is_refused_like_any_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _invoke(monkeypatch, FakeFetch({}), "https://mcp.example.invalid/\udcffabc")
+    assert result.exit_code == 2 and "Traceback" not in result.output
+
+
+def test_deeply_nested_published_data_gives_a_card(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def fetch(url: str) -> Any:
+        raise RecursionError
+
+    result = _invoke(monkeypatch, fetch, NAME, "--out", str(tmp_path / "out"))
+    assert isinstance(result.exception, SystemExit) and (tmp_path / "out/card.json").exists()
+
+
+@pytest.mark.parametrize("form", [[], ["--json"]])
+def test_a_folder_that_cannot_be_written_does_not_lose_the_verdict(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, form: list[str]
+) -> None:
+    (tmp_path / "file").write_text("")
+    result = _invoke(monkeypatch, FakeFetch({}), NAME, "--out", str(tmp_path / "file/out"), *form)
+    assert (
+        result.exit_code in {1, 3} and "Not every file could be written (NotADirectoryError)" in result.stderr
+    )
+    assert (json.loads(result.stdout)["verdict"] if form else "verdict") in result.stdout

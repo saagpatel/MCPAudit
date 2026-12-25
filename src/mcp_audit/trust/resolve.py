@@ -188,7 +188,7 @@ def https_fetcher(allowed_hosts: frozenset[str]) -> Fetcher:
             raise FetchError(url, None, "response exceeded the metadata size cap")
         try:
             return json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             raise FetchError(url, None, "response was not JSON") from None
 
     return fetch
@@ -220,7 +220,13 @@ def _list(value: object) -> list[Any]:
 class Resolver:
     def __init__(self, fetch: Fetcher, registry_url: str = DEFAULT_REGISTRY_URL) -> None:
         # Everything published passes here once, before anything is read from it.
-        self.fetch: Fetcher = lambda url: whole_text(fetch(url))
+        def fetch_whole(url: str) -> Any:
+            try:
+                return whole_text(fetch(url))
+            except RecursionError:
+                raise FetchError(url, None, "response was nested too deeply") from None
+
+        self.fetch: Fetcher = fetch_whole
         self.registry_url = registry_url.rstrip("/")
 
     def resolve(self, raw: str) -> Resolution:
