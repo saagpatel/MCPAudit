@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import types
 from collections.abc import AsyncIterator
@@ -264,11 +265,14 @@ async def test_watch_writes_partial_reports_and_warns_on_every_rescan(
 ) -> None:
     buffer = io.StringIO()
     monkeypatch.setattr(watcher, "_console", Console(file=buffer, width=240, highlight=False))
-    monkeypatch.setattr(watcher, "discover_all_configs", lambda *args, **kwargs: [])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    reports: list[AuditReport] = []
 
-    async def changes(*paths: str) -> AsyncIterator[set[tuple[int, str]]]:
-        yield {(2, str(inputs[0]))}
-        yield {(2, str(inputs[0]))}
+    async def changes(*paths: str, **_: object) -> AsyncIterator[set[tuple[int, str]]]:
+        if len(reports) < 3:
+            os.utime(inputs[0], (len(reports), 1))
+            yield {(2, str(inputs[0]))}
 
     monkeypatch.setitem(sys.modules, "watchfiles", types.SimpleNamespace(awatch=changes))
     real_scan = engine.run_scan
@@ -283,7 +287,6 @@ async def test_watch_writes_partial_reports_and_warns_on_every_rescan(
 
     monkeypatch.setattr(engine, "run_scan", scan)
     real_write = watcher._write_outputs
-    reports: list[AuditReport] = []
 
     def write(report: AuditReport, json_output: str | None, sarif_output: str | None) -> None:
         real_write(report, json_output, sarif_output)

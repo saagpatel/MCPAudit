@@ -36,9 +36,7 @@ def _lost_place() -> str | None:
     try:
         os.getcwd()
     except OSError:
-        return (
-            "The working directory cannot be read or no longer exists. Change to another and run this again."
-        )
+        return "The working directory cannot be read or is gone. Change to another one and run this again."
     return None
 
 
@@ -101,7 +99,7 @@ class LazyGroup(click.Group):
         spec = self.registry.get(cmd_name)
         if spec is None:
             return None
-        if cmd_name in _NEED_BOTH_PLACES and (lost := _lost_place()):
+        if self.registry is COMMANDS and cmd_name in _NEED_BOTH_PLACES and (lost := _lost_place()):
             raise click.ClickException(lost)  # before the import, which already asks for the home
         if isinstance(spec, NamespaceSpec):
             if spec.implementation is None:

@@ -9,16 +9,8 @@ from typing import Any
 
 import json5
 
-from mcp_audit.discovery.base import ConfigParseError, logger
+from mcp_audit.discovery.base import ConfigParseError, record_issue
 from mcp_audit.models import ClientType
-
-
-def record_issue(issue: ConfigParseError, parse_errors: list[ConfigParseError] | None) -> None:
-    if parse_errors is None:
-        logger.warning("%s", issue)
-    else:
-        parse_errors.append(issue)
-
 
 _NO_SERVER_AFFECTED = "last values retained; none is in a server map or on the way to one"
 

@@ -409,7 +409,7 @@ def test_artifact_path_verification_failure_has_recovery_details(
     card = tmp_path / "card.html"
     identity = artifact_paths._identity
 
-    def denied(path: Path) -> tuple[Path, tuple[int, int] | None]:
+    def denied(path: Path) -> object:
         if path == (SANDBOX if failed_path == "input" else output):
             raise PermissionError("synthetic path verification denial")
         return identity(path)

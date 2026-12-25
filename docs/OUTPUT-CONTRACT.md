@@ -476,7 +476,12 @@ Both `check` and legacy `scan` reject artifact destinations that alias any
 encountered configuration or policy input, or another artifact destination.
 Both commands also protect their selected override input. Validation covers resolved
 symlinks and hard links, including empty or malformed discovered configs;
-the error names the output flag. Existing distinct artifact files may still
+the error names the output flag. `check` looks before the scan and again right
+before it writes, `watch` before every report. A name that is not there yet also
+counts as the same if only its case differs. While a config sits in a folder that
+may not be opened, no report is written: that config could be a link to the
+destination. Not covered: another program that swaps files between this look and the
+write, or that moves a config to the destination while the scan runs. Existing distinct artifact files may still
 be overwritten. Report fields and `schema_version` are unchanged.
 
 Discovery reads only supported adapter candidates and the selected project
@@ -837,7 +842,10 @@ Accepted legacy `scan` forms run `check` with the printed argv and exit with
 
 `watch` does not exit for its implicit pin check's withheld baseline: the initial
 scan and every rescan write reports with incomplete coverage and render the
-`pin_baseline_withheld` warning. Library callers of `run_scan`, library policy
+`pin_baseline_withheld` warning. At the start, `watch` exits 1 with one line if the
+`--config` or override file cannot be used or a report cannot be written, and 2 if a
+report destination is refused. Later it prints the line, leaves that report out
+and keeps watching. Library callers of `run_scan`, library policy
 evaluation, and `serve` do not acquire this one-shot CLI gate.
 
 Subcommands with standalone experimental contracts document their own exit
