@@ -60,3 +60,21 @@ def test_a_broken_file_still_blocks_every_connected_check(home: Path) -> None:
     (home / ".cursor" / "mcp.json").write_text("{broken")
     result = CliRunner().invoke(cli.main, ["check", "--connect", "--server", "claude_code:workstation:good"])
     assert result.exit_code != 0 and "no config diagnostics" in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("name", ["claude_code", "stdio", "workstation"])
+def test_a_server_named_like_a_report_word_keeps_the_report_valid_when_redacted(
+    home: Path, tmp_path: Path, name: str
+) -> None:
+    (home / ".claude.json").write_text(
+        json.dumps({"mcpServers": {name: {"command": "x"}, "b": {"command": "y"}}})
+    )
+    out = tmp_path / "o.json"
+    result = CliRunner().invoke(cli.main, ["check", "--redact", "--output-json", str(out)])
+    assert result.exit_code in (0, 1) and out.exists()
+    server = json.loads(out.read_text())["audits"][0]["server"]
+    assert (
+        server["client"] == "claude_code"
+        and server["transport"] == "stdio"
+        and server["scope"] == "workstation"
+    )

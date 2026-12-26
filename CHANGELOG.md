@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fail because of a rejected entry of another server; a diagnostic for that server or for a whole
   file still stops them.
 
+### Fixed
+
+- `check --redact` no longer fails, and no longer changes `client`, `transport` or `scope`, when a server is
+  named like one of those words, such as `claude_code` or `stdio`.
+
 ## [4.1.0] - 2026-12-25
 
 In MCPAudit 4.1.0 `pin`, `check` and `watch` say so when they cannot do what was asked, instead
