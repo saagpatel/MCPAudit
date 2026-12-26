@@ -201,7 +201,8 @@ def test_project_text_is_cleaned_before_it_reaches_an_error(tmp_path: Path) -> N
     "name",
     "prod.env app.env.local .mcp.json token.json .htpasswd terraform.tfstate .secrets.toml token.pickle "
     "gcp-oauth.keys.json google_credentials.json .credentials.json my-service-account.json api_key.txt "
-    "clientSecret.json .token credentials.json.bak credentials.md passwords.md secrets.ts auth.json kubeconfig".split(),
+    "clientSecret.json .token credentials.json.bak credentials.md passwords.md secrets.ts "
+    "auth.json kubeconfig".split(),
 )
 def test_other_common_secret_files_are_left_out(tmp_path: Path, name: str) -> None:
     project = make_project(tmp_path)
