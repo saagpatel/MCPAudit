@@ -215,7 +215,9 @@ Registry entry is published, and do not land release-tooling changes (the
 contract, build constraints, `scripts/verify_release.py`,
 `scripts/release_publish.py` or the release workflows) on `main` until the
 whole train is complete: all six files, the `vX.Y.Z` tag, the GitHub Release
-and the Registry entry. If the contract or build constraints diverge before
+and the Registry entry. One exception: before the first file is uploaded, a reviewed
+repair of the scripts or workflows may land; then start again with a new dry run.
+If the contract or build constraints diverge before
 publication finishes, resume becomes impossible and only the abandoned-version
 route in [Partial-Publication Recovery](#partial-publication-recovery) remains.
 

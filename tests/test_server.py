@@ -227,11 +227,6 @@ class TestDoInstall:
 
 
 class TestBuildMcpServer:
-    def test_returns_mcpserver_instance(self) -> None:
-        app = _build_mcp_server()
-        # MCPServer has list_tools method
-        assert callable(getattr(app, "list_tools", None))
-
     def test_registers_expected_tools(self) -> None:
         app = _build_mcp_server()
         tools = asyncio.run(app.list_tools())

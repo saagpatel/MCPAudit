@@ -16,6 +16,8 @@ logger.addFilter(TerminalSafeLogFilter())
 class CursorDiscoverer(ConfigDiscoverer):
     """Discovers MCP servers from Cursor's ~/.cursor/mcp.json (JSONC) config."""
 
+    client = ClientType.CURSOR
+
     def config_paths(self) -> list[Path]:
         return [Path.home() / ".cursor" / "mcp.json"]
 

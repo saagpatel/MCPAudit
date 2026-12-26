@@ -525,6 +525,14 @@ def forget_server(server_name: str, trusted_keys_path: Path = DEFAULT_TRUSTED_KE
             _write_json(trusted_keys_path, data)
 
 
+def expected_servers(trusted_keys_path: Path = DEFAULT_TRUSTED_KEYS_PATH) -> set[str]:
+    """The names of which the trust store remembers something."""
+    servers = _read_trust_data(trusted_keys_path).get("servers")
+    if not isinstance(servers, dict):
+        raise PinSigningError("Trusted pin signing state has an invalid format.")
+    return set(servers)
+
+
 def _create_keypair(key_dir: Path) -> GeneratedKey:
     _ensure_private_directory(key_dir)
     private_path = key_dir / "pin-signing.key"
