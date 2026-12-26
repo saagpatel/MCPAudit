@@ -353,7 +353,9 @@ def suggestions(
     if observation.refused:
         # What this command refused to contact is not suggested either.
         resolution = resolution.model_copy(update={"remote": None})
-    result = [_launch(resolution, key, command)]
+    # Of a local folder nothing is published that an entry could name.
+    local = resolution.package is not None and resolution.package.registry_type == "local"
+    result = [] if local else [_launch(resolution, key, command)]
     if observation.missing:
         body = "A rule needs a whole observation. Missing:\n" + "\n".join(observation.missing)
         return [*result, Suggestion(title=_NO_RULE, format="text", body=body)]

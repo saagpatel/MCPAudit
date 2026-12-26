@@ -27,7 +27,7 @@ import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
 config = Path(os.environ["DOCKER_CONFIG"])
-flag = {"run": "--env", "exec": "--env", "build": "--build-arg"}.get(args[0])
+flag = {"run": "--env", "create": "--env", "exec": "--env", "build": "--build-arg"}.get(args[0])
 if flag:
     env = {}
     for option, value in zip(args, args[1:]):
@@ -42,7 +42,9 @@ if flag:
     with (config / "calls.jsonl").open("a") as log:
         leaked = any("synthetic-proxy-password" in value for value in os.environ.values())
         log.write(json.dumps({"verb": args[0], "env": env, "leaked": leaked}) + "\n")
-if args[0] == "build":
+if args[0] == "cp":
+    sys.stdin.buffer.read()
+elif args[0] == "build":
     sys.stdin.buffer.read()
     print("sha256:" + "b" * 64)
 elif args[0] == "version":
