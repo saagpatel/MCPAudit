@@ -7,12 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+## [2.12.1] - 2026-12-25
 
-- Bind maintenance publication workflows to `release/2.x` and the protected
-  `pypi-2x` environment, retaining the unsplit, tag-first 2.x release flow.
-  Registry readback verifies the exact active 2.x release without requiring it
-  to be latest. CI and CodeQL cover the maintenance branch.
+MCPAudit 2.12.1 is 2.12.0 plus security fixes, for people who stay on 2.x. This line gets
+security fixes until March 1, 2027.
 
 ### Security
 
@@ -20,9 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   registry by `pin --verify-artifacts` and `--download-artifacts`, even if it was a secret. So
   could the login in a package URL. `discover` showed secrets in server URLs and arguments.
   Fixed for 2.x here (seen in 2.0.0 and 2.12.0); 4.1.1 is the current version and has the fix too.
+  Security notice: [GHSA-36qj-4g2x-fg8j](https://github.com/saagpatel/MCPAudit/security/advisories/GHSA-36qj-4g2x-fg8j).
   Update, replace the secret if you shared such output, and create saved reports again.
   The `args` field of reports and pin files, and `discover --verbose`, can still show the value
   of an option MCPAudit does not know as secret: look before you share.
+- Lock `certifi` 2026.10.23 (GHSA-6q48-6c7w-9gw2).
+- Raise the optional `otel` extra's OpenTelemetry API minimum to 1.45.1 to address
+  the unbounded `tracestate` parsing advisory, and lock `opentelemetry-api` 1.45.2.
 - Release builds pin `uv_build==0.12.24` exactly in `pyproject.toml` and in a new
   `build-constraints.txt`. The publish workflow build and the release verifier's
   reference build both pass `--build-constraints build-constraints.txt`, and the
@@ -33,9 +35,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   coverage, and queries OSV with canonical PyPI names (`uv-build`).
 - The OSV dependency advisory workflow runs on pull requests to `release/2.x` as
   well as `main`, and a contract test pins its triggers, permissions and steps.
-- Raise the optional `otel` extra's OpenTelemetry API minimum to 1.45.1 to address
-  the unbounded `tracestate` parsing advisory, and lock `opentelemetry-api` 1.45.2.
-- Lock `certifi` 2026.10.23 (GHSA-6q48-6c7w-9gw2).
+
+### Fixed
+
+- Bind maintenance publication workflows to `release/2.x` and the protected
+  `pypi-2x` environment, retaining the unsplit, tag-first 2.x release flow.
+  Registry readback verifies the exact active 2.x release without requiring it
+  to be latest. CI and CodeQL cover the maintenance branch.
+
+### Release boundary details
+
+Release status: approved
+Publication decision: GO
+
+Release metadata, the Registry descriptor, Action examples, pre-commit example,
+and `docs/release-state.json` identify 2.12.1. Until publication completes,
+those source references are proposed release identities rather than proof that
+any public artifact or Registry entry exists. Retain `mcp-audits==2.12.0` as the
+rollback pin and verify installed command identity after rollback. Going back
+also brings back the fault described first.
 
 ## [2.12.0] - 2026-10-12
 
@@ -2691,7 +2709,8 @@ real workstations; API surface may still shift before the `1.0.0` stable cut.
 - Risk score output with pass/warn/fail thresholds
 - `mcp-audit` CLI entry point
 
-[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v2.12.0...HEAD
+[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v2.12.1...HEAD
+[2.12.1]: https://github.com/saagpatel/MCPAudit/compare/v2.12.0...v2.12.1
 [2.12.0]: https://github.com/saagpatel/MCPAudit/compare/v2.11.0...v2.12.0
 [2.11.0]: https://github.com/saagpatel/MCPAudit/compare/v2.10.1...v2.11.0
 [2.10.1]: https://github.com/saagpatel/MCPAudit/compare/v2.10.0...v2.10.1

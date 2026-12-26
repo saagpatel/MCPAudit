@@ -14,7 +14,7 @@ MCPAudit reviews MCP server configuration and, when asked, lists the tools a
 server exposes. It highlights declared capabilities, instruction-shaped text
 heuristics, and changes from a saved pin so you can decide what to investigate.
 Findings are review signals: a high score means broader capability exposure,
-not that a server is malicious or unsafe.
+not that a server is malicious or unsafe. This is the old 2.x line; 4.1.1 is the current version.
 
 > [!IMPORTANT]
 > The package is `mcp-audits`; the command is `mcp-audit`.
@@ -83,7 +83,7 @@ For a pinned release example, the composite Action can upload SARIF to GitHub
 code scanning:
 
 ```yaml
-- uses: saagpatel/MCPAudit@v2.12.0
+- uses: saagpatel/MCPAudit@v2.12.1
 ```
 
 The release checklist calls out Action references so maintainers can update
