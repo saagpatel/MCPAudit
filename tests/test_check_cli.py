@@ -553,7 +553,9 @@ def test_malformed_general_settings_still_block_selection(
     tmp_path: Path, general_settings: Path, contents: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     general_settings.write_text(contents)
-    config = _config(tmp_path / "selected.json", "selected")
+    # Only the selected server's own client can block, so select one from the same client.
+    client = "claude_code" if general_settings.name == ".claude.json" else "vscode"
+    _config(tmp_path / (".mcp.json" if client == "claude_code" else ".vscode/mcp.json"), "selected")
     assert review_sources().errors
 
     def forbidden(*args: object, **kwargs: object) -> None:
@@ -564,12 +566,9 @@ def test_malformed_general_settings_still_block_selection(
         cli.main,
         [
             "check",
-            "--config",
-            str(config),
-            "--include-discovered",
             "--connect",
             "--server",
-            "claude_code:workstation:selected",
+            f"{client}:project:selected",
         ],
     )
     assert result.exit_code == 1, result.output
@@ -623,7 +622,7 @@ def test_discovery_limits_and_project_scopes_are_visible(tmp_path: Path) -> None
     assert "cursor:project:project-cursor" in result.output
     assert ":other" not in result.output
     assert "skipped other project scopes" in result.output
-    assert "Unsupported source: Codex" in result.output
+    assert "Unsupported source" not in result.output
     assert "absent:" in result.output
 
 

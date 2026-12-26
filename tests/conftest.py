@@ -32,6 +32,12 @@ def local_authorization_probe_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("mcp_audit.probe._request", local_request)
 
 
+@pytest.fixture(autouse=True)
+def isolated_codex_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test may read the Codex configuration of the person who runs it."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-home"))
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--perf-profile",

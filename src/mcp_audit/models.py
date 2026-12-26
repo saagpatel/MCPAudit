@@ -32,6 +32,7 @@ class ClientType(StrEnum):
     CURSOR = "cursor"
     VSCODE = "vscode"
     WINDSURF = "windsurf"
+    CODEX = "codex"
 
 
 class ConnectionMode(StrEnum):
@@ -263,6 +264,9 @@ class ReferencedFinding(BaseModel):
         return finding_url("MCP009" if isinstance(self, DriftFinding) else "MCP010")
 
 
+_SOURCE_FIELDS = ("enabled", "profile")
+
+
 class ServerConfig(BaseModel):
     """Represents a single MCP server entry from a client config file."""
 
@@ -279,6 +283,17 @@ class ServerConfig(BaseModel):
     transport: TransportType = TransportType.STDIO
     url: str | None = None  # For HTTP/SSE transport
     headers_keys: list[str] = Field(default_factory=list)  # Header key names for HTTP, NEVER values
+    enabled: bool | None = None  # None = the source does not say; False = declared off
+    profile: str | None = None  # Codex profile name; None = always on for its client
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_source_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Keep reports from before the source fields byte-identical until a source sets them."""
+        data: dict[str, Any] = handler(self)
+        for key in _SOURCE_FIELDS:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
     _definition: str = PrivateAttr(default="")  # digest of what the entry says, values included
 
@@ -1649,6 +1664,9 @@ def _copy_redacted_model(
     """Copy validated models whose redacted fields already have their final types."""
     if isinstance(source, ServerConfig):
         data.update(client=source.client, transport=source.transport)
+        for key in _SOURCE_FIELDS:  # serialized output omits them while unset
+            if data.get(key) is None:
+                data.pop(key, None)
     if isinstance(source, ServerAudit):
         copied = source.model_copy(update=data)
         for key in ("protocol_findings", "authorization_findings", "pin_integrity_findings"):
