@@ -81,17 +81,19 @@ jobs:
       matrix:
         # The number of parts is repeated in `test`, which fails when the two differ.
         include:
-          - {python-version: "3.11", part: 1, parts: 3}
-          - {python-version: "3.11", part: 2, parts: 3}
-          - {python-version: "3.11", part: 3, parts: 3}
+          - {python-version: "3.11", part: 1, parts: 4}
+          - {python-version: "3.11", part: 2, parts: 4}
+          - {python-version: "3.11", part: 3, parts: 4}
+          - {python-version: "3.11", part: 4, parts: 4}
           - {python-version: "3.12", part: 1, parts: 3}
           - {python-version: "3.12", part: 2, parts: 3}
           - {python-version: "3.12", part: 3, parts: 3}
           - {python-version: "3.13", part: 1, parts: 3}
           - {python-version: "3.13", part: 2, parts: 3}
           - {python-version: "3.13", part: 3, parts: 3}
-          - {python-version: "3.14", part: 1, parts: 2}
-          - {python-version: "3.14", part: 2, parts: 2}
+          - {python-version: "3.14", part: 1, parts: 3}
+          - {python-version: "3.14", part: 2, parts: 3}
+          - {python-version: "3.14", part: 3, parts: 3}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -202,10 +204,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {python-version: "3.11", parts: 3}
+          - {python-version: "3.11", parts: 4}
           - {python-version: "3.12", parts: 3}
           - {python-version: "3.13", parts: 3}
-          - {python-version: "3.14", parts: 2}
+          - {python-version: "3.14", parts: 3}
 
     steps:
       # One failed part of any version turns all four checks red; its own check names it.
