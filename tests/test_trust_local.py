@@ -201,7 +201,7 @@ def test_project_text_is_cleaned_before_it_reaches_an_error(tmp_path: Path) -> N
     "name",
     "prod.env app.env.local .mcp.json token.json .htpasswd terraform.tfstate .secrets.toml token.pickle "
     "gcp-oauth.keys.json google_credentials.json .credentials.json my-service-account.json api_key.txt "
-    "clientSecret.json .token credentials.json.bak".split(),
+    "clientSecret.json .token credentials.json.bak credentials.md secrets.ts auth.json kubeconfig".split(),
 )
 def test_other_common_secret_files_are_left_out(tmp_path: Path, name: str) -> None:
     project = make_project(tmp_path)
@@ -251,14 +251,19 @@ def test_code_about_secrets_is_copied_but_not_what_lies_beside_it(tmp_path: Path
     for name in ("__init__.py", "token_store.py", "tokenizer.json"):
         (package / name).write_text("x = 1\n")
     (package / "secrets.yaml").write_text(SENTINEL)
+    (project / "src/secrets").mkdir()
+    (project / "src/secrets/__init__.py").write_text("x = 1\n")
+    (project / "src/secrets/prod.yaml").write_text(SENTINEL)
+    (project / "token-guide.md").write_text("How to get a token.")
     (project / ".secrets").mkdir()
     (project / ".secrets/__init__.py").write_text(SENTINEL)
     archive = build_archive(project.resolve(), read_project(project))
     assert SENTINEL.encode() not in archive.tar
-    assert {".secrets/", "src/secret_manager/secrets.yaml"} <= set(archive.skipped)
+    assert {".secrets/", "src/secret_manager/secrets.yaml", "src/secrets/prod.yaml"} <= set(archive.skipped)
     kept = {
         f"srv/app/src/secret_manager/{name}" for name in ("__init__.py", "token_store.py", "tokenizer.json")
     }
+    kept |= {"srv/app/src/secrets/__init__.py", "srv/app/token-guide.md"}
     assert kept <= set(names(archive.tar))
 
 

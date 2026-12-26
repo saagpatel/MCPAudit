@@ -42,9 +42,10 @@ _NOISE_DIRS = frozenset(
 _SECRET_NAME = re.compile(
     r"""^(
       \.env.*|.+\.env(\..*)?|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|\.git|
-      \.mcp\.json|\.htpasswd|.*\.tfstate(\..*)?|tokens?\.(json|ya?ml|toml|txt)|
+      \.?mcp\.json|auth\.json|keys?\.json|kubeconfig|\.htpasswd|.*\.tfstate(\..*)?|tokens?\.(json|ya?ml|toml|txt)|
       .*\.(pem|key|p12|pfx|jks|keystore|ppk|gpg|asc|kdbx|p8)|
-      id_(rsa|dsa|ecdsa|ed25519).*
+      id_(rsa|dsa|ecdsa|ed25519).*|
+      \.?(credentials?|secrets?|client[-_]?secrets?|service[-_]?accounts?)([-_.].*)?
     )$""",
     re.IGNORECASE | re.VERBOSE,
 )
@@ -55,7 +56,7 @@ _SECRET_WORD = re.compile(
     re.IGNORECASE,
 )
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
-# Code, texts and pictures with such a word in their name are about secrets; they don't keep them.
+# With such a word later in their name, code, texts and pictures are about secrets: token-guide.md.
 _ABOUT = (
     ".py .pyi .md .rst .html .css .scss .js .mjs .cjs .ts .tsx .jsx .svg .png .jpg .j2 .jinja .jinja2 .sql"
 ).split()
@@ -66,7 +67,7 @@ _REQUIREMENT = re.compile(
     r"(?:\s*,\s*(?:~=|==|!=|<=|>=|<|>|===)\s*[A-Za-z0-9.*+!_-]{1,40})*)?"
     r"(?:\s*;[^@#\n]{0,200})?$"
 )
-_PARENTHESES = re.compile(r"^([^();]*?)\s*\(([^();]*)\)(?=\s*(?:;|$))")
+_PARENTHESES = re.compile(r"^([^();]*?)\s*\(\s*([~=!<>][^();]*)\)(?=\s*(?:;|$))")
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?")
 _PLAIN_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+_!-]{0,60}")
 _ENTRY = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_.]*$")
@@ -265,7 +266,7 @@ def _inside(root_real: str, target: str) -> bool:
     return target == root_real or target.startswith(root_real + os.sep)
 
 
-def _scan(dir_fd: int, rel: str, real_dir: str, walk: _Walk) -> None:
+def _scan(dir_fd: int, rel: str, real_dir: str, walk: _Walk, code_only: bool = False) -> None:
     with os.scandir(dir_fd) as it:
         children = sorted(it, key=lambda e: e.name)
     for entry in children:
@@ -292,11 +293,13 @@ def _scan(dir_fd: int, rel: str, real_dir: str, walk: _Walk) -> None:
                 except FileNotFoundError:
                     pass
                 walk.dirs.append(path)
-                _scan(child, f"{path}/", os.path.join(real_dir, name), walk)
+                # A package that is called just "secrets" can keep some beside its code.
+                only = code_only or _SECRET_WORD.fullmatch(name) is not None
+                _scan(child, f"{path}/", os.path.join(real_dir, name), walk, only)
             finally:
                 os.close(child)
         elif stat.S_ISREG(mode):
-            if is_secret_name(name):
+            if is_secret_name(name) or (code_only and not name.endswith((".py", ".pyi"))):
                 walk.skipped.append(path)
                 continue
             if len(walk.files) >= MAX_FILES:
