@@ -172,7 +172,7 @@ _UV_VALUE_FLAGS = {
 }
 _UV_SWITCHES = set(
     "--active --all-extras --all-groups --all-packages --compile-bytecode --exact --frozen --gui-script "
-    "--isolated --locked --managed-python --native-tls --offline --only-dev --refresh --reinstall "
+    "--isolated --lfs --locked --managed-python --native-tls --offline --only-dev --refresh --reinstall "
     "--require-build-hashes --system-certs -U --upgrade -n -m --module -q --quiet -s --script "
     "-v --verbose".split()
 )

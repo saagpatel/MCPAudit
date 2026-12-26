@@ -26,6 +26,7 @@ from mcp_audit.pkgverify import (
     PackageVerifier,
     _pypi_ref,
     resolve_package_refs,
+    runner_source,
     verification_coverage,
 )
 
@@ -92,6 +93,7 @@ class TestResolver:
         ("uvx", ["--python=3.12", "mcp[cli]==1.2.0"], [("mcp", "1.2.0")]),
         ("uvx", ["--with", "pkg==1", "pkg==1"], [("pkg", "1")]),  # each ref once
         ("uvx", ["-w", "dep==2", "pkg==1"], [("pkg", "1"), ("dep", "2")]),  # -w is --with
+        ("uvx", ["--lfs", "pkg==1"], [("pkg", "1")]),  # a switch: it takes no value
         ("uv", ["run", "-w", "dep==2", "main.py"], [("dep", "2")]),
         ("uv", ["run", "--with", "pkg[a,b]==1.0", "main.py"], [("pkg", "1.0")]),  # commas in extras
         (
@@ -260,6 +262,13 @@ def test_every_launched_package_is_captured_verified_and_covered(
     assert [(f.kind, f.severity) for f in drift] == [
         (PackageVerifyKind.REGISTRY_DRIFT, PackageVerifySeverity.HIGH)
     ]
+
+
+def test_an_unknown_uv_option_leaves_the_package_open_and_its_value_is_never_one() -> None:
+    args = ["--unknown-opt", "SECRETVALUE", "pkg==1"]
+    assert runner_source("uvx", args) == (None, True)
+    assert resolve_package_refs(_cfg("uvx", args)) == []
+    assert runner_source("uvx", ["--lfs", "pkg==1"]) == ("pkg==1", False)  # a switch: it takes no value
 
 
 @pytest.mark.parametrize(

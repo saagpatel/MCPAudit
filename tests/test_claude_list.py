@@ -116,7 +116,7 @@ def test_every_output_says_that_the_program_may_have_started_servers(
 def test_a_missing_program_started_nothing(home: Path) -> None:
     (home / "claude").unlink()
     text = " ".join(CliRunner().invoke(cli.main, ["check", "--from-claude-cli"]).output.split())
-    assert "claude mcp list: program not found" in text
+    assert "claude mcp list: the claude command was not found" in text
     assert "started no servers and contacted no MCP endpoints" in text and "may have started" not in text
 
 
