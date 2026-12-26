@@ -404,7 +404,8 @@ def _record(
     elif output.cut:
         notes.append(f"printed more than {MAX_OUTPUT_BYTES} bytes and was stopped; the rest was not read")
     elif output.code == 127:
-        notes.append("program not found; nothing was listed")
+        program = "claude" if label.startswith("claude") else "ps"
+        notes.append(f"the {program} command was not found; nothing was listed")
     elif output.code != 0:
         notes.append(f"failed (exit status {output.code}); its list may be missing or incomplete")
     elif unread is None:

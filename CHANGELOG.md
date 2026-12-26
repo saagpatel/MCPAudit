@@ -72,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `uvx --lfs PACKAGE` keeps its package name and registry lookup: `--lfs` is a switch and takes no value.
 - `check --redact` no longer fails, and no longer changes `client`, `transport` or `scope`, when a server is
   named like one of those words, such as `claude_code` or `stdio`.
 
