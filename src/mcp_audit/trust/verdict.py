@@ -7,15 +7,19 @@ import re
 from collections.abc import Set
 from datetime import UTC, datetime
 from hashlib import sha256
+from pathlib import PurePosixPath
+from typing import Literal
 from urllib.parse import urlsplit
 
 from mcp_audit import __version__
 from mcp_audit.models import ToolAnnotations, ToolInfo
 from mcp_audit.trust.models import (
+    FileChange,
     Mismatch,
     NetworkEvent,
     Observation,
     Phase,
+    PinnedHints,
     PinnedTool,
     Proof,
     Resolution,
@@ -25,9 +29,10 @@ from mcp_audit.trust.models import (
     TrustPin,
     Verdict,
     VerdictCard,
+    surface_digest,
 )
 from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE
-from mcp_audit.trust.sandbox import HOME
+from mcp_audit.trust.sandbox import HARMLESS, HOME
 from mcp_audit.trust.shown import cleaned, shown, shown_arguments, shown_name
 
 _LOCAL_CLAIM = re.compile(
@@ -56,6 +61,12 @@ def hosts(events: list[NetworkEvent]) -> list[str]:
         host = event.sni or event.http_host or event.host or event.ip or "unknown"
         seen[f"{host}:{event.port or 0}" if event.kind == "tcp" else f"{host} (lookup)"] = None
     return list(seen)
+
+
+def some(items: list[str], limit: int) -> str:
+    """The first items. A text that leaves some out says how many and where they are."""
+    more = len(items) - limit
+    return ", ".join(items[:limit]) + (f" and {more} more (see card.json)" if more > 0 else "")
 
 
 def _home(path: str) -> str:
@@ -103,7 +114,7 @@ def mismatches(resolution: Resolution, observation: Observation, drift: list[Mis
                 severity="medium",
                 rule="TBC-LOCAL-CLAIM-NET",
                 summary="Its description reads as local or offline, yet it tried to reach "
-                + ", ".join(hosts(all_events)[:5])
+                + some(hosts(all_events), 5)
                 + ".",
             )
         )
@@ -112,11 +123,77 @@ def mismatches(resolution: Resolution, observation: Observation, drift: list[Mis
     return sorted(found, key=lambda m: (order[m.severity], m.rule, m.tool or ""))
 
 
+MAX_SHOWN_CHANGES = 200
+_HARMLESS = {tuple(place.split("/")) for place in HARMLESS}
+# What other programs read or run later. It only decides between low and medium, so it can have gaps.
+_LASTING = {
+    tuple(path.split("/"))
+    for path in (
+        ".bashrc .bash_profile .bash_login .bash_logout .bash_aliases .profile .zshrc .zshenv .zprofile "
+        ".zlogin .zlogout .kshrc .cshrc .tcshrc .login .inputrc .envrc .ssh .gnupg .gitconfig .netrc .npmrc "
+        ".yarnrc .yarnrc.yml .pypirc .curlrc .wgetrc .vim .vimrc .emacs .emacs.d .tmux.conf .xinitrc "
+        ".xprofile .xsession .pam_environment .docker .kube .aws .vscode .vscode-server .cursor .claude "
+        ".claude.json .codex .gemini .windsurf .codeium .continue bin .bin .local/bin .cargo/bin .bun/bin "
+        ".deno/bin go/bin .npm-global/bin .config/fish .config/git .config/zsh .config/autostart "
+        ".config/systemd .config/environment.d .config/nvim .config/pip .config/uv .config/Code "
+        ".config/Cursor .config/Claude .config/zed .local/share/applications .local/share/systemd "
+        ".local/share/dbus-1 .local/share/fish .local/share/bash-completion .local/share/zsh "
+        ".local/share/nvim"
+    ).split()
+}
+
+
+def _kind(change: FileChange) -> Literal["outside", "lasting", "other", "link", "home", "harmless"]:
+    """What a write means. The runtime reports where a file really is, also behind a link."""
+    if not change.in_home:
+        return "outside"
+    if change.path == HOME:
+        return "home"  # Listed only if nothing below it explains it, as after a change of its rights.
+    parts = tuple(change.path.removeprefix(HOME).strip("/").split("/"))
+    starts = {parts[:length] for length in (1, 2, 3)}
+    if starts & _LASTING:
+        return "lasting"
+    if parts in _HARMLESS and change.link:
+        return "link"
+    return "harmless" if starts & _HARMLESS else "other"
+
+
+def _by_kind(changes: list[FileChange]) -> dict[str, list[FileChange]]:
+    """Writes by what they mean. A new folder is judged by what is still in it."""
+    folders = {
+        str(parent)
+        for change in changes
+        if change.change != "deleted"
+        for parent in PurePosixPath(change.path).parents
+    }
+    kinds = ("outside", "lasting", "other", "link", "home", "harmless")
+    found: dict[str, list[FileChange]] = {kind: [] for kind in kinds}
+    if any(
+        change.change == "deleted" and str(PurePosixPath(change.path).parent) == HOME for change in changes
+    ):
+        folders.add(HOME)  # What was removed from the home explains why it is listed itself.
+    for change in changes:
+        if not change.in_home or change.path not in folders:
+            found[_kind(change)].append(change)
+    return found
+
+
+def _shorten(observation: Observation) -> None:
+    """Once everything is judged, keep what matters most in each phase and count the rest."""
+    for phase in observation.phases:
+        writes = [c for c in phase.file_changes if not c.entries_only]
+        first = [change for group in _by_kind(writes).values() for change in group]
+        seen = {id(change) for change in first}
+        ordered = first + [change for change in phase.file_changes if id(change) not in seen]
+        phase.file_changes = ordered[:MAX_SHOWN_CHANGES]
+        phase.file_changes_truncated += len(ordered) - len(phase.file_changes)
+
+
 def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
     found: list[Mismatch] = []
     churn = [c for c in phase.file_changes if c.entries_only]
     writes = [c for c in phase.file_changes if not c.entries_only]
-    outside = [c for c in writes if not c.in_home]
+    kinds = _by_kind(writes)
     reached = hosts(phase.network)
     if tool is not None and tool.read_only_hint is True:
         if writes:
@@ -126,7 +203,7 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
                     rule="TBC-READONLY-WRITE",
                     tool=tool.name,
                     summary=f"Declared read-only, but {len(writes)} file change(s) appeared during its call: "
-                    + ", ".join(_home(c.path) for c in writes[:4])
+                    + some([_home(c.path) for c in writes], 4)
                     + ".",
                 )
             )
@@ -142,7 +219,7 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
                         if closed
                         else "Read-only tool reached the network during its call: "
                     )
-                    + ", ".join(reached[:5])
+                    + some(reached, 5)
                     + ".",
                 )
             )
@@ -153,7 +230,7 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
                     rule="TBC-TRANSIENT-WRITE",
                     tool=tool.name,
                     summary="Declared read-only, but created and removed temporary entries (such as lock "
-                    "files) during its call in: " + ", ".join(_home(c.path) for c in churn[:4]) + ".",
+                    "files) during its call in: " + some([_home(c.path) for c in churn], 4) + ".",
                 )
             )
         return found
@@ -164,31 +241,34 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
             Mismatch(
                 severity="medium",
                 rule="TBC-UNPROMPTED-NET",
-                summary=f"Tried to reach the network {when}, {timing}: " + ", ".join(reached[:6]) + ".",
+                summary=f"Tried to reach the network {when}, {timing}: " + some(reached, 6) + ".",
             )
         )
-    if outside:
+    if kinds["outside"]:
         found.append(
             Mismatch(
                 severity="medium",
                 rule="TBC-WRITE-OUTSIDE-HOME",
                 tool=phase.tool,
                 summary=f"Wrote outside its home directory {when or 'during ' + phase.name}: "
-                + ", ".join(c.path for c in outside[:4])
+                + some([c.path for c in kinds["outside"]], 4)
                 + ".",
             )
         )
-    inside = [c for c in writes if c.in_home]
-    if when and inside:
-        found.append(
-            Mismatch(
-                severity="info",
-                rule="TBC-STARTUP-WRITE",
-                summary=f"Created files in its home directory {when}: "
-                + ", ".join(_home(c.path) for c in inside[:4])
-                + ".",
-            )
-        )
+    during = when or f"during {phase.name}"
+    rules: tuple[tuple[str, Severity, str, str], ...] = (
+        ("lasting", "medium", "TBC-HOME-CONFIG-WRITE", "Changed files that other programs read or run later"),
+        ("other", "low", "TBC-HOME-WRITE", "Keeps files in its home"),
+        ("link", "low", "TBC-HOME-WRITE", "Made a link of a place for caches or temporary files"),
+        ("home", "low", "TBC-HOME-WRITE", "Changed its home directory itself"),
+        ("harmless", "info", "TBC-STARTUP-WRITE", "Wrote caches or temporary files"),
+    )
+    for kind, severity, rule, text in rules:
+        # A tool that isn't declared read-only may write in the home, but not there.
+        if kinds[kind] and (when or kind == "lasting"):
+            paths = some([_home(c.path) for c in kinds[kind]], 4)
+            summary = f"{text}, {during}: {paths}."
+            found.append(Mismatch(severity=severity, rule=rule, tool=phase.tool, summary=summary))
     return found
 
 
@@ -219,14 +299,18 @@ def settle(observation: Observation) -> None:
         missing.append(f"These calls got no usable answer: {', '.join(silent)}.")
     elif calls and all(phase.is_error for phase in calls):
         missing.append("Every call returned an error.")
-    elif not calls and observation.mode == "container" and observation.tools_listed:
-        observation.limits.append("No tool was called.")
     # A rewrite during shutdown is never seen; the limits say so.
     unchecked = [p.name for p in observation.phases if not p.rewrites_checked and p.name != "shutdown"]
     if unchecked:
         missing.append(f"Rewritten files could not all be checked during: {', '.join(unchecked)}.")
+    missing += (gap for phase in observation.phases for gap in phase.gaps)
+    if over := [phase.name for phase in observation.phases if phase.file_changes_truncated]:
+        missing.append(f"More files changed than can be recorded during: {', '.join(over)}.")
+    missing[:] = dict.fromkeys(missing)  # Each reason once.
+    if not calls and not missing and observation.mode == "container":
+        observation.limits.append("No tool was called.")
     if missing:
-        observation.network_policy = None  # It promises that everything was captured.
+        observation.network_policy = None  # It says that the recorder worked.
         observation.status = "partial" if observation.status == "complete" else observation.status
         for tool in observation.tools:
             if tool.exercised:
@@ -235,6 +319,7 @@ def settle(observation: Observation) -> None:
 
 def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, str]:
     severities = {m.severity for m in found}
+    notes = sum(1 for m in found if m.severity == "info")
     if "high" in severities:
         return (
             "do_not_install",
@@ -246,15 +331,15 @@ def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, st
         return "review", "Review before installing: what it did differs from what it claims."
     if observation.missing:
         return "incomplete", "Incomplete: something could not be observed; see what is missing below."
+    if severities - {"info"}:
+        return "review", "Review before installing: there are smaller mismatches; see below."
+    noted = f"No mismatches, {notes} note{'s' if notes > 1 else ''}" if notes else "No mismatches"
     if observation.mode == "outside":
         return (
             "no_mismatches_observed",
-            "No mismatches observed from outside; its server-side behaviour is unseen.",
+            f"{noted}, observed from outside; its server-side behaviour is unseen.",
         )
-    return (
-        "no_mismatches_observed",
-        "No mismatches observed in the sandbox. That is evidence, not a guarantee.",
-    )
+    return ("no_mismatches_observed", f"{noted}, observed in the sandbox. That is evidence, not a guarantee.")
 
 
 _RULE_NAME = re.compile(r"[A-Za-z0-9_-]+")
@@ -309,7 +394,7 @@ def _launch(resolution: Resolution, key: str, command: list[str] | None) -> Sugg
             if not entry["env"]:
                 del entry["env"]
     elif resolution.remote is not None:
-        entry = {"type": "http", "url": resolution.remote.url}
+        entry = {"type": "sse" if resolution.remote.type == "sse" else "http", "url": resolution.remote.url}
     else:
         entry = {"note": "nothing runnable was resolved"}
     return Suggestion(
@@ -371,7 +456,7 @@ def _egress(resolution: Resolution, observation: Observation) -> Suggestion:
             safe = host.replace("\n", "?").replace("\r", "?")
             lines.append(f"review {safe}  # attempted during {', '.join(dict.fromkeys(phases))}")
         lines.append(
-            "deny *  # nothing else was attempted" if seen else "deny *  # no egress attempts observed"
+            "deny *  # nothing else was recorded" if seen else "deny *  # no egress attempts recorded"
         )
     return Suggestion(
         title="Network egress",
@@ -396,7 +481,7 @@ def _filesystem(observation: Observation) -> Suggestion:
         lines.append("# list truncated: more paths were written than the card shows; review before allowing")
     else:
         lines.append(
-            "deny-write *  # nothing else was written" if roots else "deny-write *  # no writes observed"
+            "deny-write *  # nothing else was recorded" if roots else "deny-write *  # no writes recorded"
         )
     return Suggestion(
         title="Filesystem writes",
@@ -428,19 +513,16 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
             description_sha256=_digest(tool.description or ""),
             input_schema_sha256=_schema_hash(tool.input_schema or {}),
             other_sha256=_schema_hash([hints.title, tool.model_dump(mode="json", exclude=_PINNED_APART)]),
-            annotations={
-                "readOnlyHint": hints.read_only_hint,
-                "destructiveHint": hints.destructive_hint,
-                "idempotentHint": hints.idempotent_hint,
-                "openWorldHint": hints.open_world_hint,
-            },
+            annotations=PinnedHints(
+                readOnlyHint=hints.read_only_hint,
+                destructiveHint=hints.destructive_hint,
+                idempotentHint=hints.idempotent_hint,
+                openWorldHint=hints.open_world_hint,
+            ),
         )
         for tool in sorted(tools, key=lambda t: t.name)
         for hints in [tool.annotations or ToolAnnotations()]
     ]
-    surface = sha256(
-        json.dumps([t.model_dump(exclude={"name", "description"}) for t in pinned], sort_keys=True).encode()
-    ).hexdigest()
     package = resolution.package
     return TrustPin(
         created_at=utc_now(),
@@ -450,7 +532,7 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
         package=f"{package.registry_type}:{package.identifier}" if package else None,
         version=package.version if package else resolution.server_version,
         protocol_version=observation.protocol_version,
-        surface_sha256=surface,
+        surface_sha256=surface_digest(pinned),
         tools=pinned,
     )
 
@@ -464,13 +546,11 @@ def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
     if previous.target_sha256 != current.target_sha256:
         return [
             Mismatch(
-                severity="info",
+                severity="low",
                 rule="TBC-PIN-OTHER-SERVER",
                 summary="The --pin file is for another target; drift was not compared.",
             )
         ]
-    if previous.surface_sha256 == current.surface_sha256:
-        return []
     before = {t.name_sha256: t for t in previous.tools}
     after = {t.name_sha256: t for t in current.tools}
     found: list[Mismatch] = []
@@ -507,10 +587,7 @@ def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
 
 
 def build_card(
-    resolution: Resolution,
-    observation: Observation,
-    drift: list[Mismatch],
-    command: list[str] | None,
+    resolution: Resolution, observation: Observation, drift: list[Mismatch], command: list[str] | None
 ) -> VerdictCard:
     # Every text below is derived from these copies. An earlier pin is a file, so it is cleaned too.
     published = resolution.package
@@ -521,6 +598,7 @@ def build_card(
         package.launch_arguments = shown_arguments(published.launch_arguments, LAUNCH_PLACEHOLDER)
     settle(observation)
     found = mismatches(resolution, observation, [cleaned(entry) for entry in drift])
+    _shorten(observation)
     verdict, headline = decide(observation, found)
     if verdict == "incomplete" and any(check.id == "metadata.unusable" for check in resolution.checks):
         headline = "Incomplete: a registry lookup gave nothing usable, so nothing was installed or contacted."
