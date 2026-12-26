@@ -84,7 +84,7 @@ For a pinned release example, the composite Action can upload SARIF to GitHub
 code scanning:
 
 ```yaml
-- uses: saagpatel/MCPAudit@v4.1.1
+- uses: saagpatel/MCPAudit@v4.2.0
 ```
 
 The release checklist calls out Action references so maintainers can update
