@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.1] - 2026-12-25
+
+MCPAudit 4.1.1 is 4.1.0 plus one fix. Report fields and `schema_version` do not change.
+
+### Fixed
+
+- PLACEHOLDER-4.1.1-FIX: the text about the fix goes here before the release.
+
+### Release boundary details
+
+Release status: approved
+Publication decision: GO
+
+Release metadata for all three distributions, the Registry descriptor, Action
+examples, pre-commit example, and `docs/release-state.json` identify 4.1.1.
+Until publication completes, those source references are proposed release
+identities rather than proof that any public artifact or Registry entry exists.
+To go back to 4.1.0, install `mcp-audits==4.1.0`, or `mcp-audits[labs]==4.1.0` if
+labs is in the same environment. That also brings back the fault fixed here.
+
 ## [4.1.0] - 2026-12-25
 
 In MCPAudit 4.1.0 `pin`, `check` and `watch` say so when they cannot do what was asked, instead
@@ -3220,7 +3240,8 @@ real workstations; API surface may still shift before the `1.0.0` stable cut.
 - Risk score output with pass/warn/fail thresholds
 - `mcp-audit` CLI entry point
 
-[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v4.1.1...HEAD
+[4.1.1]: https://github.com/saagpatel/MCPAudit/compare/v4.1.0...v4.1.1
 [4.1.0]: https://github.com/saagpatel/MCPAudit/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...v4.0.0
 [3.0.0]: https://github.com/saagpatel/MCPAudit/compare/v2.12.0...v3.0.0
