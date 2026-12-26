@@ -57,6 +57,7 @@ from mcp_audit.models import (
 )
 from mcp_audit.normalize import render_invisibles
 from mcp_audit.redaction import report_path
+from mcp_audit.review_discovery import server_identity
 from mcp_audit.taxonomy import (
     ANNOTATION_CONTRADICTION,
     ARTIFACT_VERIFY_FINDINGS,
@@ -370,7 +371,7 @@ class SarifGenerator:
                     "config_path": audit.server.config_path,
                     "source_label": audit.server.source_label,
                     "config_pointer": audit.server.config_pointer,
-                    "identity": f"{audit.server.client.value}:{audit.server.scope}:{audit.server.name}",
+                    "identity": server_identity(audit.server),
                 }
                 for audit, real in zip(display.audits, report.audits, strict=True)
                 if _artifact_uri(real.server.config_path) in uris

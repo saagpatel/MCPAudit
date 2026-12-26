@@ -443,6 +443,7 @@ mcp_audit/discovery/_entry.py
 mcp_audit/discovery/base.py
 mcp_audit/discovery/claude_code.py
 mcp_audit/discovery/claude_desktop.py
+mcp_audit/discovery/codex.py
 mcp_audit/discovery/cursor.py
 mcp_audit/discovery/vscode.py
 mcp_audit/discovery/windsurf.py

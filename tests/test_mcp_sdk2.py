@@ -52,7 +52,7 @@ async def test_audit_tool_result_preserves_structured_result_contract(
 ) -> None:
     monkeypatch.setattr(
         "mcp_audit.server.discover_all_configs",
-        lambda clients: [make_server_config(name="a")],
+        lambda *_: [make_server_config(name="a")],
     )
     result = await _build_mcp_server().call_tool("list_discovered_servers", {})
 
