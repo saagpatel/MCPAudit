@@ -75,6 +75,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `check --redact` no longer fails, and no longer changes `client`, `transport` or `scope`, when a server is
   named like one of those words, such as `claude_code` or `stdio`.
 
+## [4.1.1] - 2026-12-25
+
+MCPAudit 4.1.1 is 4.1.0 plus a security fix. Report fields and `schema_version` do not change.
+
+### Security
+
+- If an option MCPAudit did not know stood before the package in a start command, its value was
+  shown as the package source, even if it was a secret. This affected terminal, JSON and HTML
+  reports (also with `--redact`), extended SARIF, `watch` and the answers of `serve`. `pin` with
+  `--verify-artifacts` or `--download-artifacts` could also ask a package registry for it.
+- `discover` showed secrets in server URLs, and `discover --verbose` also those in arguments.
+- Tried with 2.0.0 to 4.1.0. Update, replace the secret if you shared such output, and create
+  saved reports again. The `args` field of JSON reports and pin files, and `discover --verbose`,
+  can still show the value of an option MCPAudit does not know as secret: look before you share.
+- If an unknown option leaves the package open, the finding says so and package checks skip it.
+  A Docker image literally named `image` or `run` gets no finding.
+
+### Release boundary details
+
+Release status: approved
+Publication decision: GO
+
+Release metadata for all three distributions, the Registry descriptor, Action
+examples, pre-commit example, and `docs/release-state.json` identify 4.1.1.
+Until publication completes, those source references are proposed release
+identities rather than proof that any public artifact or Registry entry exists.
+To go back to 4.1.0, install `mcp-audits==4.1.0`, or `mcp-audits[labs]==4.1.0` if
+labs is in the same environment. That also brings back the fault fixed here.
+
 ## [4.1.0] - 2026-12-25
 
 In MCPAudit 4.1.0 `pin`, `check` and `watch` say so when they cannot do what was asked, instead
@@ -3288,7 +3317,8 @@ real workstations; API surface may still shift before the `1.0.0` stable cut.
 - Risk score output with pass/warn/fail thresholds
 - `mcp-audit` CLI entry point
 
-[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v4.1.1...HEAD
+[4.1.1]: https://github.com/saagpatel/MCPAudit/compare/v4.1.0...v4.1.1
 [4.1.0]: https://github.com/saagpatel/MCPAudit/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...v4.0.0
 [3.0.0]: https://github.com/saagpatel/MCPAudit/compare/v2.12.0...v3.0.0

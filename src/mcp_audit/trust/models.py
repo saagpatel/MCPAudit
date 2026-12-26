@@ -7,13 +7,13 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 CARD_SCHEMA = "mcp-audit.trust-card/1"
-PIN_SCHEMA = "mcp-audit.trust-pin/1"
 
 TargetKind = Literal["registry", "npm", "pypi", "url"]
 CheckStatus = Literal["pass", "warn", "fail", "unknown", "info"]
 Severity = Literal["high", "medium", "low", "info"]
 Verdict = Literal["no_mismatches_observed", "review", "do_not_install", "incomplete"]
 ObservationMode = Literal["container", "outside", "none"]
+Proof = Literal["isolation", "running", "recording", "clean-up"]
 ObservationStatus = Literal["complete", "partial", "failed", "skipped"]
 
 
@@ -57,6 +57,9 @@ class Resolution(BaseModel):
 
     input: str
     kind: TargetKind
+    # Both from the checked target alone: the same in every run, whatever a registry answers.
+    target_sha256: str = ""
+    client_key: str = "server"
     server_name: str | None = None
     registry_listed: bool | None = None
     registry_status: str | None = None
@@ -92,7 +95,7 @@ class NetworkEvent(BaseModel):
 
     def label(self) -> str:
         if self.kind == "dns":
-            return f"DNS lookup {self.host}"
+            return f"DNS lookup {self.host or 'unknown'}"
         if self.kind == "udp":
             return "UDP datagram (destination not recorded)"
         host = self.sni or self.http_host or self.host or self.ip or "unknown"
@@ -105,13 +108,12 @@ class Phase(BaseModel):
 
     name: str
     tool: str | None = None
-    arguments: dict[str, object] | None = None
     is_error: bool | None = None
     error: str | None = None
     file_changes: list[FileChange] = Field(default_factory=list)
     file_changes_truncated: int = 0
     network: list[NetworkEvent] = Field(default_factory=list)
-    rewrites_checked: bool = True
+    rewrites_checked: bool = False
 
 
 class ToolSummary(BaseModel):
@@ -138,9 +140,16 @@ class Observation(BaseModel):
     server_info: dict[str, str] | None = None
     tools: list[ToolSummary] = Field(default_factory=list)
     tools_listed: bool = False
+    # The address was refused, before connecting or later. What was seen until then stays as evidence.
+    refused: bool = False
     prompts: list[str] = Field(default_factory=list)
     resources: int | None = None
     phases: list[Phase] = Field(default_factory=list)
+    # What had to be confirmed: "" once it was, else what was wrong. Absent means never confirmed.
+    proof: dict[Proof, str] = Field(default_factory=dict)
+    # What keeps this from being a whole observation. Only verdict.settle() writes it, and every
+    # reassuring sentence, rule and verdict depends on it being empty.
+    missing: list[str] = Field(default_factory=list)
     synthetic_env: list[str] = Field(default_factory=list)
     sandbox: list[str] = Field(default_factory=list)
     limits: list[str] = Field(default_factory=list)
@@ -170,22 +179,28 @@ class VerdictCard(BaseModel):
     verdict: Verdict
     headline: str
     suggestions: list[Suggestion] = Field(default_factory=list)
+    # The surface_sha256 of the pin that this run made, if any.
+    pin_surface_sha256: str | None = None
 
     model_config = {"populate_by_name": True}
 
 
 class PinnedTool(BaseModel):
     name: str
+    name_sha256: str
     description: str | None = None
     description_sha256: str
     input_schema_sha256: str
+    other_sha256: str
     annotations: dict[str, bool | None] = Field(default_factory=dict)
 
 
 class TrustPin(BaseModel):
-    schema_: str = Field(default=PIN_SCHEMA, alias="schema")
+    schema_: Literal["mcp-audit.trust-pin/2"] = Field(default="mcp-audit.trust-pin/2", alias="schema")
     created_at: str
     target: str
+    # Texts are for reading only and can be hidden; pins are compared by these digests.
+    target_sha256: str
     server_name: str | None = None
     package: str | None = None
     version: str | None = None
