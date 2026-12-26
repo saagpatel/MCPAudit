@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import json
+from hashlib import sha256
 from typing import Literal
 
-from pydantic import BaseModel, Field
-
-CARD_SCHEMA = "mcp-audit.trust-card/1"
+from pydantic import BaseModel, Field, model_validator
 
 TargetKind = Literal["registry", "npm", "pypi", "url"]
 CheckStatus = Literal["pass", "warn", "fail", "unknown", "info"]
@@ -79,6 +79,7 @@ class FileChange(BaseModel):
     # A directory whose entries changed again with no lasting child change:
     # temporary or lock files were created and removed during the phase.
     entries_only: bool = False
+    link: bool = False
 
 
 class NetworkEvent(BaseModel):
@@ -111,9 +112,11 @@ class Phase(BaseModel):
     is_error: bool | None = None
     error: str | None = None
     file_changes: list[FileChange] = Field(default_factory=list)
+    # Beyond the recorder's limit, or, on a finished card, also left out after everything was judged.
     file_changes_truncated: int = 0
     network: list[NetworkEvent] = Field(default_factory=list)
     rewrites_checked: bool = False
+    gaps: list[str] = Field(default_factory=list)  # What could not be read; the rest stays.
 
 
 class ToolSummary(BaseModel):
@@ -170,7 +173,7 @@ class Suggestion(BaseModel):
 
 
 class VerdictCard(BaseModel):
-    schema_: str = Field(default=CARD_SCHEMA, alias="schema")
+    schema_: Literal["mcp-audit.trust-card/2"] = Field(default="mcp-audit.trust-card/2", alias="schema")
     generated_at: str
     mcp_audit_version: str
     target: Resolution
@@ -185,6 +188,15 @@ class VerdictCard(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class PinnedHints(BaseModel):
+    """What a tool declares about itself. Each one is required, so that no change can go unseen."""
+
+    readOnlyHint: bool | None  # noqa: N815 - the names of the protocol
+    destructiveHint: bool | None  # noqa: N815
+    idempotentHint: bool | None  # noqa: N815
+    openWorldHint: bool | None  # noqa: N815
+
+
 class PinnedTool(BaseModel):
     name: str
     name_sha256: str
@@ -192,7 +204,12 @@ class PinnedTool(BaseModel):
     description_sha256: str
     input_schema_sha256: str
     other_sha256: str
-    annotations: dict[str, bool | None] = Field(default_factory=dict)
+    annotations: PinnedHints
+
+
+def surface_digest(tools: list[PinnedTool]) -> str:
+    surface = [tool.model_dump(exclude={"name", "description"}) for tool in tools]
+    return sha256(json.dumps(surface, sort_keys=True).encode()).hexdigest()
 
 
 class TrustPin(BaseModel):
@@ -209,3 +226,11 @@ class TrustPin(BaseModel):
     tools: list[PinnedTool]
 
     model_config = {"populate_by_name": True}
+
+    @model_validator(mode="after")
+    def _is_sound(self) -> TrustPin:
+        if len({tool.name_sha256 for tool in self.tools}) < len(self.tools):
+            raise ValueError("a tool is listed twice")
+        if surface_digest(self.tools) != self.surface_sha256:
+            raise ValueError("the digest does not match the tools")
+        return self

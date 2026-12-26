@@ -7,17 +7,19 @@ synthetic inputs only; tool results are never resolved, stored, or forwarded.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, cast
 
 import anyio
 from mcp import Client, MCPError
 from mcp.client.stdio import StdioServerParameters
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import CONNECTION_CLOSED, Implementation
+from mcp.types import CONNECTION_CLOSED, METHOD_NOT_FOUND, Implementation, ListToolsResult
 from mcp.types import Tool as SdkTool
 
 from mcp_audit import __version__
@@ -29,7 +31,7 @@ from mcp_audit.protocol import ProtocolCapture, observe_session, observe_transpo
 from mcp_audit.stdio_transport import bounded_stdio_client
 from mcp_audit.trust.models import Observation, Phase, ToolSummary
 from mcp_audit.trust.public_http import PublicOnlyTransport
-from mcp_audit.trust.sandbox import PhaseRecord, SandboxError
+from mcp_audit.trust.sandbox import PhaseRecord, SandboxError, Unrecorded
 from mcp_audit.trust.shown import shown, shown_name
 
 CLIENT_INFO = Implementation(name="mcp-audit-trust", version=__version__)
@@ -51,8 +53,8 @@ _COMBINATORS = ("$ref", "allOf", "anyOf", "oneOf", "not", "if")
 Snapshot = Callable[[], Awaitable["PhaseRecord"]]
 
 
-class DuplicateToolName(Exception):
-    """Two tools of one name: neither a call, a rule nor a pin could tell them apart."""
+class UnsoundList(Exception):
+    """A list of tools with one name twice, or one that changed: no call, rule or pin can rest on it."""
 
 
 class _Unsynthesizable(Exception):
@@ -206,24 +208,55 @@ async def _list_all(
     raise RuntimeError(f"{attr} listing exceeded {MAX_PAGES} pages")
 
 
+async def _tools(client: Client, **asked: Any) -> ListToolsResult:
+    """One page of tools. A server that declares no tools and doesn't know the question has none."""
+    try:
+        return await client.list_tools(**asked)
+    except MCPError as exc:
+        # The SDK's text for an HTTP 404, which can also mean that nothing answers there any more.
+        gone = exc.message == "Not Found"
+        if client.server_capabilities.tools is None and exc.code == METHOD_NOT_FOUND and not gone:
+            return ListToolsResult(tools=[])
+        raise
+
+
+def _whole(tool: ToolInfo) -> str:
+    """A definition as text, because Python takes true and 1 for the same."""
+    return json.dumps(tool.model_dump(mode="json"), sort_keys=True)
+
+
+async def _listed(
+    client: Client, observation: Observation, earlier: list[ToolInfo], **asked: Any
+) -> list[ToolInfo]:
+    """The whole list of tools. Evidence at once: calls, rules and pins wait until the list is sound."""
+    known = {_whole(tool) for tool in earlier}
+    listed: list[ToolInfo] = []
+
+    def arrived(page: list[Any]) -> None:
+        infos = [convert_tool(tool) for tool in page]
+        listed.extend(infos)
+        observation.tools.extend(summarize_tool(info) for info in infos if _whole(info) not in known)
+
+    await _list_all(partial(_tools, client, **asked), "tools", arrived)
+    if len({tool.name for tool in listed}) < len(listed):
+        observation.limits.append("The server lists a tool name twice, so no tool was called.")
+        raise UnsoundList
+    return listed
+
+
+def _as_text(tools: list[SdkTool]) -> str:
+    """Whole definitions as JSON, because Python takes true and 1 for the same."""
+    ordered = sorted(tools, key=lambda tool: tool.name)
+    return json.dumps([tool.model_dump(mode="json", by_alias=True) for tool in ordered], sort_keys=True)
+
+
 async def _inspect(client: Client, observation: Observation, tools: list[ToolInfo]) -> None:
     """Fill the caller's list, so that a failure after the listing doesn't lose the tools."""
     session = observe_session(client)
     observation.protocol_version = session.negotiated_version
     observation.protocol_era = session.era
     observation.server_info = session.server_info
-    listed: list[ToolInfo] = []
-
-    def arrived(page: list[Any]) -> None:
-        # Evidence at once, whatever follows. Calls, rules and pins wait until the list is sound.
-        infos = [convert_tool(tool) for tool in page]
-        listed.extend(infos)
-        observation.tools.extend(summarize_tool(info) for info in infos)
-
-    await _list_all(client.list_tools, "tools", arrived)
-    if len({tool.name for tool in listed}) < len(listed):
-        observation.limits.append("The server lists a tool name twice, so no tool was called.")
-        raise DuplicateToolName
+    listed = await _listed(client, observation, [])
     tools.extend(listed)
     observation.tools_listed = True
     capabilities = client.server_capabilities
@@ -244,21 +277,35 @@ async def _inspect(client: Client, observation: Observation, tools: list[ToolInf
 
 async def _record(observation: Observation, phase: Phase, snapshot: Snapshot, settle: float) -> None:
     await anyio.sleep(settle)
-    record = await snapshot()
-    phase.file_changes, phase.file_changes_truncated = record.changes, record.truncated
-    phase.network, phase.rewrites_checked = record.network, record.rewrites_checked
+    try:
+        record = await snapshot()
+    except Unrecorded as exc:
+        exc.record.fill(phase)
+        observation.phases.append(phase)
+        raise
+    record.fill(phase)
     observation.phases.append(phase)
 
 
 @asynccontextmanager
 async def _checked(
-    transport: AbstractAsyncContextManager[Any], after_start: Callable[[], Awaitable[None]] | None
+    transport: AbstractAsyncContextManager[Any],
+    after_start: Callable[[], Awaitable[None]] | None,
+    on_failure: Callable[[], Awaitable[None]] | None,
 ) -> AsyncIterator[Any]:
-    """The started server's transport, once after_start is through; the handshake comes later."""
+    """The started server's transport, once after_start is through; the handshake comes later.
+
+    on_failure runs before the transport closes, because closing it also ends the server.
+    """
     async with transport as streams:
         if after_start is not None:
             await after_start()
-        yield streams
+        try:
+            yield streams
+        except BaseException:
+            if on_failure is not None:
+                await on_failure()
+            raise
 
 
 async def observe_stdio(
@@ -268,6 +315,7 @@ async def observe_stdio(
     observation: Observation,
     after_start: Callable[[], Awaitable[None]] | None = None,
     before_end: Callable[[], Awaitable[None]] | None = None,
+    on_failure: Callable[[], Awaitable[None]] | None = None,
 ) -> list[ToolInfo]:
     """Run one session: startup, listing, read-only-safe calls. Phases attribute effects in time."""
     capture = ProtocolCapture(ProtocolObservation())
@@ -277,7 +325,7 @@ async def observe_stdio(
         budget = plan.startup_timeout + plan.max_calls * (plan.call_timeout + plan.settle_seconds + 5) + 30
         try:
             with anyio.fail_after(budget):
-                transport = _checked(bounded_stdio_client(params, errlog=errlog), after_start)
+                transport = _checked(bounded_stdio_client(params, errlog=errlog), after_start, on_failure)
                 async with Client(observe_transport(transport, capture), client_info=CLIENT_INFO) as client:
                     with anyio.fail_after(plan.startup_timeout):
                         await _inspect(client, observation, tools)
@@ -292,6 +340,8 @@ async def observe_stdio(
             if not observation.phases:
                 try:
                     await _record(observation, Phase(name="startup", error=observation.error), snapshot, 0)
+                except Unrecorded:
+                    pass  # The gaps are on the phase.
                 except Exception as record_error:  # noqa: BLE001 - the session error already explains it
                     known = isinstance(record_error, SandboxError)
                     reason = str(record_error) if known else type(record_error).__name__
@@ -376,11 +426,17 @@ async def observe_remote(
                 ) as client,
             ):
                 await _inspect(client, observation, tools)
-                await client.list_tools(cache_mode="bypass")
+                last = await _listed(client, observation, tools, cache_mode="bypass")
+                if set(map(_whole, last)) != set(map(_whole, tools)):
+                    observation.proof["running"] = "The list of tools changed during the run."
+                    raise UnsoundList
                 observation.proof["running"] = ""  # The session was still open at the end.
         observation.status = "partial" if observation.status == "partial" else "complete"
     except Exception as exc:  # noqa: BLE001 - recorded on the card
         leaves = _leaves(exc)
+        if any(isinstance(leaf, UnsoundList) for leaf in leaves):
+            observation.tools_listed = False
+            tools.clear()
         codes = sorted({str(code) for e in leaves if isinstance(code := _status_code(e), int)})
         observation.status = "partial" if observation.tools_listed else "failed"
         observation.error = (
