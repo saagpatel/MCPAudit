@@ -493,6 +493,7 @@ mcp_audit/sightings.py
 mcp_audit/skillscan.py
 mcp_audit/skillscan_cli.py
 mcp_audit/skillscan_models.py
+mcp_audit/source_merge.py
 mcp_audit/source_models.py
 mcp_audit/ssrf.py
 mcp_audit/stdio_transport.py

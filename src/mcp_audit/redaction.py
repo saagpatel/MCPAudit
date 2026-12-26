@@ -1923,7 +1923,7 @@ def _redact_config_pointer(pointer: str) -> str:
 
 
 def _compile_alias_pattern(name_aliases: dict[str, str]) -> re.Pattern[str] | None:
-    """Build a single word-boundary alternation over the server names to alias.
+    """Build a single whole-name alternation over the server names to alias.
 
     Longest names first so a name that is a prefix of another (``git`` vs
     ``github-mcp``) can't shadow the longer match. A single ``re.sub`` pass with
@@ -1933,7 +1933,8 @@ def _compile_alias_pattern(name_aliases: dict[str, str]) -> re.Pattern[str] | No
     if not names:
         return None
     ordered = sorted(set(names), key=len, reverse=True)
-    return re.compile(r"\b(" + "|".join(re.escape(n) for n in ordered) + r")\b")
+    # Not \b: a scoped name such as @scope/pkg starts with a character that is no word character.
+    return re.compile(r"(?<!\w)(" + "|".join(re.escape(n) for n in ordered) + r")(?!\w)")
 
 
 def _scrub_identifier_text(
@@ -1987,6 +1988,8 @@ def _walk_identifiers(
         scrubbed = {
             key: _scrub_config_pointer(item, hostname, name_aliases, alias_pattern)
             if key == "config_pointer" and isinstance(item, str)
+            else item
+            if key == "kind"  # a fixed word, even when a server has the same name
             else _walk_identifiers(item, hostname, name_aliases, alias_pattern)
             for key, item in value.items()
         }
