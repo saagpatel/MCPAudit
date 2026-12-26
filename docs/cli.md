@@ -97,7 +97,7 @@ decides what happens next:
   be printed safely on one line.
   For example, bare `scan` suggests
   `mcp-audit check --include-discovered --connect-all` (which tries to start or
-  contact every workstation server, but no project server), and `scan --json PATH`
+  contact every workstation server, but no project server and no Codex server), and `scan --json PATH`
   suggests a command using `--output-json PATH`. An unsupported `--clients`
   spelling gets no replacement, because any runnable suggestion would widen the
   client selection.

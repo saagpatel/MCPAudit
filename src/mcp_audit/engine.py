@@ -71,6 +71,21 @@ from mcp_audit.text_limits import MAX_FIELD_BYTES, bounded_text
 logger = logging.getLogger(__name__)
 
 
+# Clients whose servers need an explicit choice before a scan connects to them.
+OPT_IN_CONNECT_CLIENTS = frozenset({ClientType.CODEX})
+
+
+def connect_refusal(server: ServerConfig) -> str | None:
+    """Why this server is never started, even when it is chosen by name."""
+    if server.enabled is False:
+        return "it is switched off in its source, or its switch cannot be read. Switch it on there first."
+    if server.launch_blocker == "cwd":
+        return "its source sets a working folder (cwd), which MCPAudit does not apply."
+    if server.launch_blocker == "unread_file":
+        return "a Codex file that is not read here can switch it off. No option overrides this."
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class ScanOptions:
     """Configuration for one :func:`run_scan` invocation.
@@ -83,6 +98,7 @@ class ScanOptions:
     # Scan shape
     skip_connect: bool = False
     connect_project_configs: bool = False
+    connect_sources: bool = False  # also connect Codex and extension servers
     config_only: bool = False
     clients: list[ClientType] | None = None
     timeout: int = 10
@@ -682,7 +698,19 @@ async def _analyze_server(context: _ScanContext, idx: int, srv: ServerConfig) ->
     project_skipped = (
         srv.scope == "project" or srv.project_path is not None
     ) and not opts.connect_project_configs
-    skip_connect = opts.skip_connect or project_skipped
+    # Servers from sources added after the first five are reviewed statically
+    # unless the caller chose to connect to them. Some are never started.
+    not_connected = connect_refusal(srv)
+    if not_connected is None and srv.client in OPT_IN_CONNECT_CLIENTS and not opts.connect_sources:
+        not_connected = "its source is not connected by default. Use --connect-sources to opt in."
+    skip_connect = opts.skip_connect or project_skipped or not_connected is not None
+    if not_connected and not opts.skip_connect and not project_skipped:
+        warn(
+            "source_not_connected",
+            f"Server '{redact_text(srv.name)}' ({srv.client.value}) not connected: {not_connected}",
+            check="connection",
+            servers=[srv.name],
+        )
     if project_skipped:
         launch = (
             shlex.join(cast(list[str], redact_data([srv.command, *srv.args])))

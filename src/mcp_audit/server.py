@@ -15,6 +15,7 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel
 from rich.console import Console
 
+from mcp_audit.confighealth import rejected_config_warnings
 from mcp_audit.discovery import ConfigParseError, discover_all_configs
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import AuditReport, ScanWarning, ServerConfig
@@ -94,6 +95,7 @@ async def _scan(
     options: ScanOptions,
     *,
     servers: list[ServerConfig] | None = None,
+    parse_errors: list[ConfigParseError] | None = None,
     static_note: str | None = None,
 ) -> AuditReport:
     """Run the scan engine with the user's override file loaded.
@@ -105,7 +107,7 @@ async def _scan(
     from mcp_audit.overrides import OverrideApplier, load_override_config
 
     applier = OverrideApplier(load_override_config())
-    report = await run_scan(options, servers=servers, override_applier=applier)
+    report = await run_scan(options, servers=servers, parse_errors=parse_errors, override_applier=applier)
     if options.skip_connect and static_note is not None:
         warning = ScanWarning(
             code="static_result",
@@ -124,6 +126,11 @@ async def _scan(
     return report
 
 
+def _warnings(report: AuditReport) -> list[ScanWarning]:
+    """Scan warnings, and one for each file or entry that was rejected and so is not in the result."""
+    return [*report.warnings, *rejected_config_warnings(report)]
+
+
 def _findings_payload(report: AuditReport, findings: list[dict[str, Any]]) -> str:
     """Wrap a findings list with the scan's coverage warnings.
 
@@ -132,7 +139,7 @@ def _findings_payload(report: AuditReport, findings: list[dict[str, Any]]) -> st
     warning naming the missing baseline/credential and its remediation).
     """
     return json.dumps(
-        {"findings": findings, "warnings": [w.model_dump() for w in report.warnings]},
+        {"findings": findings, "warnings": [w.model_dump() for w in _warnings(report)]},
         indent=2,
     )
 
@@ -144,7 +151,7 @@ class _ListToolPayload(BaseModel):
 
 def _list_payload(report: AuditReport, entries: list[dict[str, object]]) -> CallToolResult:
     """Keep the legacy JSON list and expose warnings even when that list is empty."""
-    payload = _ListToolPayload(result=json.dumps(entries, indent=2), warnings=report.warnings)
+    payload = _ListToolPayload(result=json.dumps(entries, indent=2), warnings=_warnings(report))
     return CallToolResult(
         content=[
             TextContent(type="text", text=payload.result),
@@ -218,10 +225,12 @@ def _build_mcp_server() -> Any:
         """
         parse_errors: list[ConfigParseError] = []
         servers = discover_all_configs(None, parse_errors)
-        if parse_errors:
+        # Another server's rejected entry is a warning; it does not make this name uncertain.
+        unclear = [error for error in parse_errors if error.concerns(name)]
+        if unclear:
             raise ToolError(
                 f"Cannot resolve server '{name}': discovery is incomplete "
-                f"({len(parse_errors)} config parse error(s))"
+                f"({len(unclear)} config parse error(s))"
             )
 
         matches = [server for server in servers if server.name == name]
@@ -235,11 +244,12 @@ def _build_mcp_server() -> Any:
         report = await _scan(
             ScanOptions(skip_connect=not connect, pin_check=True),
             servers=[matches[0]],
+            parse_errors=parse_errors,
             static_note="Tool metadata and pin drift checks that need a live tool listing are omitted.",
         )
         report = report.redacted()
         payload = report.audits[0].model_dump(mode="json")
-        payload["warnings"] = [warning.model_dump() for warning in report.warnings]
+        payload["warnings"] = [warning.model_dump() for warning in _warnings(report)]
         return json.dumps(payload, indent=2)
 
     @app.tool()  # type: ignore[untyped-decorator]
@@ -549,8 +559,11 @@ def _build_mcp_server() -> Any:
 
         Warnings are in structuredContent.warnings and a second text block alongside the list.
         """
-        servers = discover_all_configs(None)
-        report = (await run_scan(ScanOptions(skip_connect=True), servers=servers)).redacted()
+        errors: list[ConfigParseError] = []
+        servers = discover_all_configs(None, errors)
+        report = (
+            await run_scan(ScanOptions(skip_connect=True), servers=servers, parse_errors=errors)
+        ).redacted()
         return _list_payload(
             report,
             [

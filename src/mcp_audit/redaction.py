@@ -124,6 +124,7 @@ _ARGV_RISK = re.compile(
 # Field-report identifier scrubbing (opt-in, separate from credential redaction).
 _UNIX_HOME = re.compile(r"(/(?:Users|home)/)[^/\s:\"']+")
 _WIN_HOME = re.compile(r"([A-Za-z]:\\Users\\)[^\\/\s:\"']+")
+_CODEX_PROFILE = re.compile(r"([/\\])[^/\\]+(\.config\.toml)")
 _HOST_PLACEHOLDER = "<redacted-host>"
 
 
@@ -1944,6 +1945,7 @@ def _scrub_identifier_text(
         value = value.replace(hostname, _HOST_PLACEHOLDER)
     value = _UNIX_HOME.sub(r"\1<redacted>", value)
     value = _WIN_HOME.sub(r"\1<redacted>", value)
+    value = _CODEX_PROFILE.sub(r"\1<redacted>\2", value)
     if alias_pattern is not None and name_aliases is not None:
         aliases = name_aliases
         value = alias_pattern.sub(lambda m: aliases[m.group(0)], value)

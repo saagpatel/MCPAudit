@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `inspect`, `check` and `checkup` now read Codex servers unless `--config` names one file: from
+  `config.toml` and its `*.config.toml` profile files in `CODEX_HOME` or `~/.codex`. A profile is
+  read over the main file, as Codex does it; its servers are marked as not always on and named
+  `...@PROFILE`. A server that is switched off is never started; a switch or main file that cannot
+  be read counts as off. A server that sets `cwd` is never started either. `--connect-all` connects
+  to Codex servers only with the new `--connect-sources`; `--connect --server ID` can start one enabled
+  server by name. Files, folders and entries that are left
+  out are reported. A project's `.codex/config.toml` and the files in `/etc/codex` are not read; if
+  one is there, even in a folder that cannot be opened, it is named and no Codex server is started,
+  and the same holds when a Codex file sets `project_root_markers`. `scan`, `watch`, `discover` and
+  the MCP server do not read Codex, and `discover` and `watch` refuse `--client codex`.
+  `inspect --json` servers gain `always_on`, `profile` and `enabled`. A name field such as
+  `bearer_token_env_var` shows a name only when it looks like a variable name. `--redact` hides profile
+  names. See `docs/SOURCES.md`.
+- `pin --stale` and `pin --clear-stale` also count the server names that Codex lists. They stop,
+  and change no pin, when a Codex file cannot be read in full or a file that Codex can use is not
+  read here.
+
+### Changed
+
+- **Policy results can change on upgrade.** If Codex is installed and you change nothing, `inspect`,
+  `check` and `checkup` now also list its servers, switched-off ones and profile entries included.
+  They count for every rule that looks at each server: `allow_servers`, `require.pins`, `max_risk`,
+  `deny.permissions` and every `fail_on` rule, `fail_on.config_health`, `fail_on.coverage` and the fleet
+  rules `fail_on.trifecta` and `fail_on.shadowing` among them. So scores, findings and exit codes can
+  change, and a policy with `allow_servers` can newly fail. Nothing of Codex is started. `pin --stale`
+  and `--clear-stale` can newly stop with exit code 1 if a Codex file cannot be read. To keep the
+  earlier set, name the clients: `--client claude_code --client claude_desktop --client cursor
+  --client vscode --client windsurf`.
+- `check --connect --server ID` is now blocked only by a diagnostic for that server or for a whole
+  file of its own client. Another client's broken file no longer blocks it.
+- The serve tools `check_server`, `list_discovered_servers`, `get_high_risk_servers` and `get_*_findings`
+  warn about config files and entries that were rejected (`config_not_audited`). A rejected entry is
+  named; repeated keys are only counted. `check_server` and `check --connect --server ID` no longer
+  fail because of a rejected entry of another server; a diagnostic for that server or for a whole
+  file still stops them.
+
+### Fixed
+
+- `check --redact` no longer fails, and no longer changes `client`, `transport` or `scope`, when a server is
+  named like one of those words, such as `claude_code` or `stdio`.
+
 ## [4.1.1] - 2026-12-25
 
 MCPAudit 4.1.1 is 4.1.0 plus a security fix. Report fields and `schema_version` do not change.

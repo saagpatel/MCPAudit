@@ -443,6 +443,7 @@ mcp_audit/discovery/_entry.py
 mcp_audit/discovery/base.py
 mcp_audit/discovery/claude_code.py
 mcp_audit/discovery/claude_desktop.py
+mcp_audit/discovery/codex.py
 mcp_audit/discovery/cursor.py
 mcp_audit/discovery/vscode.py
 mcp_audit/discovery/windsurf.py
@@ -500,6 +501,10 @@ mcp_audit/text_limits.py
 mcp_audit/trifecta.py
 mcp_audit/trust/__init__.py
 mcp_audit/trust/cli.py
+mcp_audit/trust/diff.py
+mcp_audit/trust/diff_cli.py
+mcp_audit/trust/diff_render.py
+mcp_audit/trust/diff_run.py
 mcp_audit/trust/local.py
 mcp_audit/trust/models.py
 mcp_audit/trust/public_http.py

@@ -17,7 +17,7 @@ from rich.console import Console
 
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.checkup import generate_card, load_previous, sticker
-from mcp_audit.engine import ScanOptions, run_scan
+from mcp_audit.engine import OPT_IN_CONNECT_CLIENTS, ScanOptions, connect_refusal, run_scan
 from mcp_audit.models import ClientType, ScanWarning
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
 from mcp_audit.redaction import one_line_error, one_line_path, report_path
@@ -192,6 +192,11 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
             is_flag=True,
             help="Include project-scope servers in --connect-all; --connect selects one identity.",
         ),
+        click.option(
+            "--connect-sources",
+            is_flag=True,
+            help="Also connect to Codex servers with --connect-all.",
+        ),
         click.option("--skip-connect", is_flag=True, hidden=True),
         click.option("--config-only", is_flag=True, hidden=True),
         click.option("--verbose", is_flag=True, help="Show per-tool permission details."),
@@ -210,7 +215,7 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
 def _print_sources(out: Console, paths: list[tuple[str, str]]) -> None:
     for path, status in paths:
         out.print(terminal_safe(f"{status}: {report_path(path)}"))
-    out.print("Unsupported source: Codex (no adapter). No recursive search or config includes.")
+    out.print("No recursive search or config includes.")
     out.print("Project and workstation entries are listed separately; no client precedence is inferred.")
 
 
@@ -221,7 +226,9 @@ def _print_sources(out: Console, paths: list[tuple[str, str]]) -> None:
 @click.option(
     "--connect-all", is_flag=True, help="Connect to the reviewed fleet; project servers require opt-in."
 )
-@click.option("--server", "server_id", metavar="CLIENT:SCOPE:NAME", help="Exact identity from inspect.")
+@click.option(
+    "--server", "server_id", metavar="CLIENT:SCOPE:NAME[@PROFILE]", help="Exact identity from inspect."
+)
 @click.option("--scan-compatible-sources", is_flag=True, hidden=True)
 @click.option("--json", "json_stdout", is_flag=True, help="Emit only AuditReport JSON on stdout.")
 @click.option("--output-json", type=click.Path(path_type=Path), help="Write AuditReport JSON to FILE.")
@@ -322,6 +329,7 @@ def check(
     timeout: int,
     max_concurrency: int,
     connect_project_configs: bool,
+    connect_sources: bool,
     skip_connect: bool,
     config_only: bool,
     verbose: bool,
@@ -334,6 +342,8 @@ def check(
     connecting = connect or connect_all
     if connect_project_configs and not connecting:
         raise click.UsageError("--connect-project-configs requires --connect or --connect-all.")
+    if connect_sources and not connecting:
+        raise click.UsageError("--connect-sources requires --connect or --connect-all.")
     if skip_connect and connecting:
         raise click.UsageError("--skip-connect cannot be combined with --connect or --connect-all.")
     if scan_compatible_sources and (
@@ -347,6 +357,8 @@ def check(
             "--scan-compatible-sources requires --include-discovered and cannot be combined with "
             "--config, --project, --config-only, --connect or --connect-all."
         )
+    if scan_compatible_sources and OPT_IN_CONNECT_CLIENTS.intersection(clients):
+        raise click.UsageError("--scan-compatible-sources reads only the clients that scan reads.")
     if config_only and (config is None or include_discovered):
         raise click.UsageError(
             "--config-only requires --config and cannot be combined with --include-discovered."
@@ -478,10 +490,19 @@ def check(
         servers = sources.servers
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
-            if len(selected) != 1 or sources.errors:
+            # Another client's broken file, or another server's rejected entry, does not concern this one.
+            if len(selected) != 1 or any(
+                error.client == selected[0].client and error.concerns(selected[0].name)
+                for error in sources.errors
+            ):
                 raise ValueError(
-                    "Selection must match exactly one server with no config diagnostics. Use inspect."
+                    "Selection must match exactly one server with no config diagnostics for it or for a "
+                    "whole file of its client. Use inspect."
                 )
+            refusal = connect_refusal(selected[0])
+            if refusal:
+                unread = [w.message for w in sources.warnings if w.code == "codex_config_not_read"]
+                raise ValueError(" ".join([f"Cannot connect to {server_id}: {refusal}", *unread]))
             servers = selected
             out.print(
                 terminal_safe(f"Connecting to {server_id} from {one_line_path(servers[0].config_path)}.")
@@ -532,6 +553,7 @@ def check(
             max_surface_bytes=max_surface_bytes,
             sdk_stdio_fallback=sdk_stdio_fallback,
             connect_project_configs=connecting and (connect or connect_project_configs),
+            connect_sources=connecting and (connect or connect_sources),
             config_only=config is not None and not include_discovered,
             inject_check=inject_check or (card is not None and connecting),
             trifecta_check=trifecta_check or (card is not None and connecting),
@@ -548,6 +570,9 @@ def check(
         stage = "scan"
         report = anyio.run(operation)
         report.warnings.extend(sources.warnings)
+        config_health = report.coverage.get("config_health")
+        if sources.warnings and config_health and config_health.state == "complete":
+            config_health.state, config_health.reason = "partial", "a config file was not read"
         if not any(status.startswith("checked:") for _, status in sources.paths):
             report.warnings.append(
                 ScanWarning(
@@ -730,6 +755,9 @@ def inspect(
                     "identity": server_identity(server),
                     "source": server.source_label,
                     "config_path": report_path(server.config_path),
+                    "always_on": server.profile is None,
+                    "profile": server.profile,
+                    "enabled": server.enabled,
                 }
                 for server in sources.servers
             ],
@@ -770,10 +798,15 @@ def inspect(
     if sources.errors:
         out.print("PARTIAL: config diagnostics or skipped sources reduce coverage.")
     for server in sources.servers:
+        notes = ""
+        if server.profile:
+            notes += f" | not always on (profile {server.profile})"
+        if server.enabled is False:
+            notes += " | disabled"
         out.print(
             terminal_safe(
                 f"{server_identity(server)} | source: {server.source_label} | "
-                f"{report_path(server.config_path)}"
+                f"{report_path(server.config_path)}{notes}"
             )
         )
         if details:

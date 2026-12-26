@@ -1085,10 +1085,42 @@ def _status_verification(signing: dict[str, object]) -> str:
     return label
 
 
+def _source_pin_names(config_only: bool) -> set[str]:
+    """Names of servers that only `check` reads. Pin connects to none of them, so a pin of one is not stale.
+
+    Stops, like an unread client config, when one of those sources cannot be read in full. Codex can also
+    use files that are not read here; those make the list incomplete, so they stop it as well.
+    """
+    from mcp_audit.discovery import _SOURCE_DISCOVERERS
+    from mcp_audit.review_discovery import review_sources
+
+    if config_only:
+        return set()
+    found = review_sources(None, True, None, tuple(_SOURCE_DISCOVERERS))
+    problems = [
+        f"{one_line(report_path(e.path))}: {e.reason}"
+        for e in found.errors
+        if e.finding_type != "malformed_server_entry" and may_hide_servers(e.finding_type, e.reason)
+    ]
+    problems += [
+        one_line(redact_text(w.message.split(" To go on")[0]))
+        + (
+            " To go on, remove that setting."
+            if "project_root_markers" in w.message
+            else " To go on, move or change that file, or run pin from another folder."
+        )
+        for w in found.warnings
+        if w.code == "codex_config_not_read"
+    ]
+    _refuse_unread(problems)
+    rejected = {e.server_name for e in found.errors if e.finding_type == "malformed_server_entry"}
+    return {server.name for server in found.servers} | {name for name in rejected if name is not None}
+
+
 def _configured_pin_server_names(extra_config: str | None, config_only: bool) -> set[str]:
-    """Every server name the configs mention, rejected entries included."""
+    """Every server name the configs mention, rejected entries included, and the names other sources list."""
     servers, _, rejected = _read_configs(extra_config, config_only)
-    return {server.name for server in servers} | rejected
+    return {server.name for server in servers} | rejected | _source_pin_names(config_only)
 
 
 def _echo_stale(store: PinStore, stale: list[StalePinStatus], *, removed: bool = False) -> None:

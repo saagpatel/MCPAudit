@@ -28,12 +28,14 @@ only what the configuration and available static evidence support.
 
 ## Connected inspection
 
-`check --connect --server CLIENT:SCOPE:NAME` requires one unambiguous identity.
+`check --connect --server CLIENT:SCOPE:NAME` requires one unambiguous identity;
+a Codex profile entry ends in `@PROFILE`.
 It may start a local process or contact a configured endpoint to list server
 capabilities. `check --connect-all` connects to the reviewed fleet and conflicts
 with `--connect` and `--server`. It skips project servers unless
-`--connect-project-configs` is supplied; a project server you name with
-`--connect --server` is connected without that flag. `--config FILE` limits the sources to
+`--connect-project-configs` is supplied, and Codex servers unless `--connect-sources` is supplied; a
+project server you name with `--connect --server` is connected without the first flag. See
+[Sources](SOURCES.md). `--config FILE` limits the sources to
 that file unless `--include-discovered` is requested. `--max-concurrency` bounds
 simultaneous sessions; `--timeout` applies per session and excludes queue wait.
 Fleet canary requires an explicit file without discovery.
