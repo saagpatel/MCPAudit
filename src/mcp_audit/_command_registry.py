@@ -27,7 +27,8 @@ PROOF_INSTALL_NOTICE = (
 
 
 # They read configs of the home and the working directory and may write a report over a file.
-_NEED_BOTH_PLACES = {"check", "checkup", "inspect", "scan", "watch"}
+# trust isn't offered yet; it hides the home's path and writes below the working directory.
+_NEED_BOTH_PLACES = {"check", "checkup", "inspect", "scan", "trust", "watch"}
 
 
 def _lost_place() -> str | None:

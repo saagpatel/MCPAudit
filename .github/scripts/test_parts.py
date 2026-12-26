@@ -20,24 +20,33 @@ ROOT = Path(__file__).resolve().parents[2]
 CONNECTOR = "tests/test_connector.py"
 POSTGRES = "research/test_proofos_postgres.py"
 FIRST_PART_SECONDS = 90
-# Seconds of the slowest files on GitHub's machines with Python 3.12. They only balance the parts: a
-# file that is missing here still runs, and a stale number only makes one part longer than the others.
+# Seconds of the slowest files on GitHub's machines, the mean of all four Python versions, without
+# coverage except on 3.14. They only balance the parts: a file that is missing here still runs, and a
+# stale number only makes one part longer than the others.
 SECONDS = {
-    "tests/redteam/test_redaction_boundaries.py": 350,
-    "tests/test_redaction.py": 80,
+    "tests/redteam/test_redaction_boundaries.py": 107,
     "tests/test_authorization_probe.py": 68,
-    "tests/test_perf_algorithms.py": 65,
-    "tests/test_release_tooling.py": 43,
-    "tests/test_release_supply.py": 35,
-    "tests/proof/test_proof_before_action.py": 27,
-    "tests/test_redaction_perf.py": 26,
-    "tests/test_result_injection.py": 18,
-    "tests/test_fleet_workers.py": 17,
-    "tests/test_transport_hygiene.py": 16,
-    "tests/test_review_summary.py": 15,
-    "tests/proof/test_proof_attempt_evidence.py": 13,
-    "tests/redteam/test_redaction_corpus.py": 12,
+    "tests/test_release_tooling.py": 52,
+    "tests/test_release_supply.py": 29,
+    "tests/test_unread_configs.py": 27,
+    "tests/test_redaction.py": 25,
+    "tests/test_perf_algorithms.py": 20,
+    "tests/proof/test_proof_before_action.py": 19,
+    "tests/test_fleet_workers.py": 19,
+    "tests/test_transport_hygiene.py": 17,
+    "tests/proof/test_proof_attempt_evidence.py": 14,
+    "tests/test_redaction_perf.py": 13,
     "tests/test_canary_observe.py": 12,
+    "tests/test_connect_all.py": 11,
+    "tests/test_hostile_fixture.py": 9,
+    "tests/test_result_injection.py": 9,
+    "tests/test_pin_waits_for_configs.py": 8,
+    "tests/test_canary.py": 7,
+    "tests/test_coverage.py": 7,
+    "tests/test_shown_config_paths.py": 7,
+    "tests/labs/test_conformance_probe.py": 6,
+    "tests/redteam/test_redaction_corpus.py": 6,
+    "tests/test_review_summary.py": 5,
 }
 DEFAULT_SECONDS = 1
 Case = tuple[str, str]  # class and name, as JUnit writes them
