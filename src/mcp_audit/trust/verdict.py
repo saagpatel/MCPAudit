@@ -468,6 +468,8 @@ def build_card(
 ) -> VerdictCard:
     found = mismatches(resolution, observation, drift)
     verdict, headline = decide(observation, found)
+    if verdict == "incomplete" and any(check.id == "metadata.unusable" for check in resolution.checks):
+        headline = "Incomplete: a registry lookup gave nothing usable, so nothing was installed or contacted."
     return VerdictCard(
         generated_at=utc_now(),
         mcp_audit_version=__version__,

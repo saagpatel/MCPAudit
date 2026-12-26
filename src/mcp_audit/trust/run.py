@@ -149,7 +149,7 @@ def remote_refusal(url: str, user_supplied: bool) -> str | None:
     try:
         infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
     except OSError:
-        return f"The remote host {host} did not resolve."
+        return "The remote host did not resolve."
     addresses = {ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]) for info in infos}
     if not addresses or any(not address.is_global for address in addresses):
         return NOT_PUBLIC

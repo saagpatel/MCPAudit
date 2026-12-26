@@ -19,7 +19,7 @@ import secrets
 import shutil
 import subprocess
 import tarfile
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -155,6 +155,15 @@ def runtime_env() -> dict[str, str]:
     return {key: os.environ[key] for key in _PASSTHROUGH_ENV if key in os.environ}
 
 
+def _folders_of(paths: Iterable[str]) -> set[str]:
+    """Every folder above these paths."""
+    found = {"/"}
+    for path in paths:
+        while (path := path.rpartition("/")[0]) and path not in found:
+            found.add(path)
+    return found
+
+
 def parse_diff(output: str) -> list[FileChange]:
     """Parse `docker diff`, dropping directories that only changed because a child did."""
     kinds = {"A": "added", "C": "changed", "D": "deleted"}
@@ -163,10 +172,10 @@ def parse_diff(output: str) -> list[FileChange]:
         code, _, path = line.partition(" ")
         if code in kinds and path.startswith("/"):
             entries.append((path, kinds[code]))
-    paths = {path for path, _ in entries}
+    folders = _folders_of(path for path, _ in entries)
     result: list[FileChange] = []
     for path, change in entries:
-        if change == "changed" and any(other.startswith(path.rstrip("/") + "/") for other in paths):
+        if change == "changed" and path in folders:
             continue
         result.append(
             FileChange(
@@ -339,7 +348,7 @@ class Sandbox:
 
     async def prepare(self, package: PackageRef) -> Prepared:
         """Install the package into a fresh container and commit it as the run image."""
-        from mcp_audit.trust.resolve import TargetError, validate_package
+        from mcp_audit.trust.resolve import TargetError, is_exact_version, validate_package
 
         try:
             validate_package(package)
@@ -404,6 +413,11 @@ class Sandbox:
             raise SandboxError(f"Package install failed: {' | '.join(tail)}.{hint}")
         meta = _meta(result.stdout.decode("utf-8", "replace"))
         command = choose_command(package, meta)
+        version = meta.get("version")
+        if package.registry_type == "npm" and isinstance(version, str):
+            version = version.partition("+")[0]  # npm leaves build metadata out of its versions.
+        if not isinstance(version, str) or not is_exact_version(package.registry_type, version):
+            raise SandboxError("The installed package reports no exact version.")
         await self.docker(
             "commit",
             "--change",
@@ -426,13 +440,12 @@ class Sandbox:
             base,
             check=False,
         )
-        version = meta.get("version")
         return Prepared(
             image=self.image,
             base_image=base,
             base_digest=digest.stdout.decode().strip() or None,
             command=command,
-            version=version if isinstance(version, str) else package.version,
+            version=version,
         )
 
     async def start_sink(self) -> None:
@@ -583,9 +596,10 @@ class Sandbox:
                 del self._seen.changes[path]
                 self._seen.stats.pop(path, None)
         lasting = {c.path for c in new} | {c.path for c in rewritten if not c.entries_only}
+        explained = _folders_of(lasting)
         for change in rewritten:
             # A directory only counts on its own when no child change explains it.
-            if not change.entries_only or not any(p.startswith(change.path + "/") for p in lasting):
+            if not change.entries_only or change.path not in explained:
                 new.append(change)
         # Writes outside home come first so presentation truncation never hides them.
         new.sort(key=lambda c: (c.in_home, c.entries_only, c.path))
@@ -649,7 +663,8 @@ def _meta(stdout: str) -> dict[str, object]:
         if line.startswith("MCPAUDIT_META="):
             try:
                 value = json.loads(line.removeprefix("MCPAUDIT_META="))
-            except ValueError:
+                json.dumps(value, ensure_ascii=False).encode()  # Not every escape is a character.
+            except (ValueError, RecursionError):
                 break
             if isinstance(value, dict):
                 return value

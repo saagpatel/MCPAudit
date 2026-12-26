@@ -120,9 +120,9 @@ def test_every_target_has_one_folder_of_its_own(monkeypatch: pytest.MonkeyPatch,
         ("c.d/server", None),
         (f"https://mcp.example.com/{SECRET}", page),
         (url, page),
-        # The same target again: spelled differently, listed now, and in an outage.
-        ("https://MCP.example.com:443/a", {"servers": [entry]}),
+        # The same target again: in an outage, spelled differently, and listed now.
         (url, 500),
+        ("https://MCP.example.com:443/a", {"servers": [entry]}),
         ("pypi:Foo_Bar", None),
         ("pypi:foo-bar==1.0", None),
         ("registry:a.b/server@1.0.0", None),
@@ -303,6 +303,31 @@ def test_only_the_owner_can_read_what_is_written(monkeypatch: pytest.MonkeyPatch
         set(modes) == {"card.json", "card.html", "pin.json"} and (tmp_path / "card.json").read_text() != "old"
     )
     assert os.name != "posix" or set(modes.values()) == {0o600}
+
+
+def test_a_failed_lookup_is_named_in_the_headline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    # A search that answers 404 says nothing about the address, so it counts as failed too.
+    for answer in (500, None):
+        result = _run(monkeypatch, "https://mcp.example.com/a", answer)
+        assert result.exit_code == 3 and "a registry lookup gave nothing usable" in result.stdout
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_each_entry_that_lists_an_address_is_named_with_its_status(reverse: bool) -> None:
+    url, official = "https://mcp.example.com/a", "io.modelcontextprotocol.registry/official"
+    entries = [
+        {"server": {"name": f"com.example/{name}", "remotes": [{"url": url}]}, "_meta": {official: meta}}
+        for name, meta in (("new", {"status": "active"}), ("old", {"status": "deleted"}))
+    ]
+    fetch = FakeFetch({f"{REGISTRY}/": {"servers": entries[::-1] if reverse else entries}})
+    resolution = Resolver(fetch, REGISTRY).resolve(url)
+    summaries = {c.summary: c.status for c in resolution.checks if c.id == "registry.status"}
+    assert summaries == {
+        "Registry status of com.example/new is active.": "pass",
+        "Registry status of com.example/old is deleted.": "fail",
+    }
+    assert (resolution.server_name, resolution.registry_status) == ("com.example/new", "active")
 
 
 CLIENT = """#!/bin/sh
