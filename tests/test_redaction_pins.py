@@ -32,7 +32,7 @@ def test_local_fixture_pin_and_scan_lifecycle(
     cfg = make_server_config(
         name="local-fixture",
         command=sys.executable,
-        args=["-m", "tests.fixtures.mock_server", "--token", "fixture-launch-secret"],
+        args=[str(Path(__file__).parent / "fixtures/mock_server.py"), "--token", "fixture-launch-secret"],
     )
     pin_file = tmp_path / "pins.yaml"
     if refresh_args:

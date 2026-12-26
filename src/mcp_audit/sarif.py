@@ -7,6 +7,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from mcp_audit.analyzer import PermissionAnalyzer
 from mcp_audit.coverage import missing_checks
@@ -55,6 +56,7 @@ from mcp_audit.models import (
     TrifectaSeverity,
 )
 from mcp_audit.normalize import render_invisibles
+from mcp_audit.redaction import report_path
 from mcp_audit.taxonomy import (
     ANNOTATION_CONTRADICTION,
     ARTIFACT_VERIFY_FINDINGS,
@@ -187,13 +189,35 @@ _ARTIFACT_VERIFY_RULE_DESCRIPTIONS = {
 }
 
 
-def _artifact_uri(config_path: str | None) -> str:
+def _artifact_uri(config_path: str | None, *, shown: bool = False) -> str:
     if not config_path:
         return "file:///unknown"
     path = Path(config_path)
     if not path.is_absolute():
         path = path.resolve()
-    return path.as_uri()
+    if shown:  # the working directory can hold a login too
+        path = Path(report_path(path))
+    return path.as_uri() if path.is_absolute() else f"file:///{quote(str(path))}"
+
+
+def _with_real_paths(report: AuditReport, scanned: AuditReport) -> tuple[AuditReport, dict[str, str]]:
+    """Put the scanned config paths into a redacted copy, and say how each address is shown.
+
+    Two configs can look the same once a login is left out, but a result belongs to one of them.
+    """
+    shown: dict[str, str] = {}
+    audits = []
+    for audit, scanned_audit in zip(report.audits, scanned.audits, strict=True):
+        real = scanned_audit.server.config_path
+        shown[_artifact_uri(real)] = _artifact_uri(audit.server.config_path, shown=True)
+        server = audit.server.model_copy(update={"config_path": real})
+        audits.append(audit.model_copy(update={"server": server}))
+    findings = []
+    for finding, source in zip(report.config_health_findings, scanned.config_health_findings, strict=True):
+        for path, real in zip(finding.config_paths, source.config_paths, strict=True):
+            shown[_artifact_uri(real)] = _artifact_uri(path, shown=True)
+        findings.append(finding.model_copy(update={"config_paths": source.config_paths}))
+    return report.model_copy(update={"audits": audits, "config_health_findings": findings}), shown
 
 
 def _config_health_rule_id(finding_type: str) -> str:
@@ -241,12 +265,21 @@ def _skipped_source_findings(report: AuditReport) -> list[ConfigHealthFinding]:
 class SarifGenerator:
     """Converts an AuditReport into a SARIF 2.1.0 document."""
 
-    def generate(self, report: AuditReport, *, profile: str = "compatibility") -> dict[str, Any]:
-        """Return SARIF with source skips, or all config-health findings in extended mode."""
-        return self._generate_redacted(report.redacted(), profile=profile)
+    def generate(
+        self, report: AuditReport, *, profile: str = "compatibility", scanned: AuditReport | None = None
+    ) -> dict[str, Any]:
+        """Return SARIF with source skips, or all config-health findings in extended mode.
 
-    def _generate_redacted(self, report: AuditReport, *, profile: str = "compatibility") -> dict[str, Any]:
+        ``scanned`` is the report with its real paths, if ``report`` is already a redacted copy.
+        """
+        return self._generate_redacted(report.redacted(), profile=profile, scanned=scanned or report)
+
+    def _generate_redacted(
+        self, report: AuditReport, *, profile: str = "compatibility", scanned: AuditReport | None = None
+    ) -> dict[str, Any]:
         """Render a scan-local credential-redacted snapshot."""
+        display = report
+        report, shown = _with_real_paths(report, scanned or report)
         if profile not in {"compatibility", "extended"}:
             raise ValueError(f"Unknown SARIF profile: {profile}")
         try:
@@ -256,7 +289,7 @@ class SarifGenerator:
 
         source_skips = profile == "compatibility"
         config_health = (
-            report.config_health_findings if not source_skips else _skipped_source_findings(report)
+            report.config_health_findings if not source_skips else _skipped_source_findings(display)
         )
         document: dict[str, Any] = {
             "version": "2.1.0",
@@ -328,10 +361,10 @@ class SarifGenerator:
             rule["help"]["markdown"] = render_finding_reference(rule_id)
         for result in run["results"]:
             result["message"]["text"] += f"\nsee: {finding_url(result['ruleId'])}"
-            uris = {
-                location["physicalLocation"]["artifactLocation"]["uri"]
-                for location in result.get("locations", [])
-            }
+            places = [spot["physicalLocation"]["artifactLocation"] for spot in result.get("locations", [])]
+            uris = {place["uri"] for place in places}
+            for place in places:
+                place["uri"] = shown.get(place["uri"], place["uri"])
             sources = [
                 {
                     "config_path": audit.server.config_path,
@@ -339,8 +372,8 @@ class SarifGenerator:
                     "config_pointer": audit.server.config_pointer,
                     "identity": f"{audit.server.client.value}:{audit.server.scope}:{audit.server.name}",
                 }
-                for audit in report.audits
-                if _artifact_uri(audit.server.config_path) in uris
+                for audit, real in zip(display.audits, report.audits, strict=True)
+                if _artifact_uri(real.server.config_path) in uris
             ]
             if sources:
                 result.setdefault("properties", {})["config_sources"] = sources

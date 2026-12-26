@@ -15,6 +15,7 @@ from mcp_audit.models import (
     ShadowingFinding,
     TrifectaFinding,
 )
+from mcp_audit.redaction import report_path
 
 __all__ = ["Action", "actions", "grade"]
 
@@ -156,7 +157,7 @@ def compute_summary(report: AuditReport) -> ReviewSummary:
     for audit in report.audits:
         server = audit.server
         owner = owner_id(("server", *action_owner(audit)))
-        where = f"{server.name} ({server.client.value}, {server.config_path})"
+        where = f"{server.name} ({server.client.value}, {report_path(server.config_path)})"
         permission_findings: list[_Finding] = [*audit.permissions, *audit.capability_findings]
         for finding in permission_findings:
             add(
@@ -249,7 +250,7 @@ def compute_summary(report: AuditReport) -> ReviewSummary:
             health.severity.value,
             health.summary,
             health.remediation,
-            ", ".join(health.config_paths),
+            ", ".join(map(report_path, health.config_paths)),
             _display(
                 health,
                 [

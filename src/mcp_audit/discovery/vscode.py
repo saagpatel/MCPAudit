@@ -31,6 +31,8 @@ def _settings_paths() -> list[Path]:
 class VSCodeDiscoverer(ConfigDiscoverer):
     """Discovers MCP servers from VS Code config files."""
 
+    client = ClientType.VSCODE
+
     def config_paths(self) -> list[Path]:
         paths = [
             Path.cwd() / ".vscode" / "mcp.json",
@@ -49,7 +51,7 @@ class VSCodeDiscoverer(ConfigDiscoverer):
                         data[key], str(path), ClientType.VSCODE, parse_errors, map_pointer=f"/{key}"
                     )
                 )
-        if "mcp" in data:
+        if data.get("mcp") is not None:
             section = data["mcp"]
             if not isinstance(section, dict):
                 raise ConfigParseError(str(path), ClientType.VSCODE, "mcp section is not an object")

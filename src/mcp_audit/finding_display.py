@@ -191,7 +191,8 @@ def render_finding_text(view: FindingView) -> str:
             "can express the intended launch, use those instead of a shell wrapper. Otherwise remove "
             "this entry temporarily and restart the client while you review the script."
         )
-    if view.config_path and "; " not in view.config_path and _literal(view.config_path) == view.config_path:
+    exact = "; " not in view.config_path and "<redacted>" not in view.config_path
+    if view.config_path and exact and _literal(view.config_path) == view.config_path:
         lines.append(
             f"Static recheck (runtime not checked): mcp-audit check --config {shlex.quote(view.config_path)}"
         )
