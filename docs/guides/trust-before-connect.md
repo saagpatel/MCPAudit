@@ -35,8 +35,8 @@ mcp-audit trust pypi:package==0.4.1             # PyPI project
 mcp-audit trust https://mcp.example.com/mcp     # remote server (outside view only)
 ```
 
-It never discovers, reads or edits your MCP client configuration. The only
-inputs are the target you name and public registry metadata.
+It never discovers, reads or edits your MCP client configuration. Its inputs are
+the target you name, public registry metadata and, with `--pin`, an earlier pin.
 
 ## What it does
 
@@ -51,14 +51,21 @@ inputs are the target you name and public registry metadata.
      description. A package that names a registry entry that does not list it
      is reported.
    - Does the package declare npm install scripts?
+
+   The whole registry entry and the package metadata are checked before anything
+   is installed, started or contacted. An answer is sound, or it says that something
+   is not there (404). After any other answer, or if a registry can't be reached,
+   nothing is installed or contacted and the card is `incomplete` at best. See
+   [What is refused](#what-is-refused). There is one exception: if you name a URL and
+   an entry of the same host that doesn't list it can't be read, the URL is still
+   contacted, and only "is it listed" stays unknown.
 2. **Install.** The exact version is installed into a fresh container from a
    stock `node:24-slim` or `python:3.13-slim` image. npm install scripts and
    PyPI source builds are disabled unless you pass `--allow-install-scripts`.
    Installed metadata is read with the base interpreter in isolated mode, so a
    wheel's `.pth` startup hooks never run during install. The install
-   container has unrestricted network access (it fetches the package) and is
-   the only step that does. With `--allow-install-scripts`, untrusted install
-   code runs there with that access.
+   container has unrestricted network access, because it fetches the package.
+   With `--allow-install-scripts`, untrusted install code runs there with that access.
 3. **Run.** The server runs in a second container:
    - no host mounts, no credentials, no host environment, no proxy settings
    - all Linux capabilities dropped, `no-new-privileges`, and a non-root user
@@ -67,7 +74,8 @@ inputs are the target you name and public registry metadata.
    - its home directory is `/scratch` inside the container
 
    Declared environment variables that are required get inert placeholder
-   values. Optional ones stay unset.
+   values. Optional ones stay unset. Runtime arguments and fixed variable
+   values from the registry entry are not used.
 4. **Talk MCP.** The client negotiates protocol `2026-07-28` and falls back to
    the `2025-11-25` handshake. It lists tools, prompts and resources, then
    calls only tools that declare `readOnlyHint: true` and pass the same
@@ -75,7 +83,7 @@ inputs are the target you name and public registry metadata.
    synthetic inputs, and only required fields are filled. `--safe-tool NAME`
    waives only the `readOnlyHint` requirement for that tool; a destructive hint,
    the vetoes, an unsuitable input schema and the call budget still apply.
-   Results are not stored.
+   Results, the inputs and the server's error output are not stored.
 5. **Record.** After startup, after each call and after shutdown it records:
    - **File writes**, from `docker diff` against the freshly installed image.
    - **Network attempts**, from a sinkhole that owns the server's network
@@ -83,7 +91,7 @@ inputs are the target you name and public registry metadata.
      placeholder addresses, and every TCP connection and UDP datagram is
      redirected to a local recorder. That recorder notes the host, port, TLS
      SNI and HTTP `Host`, never paths, headers or bodies, then closes the
-     connection. Nothing the server sends leaves the sandbox.
+     connection. No network traffic of the server leaves the sandbox.
 6. **Judge.** It writes a verdict card and a pin of the tool surface.
 
 A remote URL taken from registry metadata is only contacted through
@@ -96,6 +104,24 @@ Remote servers can only be observed from outside. Their surface is listed
 over Streamable HTTP, but their tools are never called, and their file writes
 and outbound connections happen on infrastructure MCPAudit cannot see. Their
 cards say so.
+
+## What is refused
+
+Some valid but unusual targets are refused with a message instead of guessed at:
+
+- a package version that is not exact. Leave it out, or use `latest`, to get the
+  release the package registry names. Ranges, other npm tags, and PyPI epochs
+  (`1!2.0`), local versions (`1.0+linux`) and spellings such as `1.0RC1` are not
+  supported, nor is npm build metadata (`1.0.0+b`). The version must be spelled the
+  way PyPI spells it: `1.0` is refused if the release is called `1.0.0`.
+- an npm or PyPI package whose `registryBaseUrl` is not `https://registry.npmjs.org`
+  or `https://pypi.org`, matching its type
+- a remote address that is not `https://`, or that has credentials, a query or a
+  fragment
+- a registry answer in which a field that `trust` reads is `null`, a status other than
+  `active`, `deprecated` or `deleted` (a missing one is shown as `unknown`), or a package
+  without a transport
+- published text with an invalid Unicode character
 
 ## Requirements
 
@@ -115,6 +141,55 @@ For a URL, `trust` also searches the public MCP Registry for the last two parts 
 host name, to see who claims it. A private host's domain is looked up there too, but
 never the path of the URL.
 
+## What a card shows
+
+Names, descriptions, addresses and paths from the server, a registry or the container
+client go through the same credential check as every other report. What looks like a
+credential is shown as `<redacted>`, and your home folder's path as `~`. The check can
+hide too much. It knows labels with a value (`password=…`, `X-Api-Key: …`), `Bearer` and
+`Basic`, login data and secret parameters in addresses, JSON web tokens, and the keys of
+OpenAI and Anthropic (`sk-`), GitHub, GitLab, Slack, npm and AWS (key IDs). It doesn't
+recognize:
+
+- other key formats, such as `sk_live_…`, `AIza…`, `hf_…`, a PEM private key or a cookie
+- a secret without a label or known form, such as a random part of an address or a host
+  name, or the value after a flag such as `-p`
+- a secret in pieces: spread over two fields, over a label in one and a value in the
+  other, or over a line break in a file name
+- a key whose upper and lower case were changed, as in a DNS lookup, or a credential or
+  home path with percent-encoded letters or signs (`password%3D…`, `sk%2Dproj…`)
+
+Paths inside the container are shown as they are, even if yours looks the same.
+
+Hashes in a pin and in hidden names can confirm a guess of a short secret. Read a card or
+pin before you share it.
+
+- A tool or prompt whose name can't be shown in full appears as `<hidden tool …>`,
+  without its description, and gets no suggested permission.
+- A tool whose name has other characters than `A-Z a-z 0-9 _ -` gets no suggested permission:
+  `*` could stand for every tool, and a client can turn `a.b` into `a_b`. The card names it.
+- Good news needs a whole observation: the container runtime confirmed the isolation, the
+  server listed its tools, answered every call and still ran at the end, and recording and
+  clean-up worked. For a remote server the session was still open at the end. Otherwise the
+  card says what is missing, suggests no rules and never ends with `no_mismatches_observed`.
+- If the runtime reports another network than the closed one, the server is stopped at
+  once. This is read as soon as the container exists, before the MCP handshake, but the
+  server can have run for a moment.
+- A call that returned an error was answered, but doesn't count as exercised. If every
+  call returned an error, the observation is not whole.
+- If a list of prompts or resources fails, the observation is not whole.
+- If the server didn't list all its tools or lists a tool name twice, there is no pin. Tools
+  that were listed still count for mismatches.
+- If an address turns out not to be public during the run, the card keeps what was seen
+  until then, but suggests neither the address nor a rule, and there is no pin.
+- If one declared argument can't be shown, the suggested launch entry has
+  `<hidden arguments>` instead of all of them.
+- Errors name only what failed, with an exit code, HTTP status or kind of error. The
+  output of the container client, the installer and the server is not repeated. To see
+  why an install fails, install the package in a container of your own.
+- Log lines are switched off during a run, also with `--debug`, because they can repeat
+  server text.
+
 ## Verdicts and exit codes
 
 | Verdict | Exit | Meaning |
@@ -123,6 +198,11 @@ never the path of the URL.
 | `review` | 1 | At least one medium mismatch, such as network use at startup or writes outside its home directory. |
 | `do_not_install` | 1 | At least one high mismatch, such as a read-only tool writing files, an ownership check failing, or injection text. |
 | `incomplete` | 3 | The server could not be observed, or observation stopped early. |
+
+A target, pin or output folder that is refused ends the command with 2.
+
+If a card file can't be written, the verdict is still shown, and a run that would have ended
+with 0 ends with 3. It ends with 2 if a link or another folder has replaced the output folder.
 
 ## Mismatch rules
 
@@ -139,20 +219,29 @@ never the path of the URL.
 | `TBC-TRANSIENT-WRITE` | low | A read-only tool created and removed temporary entries (such as lock files) in a directory during its call. |
 | `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They run only with `--allow-install-scripts`, and their effects are not recorded. |
 | `TBC-STARTUP-WRITE` | info | Files created in its home directory at startup or shutdown. |
-| `TBC-PIN-OTHER-SERVER` | info | The `--pin` file belongs to another server; drift was not compared. This does not change the exit code. |
+| `TBC-PIN-OTHER-SERVER` | info | The `--pin` file belongs to another target; drift was not compared. This does not change the exit code. |
 
 ## Output
 
-By default the files go to `./mcp-audit-trust/<server>/`. Use `--out DIR` to
-choose another directory.
+By default the files go to `./mcp-audit-trust/<name>-<hash>/`. The hash comes from
+the target without its version, so another version gets the same folder. The client entry
+and the permissions on the card use the same `<name>-<hash>`. Use `--out DIR` to choose
+another directory.
 
 - `card.json`: the full card (`schema: mcp-audit.trust-card/1`). `--json`
   also prints it to stdout.
-- `card.html`: a small self-contained page with the same content. All
+- `card.html`: a small self-contained page with the main content. All
   server-provided text is escaped.
-- `pin.json`: tool names, redacted descriptions, and SHA-256 hashes of each
-  description, input schema and annotation set (`schema:
-  mcp-audit.trust-pin/1`).
+- `pin.json`: the target, tool names and descriptions as a card shows them, annotation hints,
+  and SHA-256 hashes of the target and of each tool's original name, description, input schema
+  and other fields (`schema: mcp-audit.trust-pin/2`). Only the hashes and the hints are
+  compared. A pin of another format is refused; make a new one.
+
+On macOS and Linux only you can read these files (mode `0600`); on Windows the folder's
+permissions decide. Two runs of one target at the same time can leave the card of one and the
+pin of the other. The card's `pin_surface_sha256` is the `surface_sha256` of the pin that its
+run made, or `null`. If they agree, the tools are the same; that doesn't show that both files
+come from one run.
 
 The card ends with suggested lines to paste yourself after review:
 
@@ -166,17 +255,26 @@ The card ends with suggested lines to paste yourself after review:
 ## Detecting drift later
 
 Keep the `pin.json` somewhere safe. Rerun with the earlier pin to see tools
-that were added, removed, or changed (description, schema or annotations). A
+that were added, removed, or changed in any field that the server lists for them. A
 server that drops every tool is drift too:
 
 ```sh
-cp ./mcp-audit-trust/server/pin.json ./server.pin.json
+cp ./mcp-audit-trust/server-4ff14f6459c2653f/pin.json ./server.pin.json
 mcp-audit trust io.github.owner/server --pin ./server.pin.json
 ```
 
-The file passed to `--pin` is never overwritten. If it is the `pin.json` in the
-output directory, the new surface is written to `pin.new.json` instead, so a
-drifted surface never quietly becomes the next baseline.
+If an output would replace the file passed to `--pin`, also through a link, the command ends
+with 2 before anything starts, and it checks again before it writes. If that file is the
+`pin.json` in the output directory, the new surface is written to `pin.new.json`, so the
+baseline stays.
+
+Every output is a new file that takes the place of the old one, so nothing is written through a
+link in the folder. The output folder itself can't be a link, and one that exists at the start
+must stay the same. Both are checked at the start and before each file; if one changed, the
+command ends with 2 and writes no more.
+
+If a run makes no pin, a `pin.json` that is still in the folder is from an earlier run, and
+the output says so.
 
 ## Limits
 
@@ -193,6 +291,10 @@ drifted surface never quietly becomes the next baseline.
   20,000, or the check fails), the run is partial and no tool gets `allow`.
 - Recorded host names are reduced to letters, digits, `.`, `-` and `:`; any
   other character a server put in a name shows as `?`.
+- The network recorder numbers its lines and stops after 20,000. A missing or unreadable
+  line, an attempt it could not handle, a missing end or a reached limit makes the run
+  incomplete. Attempts that the system drops before they reach the recorder, because a
+  queue is full, are not seen.
 - If write or network recording fails, the run is reported as incomplete
   rather than clean.
 - One short session is observed. Delayed or conditional behaviour may not
@@ -204,9 +306,11 @@ drifted surface never quietly becomes the next baseline.
 
 ## Cleanup
 
-Each run removes its containers and its run image, including after Ctrl-C.
-The base images and the small sinkhole image stay cached. Everything the
-command creates carries the label `io.mcp-audit.trust=1`, so leftovers from
+Each run tries to remove its containers and its run image, also after Ctrl-C. If that
+fails, the card names what can be left; after Ctrl-C there is no card. A step that was cut
+off by a time limit can still finish in the runtime later.
+The base images and the small sinkhole image stay cached. The
+containers and the run image carry the label `io.mcp-audit.trust=1`, so leftovers from
 a killed process can be found with:
 
 ```sh
