@@ -98,6 +98,7 @@ def test_release_versions_are_consistent_across_surfaces() -> None:
     assert "## [4.0.0] - 2026-12-25" in changelog
     assert "## [4.1.0] - 2026-12-25" in changelog
     assert "## [4.1.1] - 2026-12-25" in changelog
+    assert "## [4.2.0] - 2026-12-25" in changelog
     assert "[2.10.0]: https://github.com/saagpatel/MCPAudit/compare/v2.9.0...v2.10.0" in changelog
     assert "[2.8.0]: https://github.com/saagpatel/MCPAudit/compare/v2.7.0...v2.8.0" in changelog
     assert f"saagpatel/MCPAudit@v{published_version}" in readme
@@ -1343,7 +1344,7 @@ def test_ci_guide_documents_the_core_only_3x_action_and_exact_tag() -> None:
 
     assert "installs the core `mcp-audits` distribution only" in guide
     assert "`lab` commands through `args` are not supported" in guide
-    assert "The 4.1.1 Action tag is exactly `v4.1.1`" in guide
+    assert "The 4.2.0 Action tag is exactly `v4.2.0`" in guide
     assert "There is no moving `v4`\ntag, and none will be created" in guide
     assert "lightweight tag at the approved commit only after\nall six" in guide
     action = Path("action.yml").read_text(encoding="utf-8")

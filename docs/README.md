@@ -6,6 +6,7 @@
 - [Start here](start-here.md)
 - [How it works](how-it-works.md)
 - [Reading results](reading-results.md)
+- [Where servers are found](SOURCES.md)
 - [Continuous integration](guides/ci.md)
 - [Migrating from 2.x to 3.0](3.0-MIGRATION.md)
 - [Migrating static scan commands](guides/scan-migration.md)
@@ -19,6 +20,7 @@
 
 ## Reference
 
+- [4.2.0 release and upgrade notes](4.2-RELEASE-NOTES.md)
 - [4.1.1 release and upgrade notes](4.1.1-RELEASE-NOTES.md)
 - [4.1.0 release and upgrade notes](4.1-RELEASE-NOTES.md)
 - [4.0.0 release and upgrade notes](4.0-RELEASE-NOTES.md)

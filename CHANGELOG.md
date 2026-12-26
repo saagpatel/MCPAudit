@@ -7,22 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-25
+
+MCPAudit 4.2.0 finds more servers: those of Codex and of Claude Desktop extensions and, when asked,
+those that Claude Code lists or that are running. Reports gain fields; `schema_version` does not change.
+
+### Upgrade notes
+
+- **Policy results can change on upgrade.** If Codex or Claude Desktop extensions are installed
+  and you change nothing, `inspect`, `check` and `checkup` now also list their servers,
+  switched-off ones and profile entries included. They count for every rule that looks at each
+  server: `allow_servers`, `require.pins`, `max_risk`, `deny.permissions` and every `fail_on`
+  rule, `fail_on.config_health`, `fail_on.coverage` and the fleet rules `fail_on.trifecta` and
+  `fail_on.shadowing` among them. So scores, findings and exit codes can change, and a policy with
+  `allow_servers` can newly fail. Nothing of Codex or of an extension is started by default.
+  `pin --stale` and `--clear-stale` can newly stop with exit code 1 if a Codex or extension source
+  cannot be read.
+- **The way back.** To keep the earlier set, name the clients:
+
+  ```bash
+  mcp-audit check --client claude_code --client claude_desktop --client cursor \
+    --client vscode --client windsurf
+  ```
+
+  In the Action, that is `clients: claude_code,claude_desktop,cursor,vscode,windsurf`. `pin` has
+  no such option. To go back completely, install 4.1.1 as described below.
+
 ### Added
 
 - `inspect`, `check` and `checkup` now read Codex servers unless `--config` names one file: from
   `config.toml` and its `*.config.toml` profile files in `CODEX_HOME` or `~/.codex`. A profile is
   read over the main file, as Codex does it; its servers are marked as not always on and named
   `...@PROFILE`. A server that is switched off is never started; a switch or main file that cannot
-  be read counts as off. A server that sets `cwd` is never started either. `--connect-all` connects
-  to Codex servers only with the new `--connect-sources`; `--connect --server ID` can start one enabled
-  server by name. Files, folders and entries that are left
-  out are reported. A project's `.codex/config.toml` and the files in `/etc/codex` are not read; if
-  one is there, even in a folder that cannot be opened, it is named and no Codex server is started,
-  and the same holds when a Codex file sets `project_root_markers`. `scan`, `watch`, `discover` and
-  the MCP server do not read Codex, and `discover` and `watch` refuse `--client codex`.
-  `inspect --json` servers gain `always_on`, `profile` and `enabled`. A name field such as
-  `bearer_token_env_var` shows a name only when it looks like a variable name. `--redact` hides profile
-  names. See `docs/SOURCES.md`.
+  be read counts as off. A server that sets `cwd` is never started either. `--connect-all`
+  connects to Codex servers only with the new `--connect-sources`; `--connect --server ID` can
+  start one enabled server by name. Files, folders and entries that are left out are reported. A
+  project's `.codex/config.toml` and the files in `/etc/codex` are not read; if one is there, even
+  in a folder that cannot be opened, it is named and no Codex server is started, and the same
+  holds when a Codex file sets `project_root_markers`. `scan`, `watch`, `discover` and the MCP
+  server do not read Codex, and `discover` and `watch` refuse `--client codex`. `inspect --json`
+  servers gain `always_on`, `profile` and `enabled`. A name field such as `bearer_token_env_var`
+  shows a name only when it looks like a variable name. `--redact` hides profile names. See
+  `docs/SOURCES.md`.
 - `inspect`, `check` and `checkup` also read Claude Desktop extensions from
   `Claude Extensions/*/manifest.json`, with `platform_overrides` for this platform and the on/off
   switch from `Claude Extensions Settings/<id>.json`. They count for policy like Codex servers.
@@ -32,49 +58,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--running` (runs `ps`). Both are off unless given. `claude mcp list` may start and contact
   servers of Claude Code, and the report says so when it ran. Named servers are listed as "seen"
   with their source. A name is only ever the package, module, script or program name at a known
-  position; a folder name counts only when it mentions MCP itself. Other processes that mention MCP
-  are one count. Failures, limits and lines that were not understood are reported in
+  position; a folder name counts only when it mentions MCP itself. Other processes that mention
+  MCP are one count. Failures, limits and lines that were not understood are reported in
   `seen_servers`, a new report field that is left out unless a flag was used, and change no grade.
   Seen servers are never passed to the scanner; `run_scan` refuses anything that is not a
   `ServerConfig`.
 - `inspect`, `check` and `checkup` print "Servers by source": one line per server name with every
   source that has it. Names are compared exactly, so one name can stand for two servers, and one
-  server under two names gets two lines. A running process says which
-  configured entry it may be when that entry starts a program of the same name. Otherwise it says
-  "no source has this name", or "in no source that was read" when some sources were not read
-  (`note`: `no_source`, `sources_incomplete` or `switched_off`). None of it is a warning or finding. Reports gain `source_inventory`, left out when empty. `--connect` cannot be
-  combined with `--from-claude-cli` or `--running`. `docs/SOURCES.md` also maps shadow-mcp commands.
+  server under two names gets two lines. A running process says which configured entry it may be
+  when that entry starts a program of the same name. Otherwise it says "no source has this name",
+  or "in no source that was read" when some sources were not read (`note`: `no_source`,
+  `sources_incomplete` or `switched_off`). None of it is a warning or finding. Reports gain
+  `source_inventory`, left out when empty. `--connect` cannot be combined with `--from-claude-cli`
+  or `--running`. `docs/SOURCES.md` also maps shadow-mcp commands.
 - `check --redact` now also replaces server names that start or end with a sign, such as
-  `@scope/package`, and no longer fails when a server is named like a word of the
-  report, such as `cursor` or `network`.
-- `pin --stale` and `pin --clear-stale` also count the server names that Codex and extensions list. They stop,
-  and change no pin, when a Codex file cannot be read in full or a file that Codex can use is not
-  read here.
+  `@scope/package`, and no longer fails when a server is named like a word of the report, such as
+  `cursor` or `network`.
+- `pin --stale` and `pin --clear-stale` also count the server names that Codex and extensions
+  list. They stop, and change no pin, when a Codex file cannot be read in full or a file that
+  Codex can use is not read here.
 
 ### Changed
 
-- **Policy results can change on upgrade.** If Codex or Claude Desktop extensions are installed and you change nothing, `inspect`,
-  `check` and `checkup` now also list their servers, switched-off ones and profile entries included.
-  They count for every rule that looks at each server: `allow_servers`, `require.pins`, `max_risk`,
-  `deny.permissions` and every `fail_on` rule, `fail_on.config_health`, `fail_on.coverage` and the fleet
-  rules `fail_on.trifecta` and `fail_on.shadowing` among them. So scores, findings and exit codes can
-  change, and a policy with `allow_servers` can newly fail. Nothing of Codex or of an extension is started by default. `pin --stale`
-  and `--clear-stale` can newly stop with exit code 1 if a Codex or extension source cannot be read. To keep the
-  earlier set, name the clients: `--client claude_code --client claude_desktop --client cursor
-  --client vscode --client windsurf`.
 - `check --connect --server ID` is now blocked only by a diagnostic for that server or for a whole
   file of its own client. Another client's broken file no longer blocks it.
-- The serve tools `check_server`, `list_discovered_servers`, `get_high_risk_servers` and `get_*_findings`
-  warn about config files and entries that were rejected (`config_not_audited`). A rejected entry is
-  named; repeated keys are only counted. `check_server` and `check --connect --server ID` no longer
-  fail because of a rejected entry of another server; a diagnostic for that server or for a whole
-  file still stops them.
+- The serve tools `check_server`, `list_discovered_servers`, `get_high_risk_servers` and
+  `get_*_findings` warn about config files and entries that were rejected (`config_not_audited`).
+  A rejected entry is named; repeated keys are only counted. `check_server` and
+  `check --connect --server ID` no longer fail because of a rejected entry of another server; a
+  diagnostic for that server or for a whole file still stops them.
 
 ### Fixed
 
-- `uvx --lfs PACKAGE` keeps its package name and registry lookup: `--lfs` is a switch and takes no value.
-- `check --redact` no longer fails, and no longer changes `client`, `transport` or `scope`, when a server is
-  named like one of those words, such as `claude_code` or `stdio`.
+- `uvx --lfs PACKAGE` keeps its package name and registry lookup: `--lfs` is a switch and takes no
+  value.
+- `check --redact` no longer fails, and no longer changes `client`, `transport` or `scope`, when a
+  server is named like one of those words, such as `claude_code` or `stdio`.
+
+### Release boundary details
+
+Release status: approved
+Publication decision: GO
+
+Release metadata for all three distributions, the Registry descriptor, Action
+examples, pre-commit example, and `docs/release-state.json` identify 4.2.0.
+Until publication completes, those source references are proposed release
+identities rather than proof that any public artifact or Registry entry exists.
+To go back to 4.1.1, install `mcp-audits==4.1.1`, or `mcp-audits[labs]==4.1.1` if
+labs is in the same environment.
 
 ## [4.1.1] - 2026-12-25
 
@@ -3318,7 +3349,8 @@ real workstations; API surface may still shift before the `1.0.0` stable cut.
 - Risk score output with pass/warn/fail thresholds
 - `mcp-audit` CLI entry point
 
-[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v4.1.1...HEAD
+[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v4.2.0...HEAD
+[4.2.0]: https://github.com/saagpatel/MCPAudit/compare/v4.1.1...v4.2.0
 [4.1.1]: https://github.com/saagpatel/MCPAudit/compare/v4.1.0...v4.1.1
 [4.1.0]: https://github.com/saagpatel/MCPAudit/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...v4.0.0
