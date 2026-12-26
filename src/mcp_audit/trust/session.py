@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
+from hashlib import sha256
 from typing import Any, cast
 
 import anyio
@@ -94,6 +95,7 @@ def summarize_tool(tool: ToolInfo) -> ToolSummary:
         open_world_hint=hints.open_world_hint if hints else None,
         inferred=inferred,
         injection=injection,
+        definition_sha256=sha256(_whole(tool).encode()).hexdigest(),
     )
 
 

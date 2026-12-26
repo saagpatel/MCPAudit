@@ -129,6 +129,8 @@ class ToolSummary(BaseModel):
     injection: list[str] = Field(default_factory=list)
     exercised: bool = False
     skip_reason: str | None = None
+    # Of the whole definition as listed, so that a comparison of two cards sees every change.
+    definition_sha256: str | None = None
 
 
 class Observation(BaseModel):
