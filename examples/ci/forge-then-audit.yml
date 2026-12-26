@@ -31,9 +31,9 @@ jobs:
             --json > mcpforge-validate.json
 
       - name: Audit generated fixture
-        uses: saagpatel/MCPAudit@v4.1.0
+        uses: saagpatel/MCPAudit@v4.1.1
         with:
-          version: "4.1.0"
+          version: "4.1.1"
           config: trust-packet-demo/config.json
           skip-connect: "true"
           args: --redact
