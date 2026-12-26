@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-TargetKind = Literal["registry", "npm", "pypi", "url"]
+TargetKind = Literal["registry", "npm", "pypi", "url", "local"]
 CheckStatus = Literal["pass", "warn", "fail", "unknown", "info"]
 Severity = Literal["high", "medium", "low", "info"]
 Verdict = Literal["no_mismatches_observed", "review", "do_not_install", "incomplete"]
@@ -36,7 +36,7 @@ class EnvVar(BaseModel):
 
 
 class PackageRef(BaseModel):
-    registry_type: Literal["npm", "pypi", "oci", "other"]
+    registry_type: Literal["npm", "pypi", "oci", "other", "local"]
     identifier: str
     version: str | None = None
     transport: str | None = None
@@ -45,6 +45,8 @@ class PackageRef(BaseModel):
     arguments: list[str] = Field(default_factory=list)
     launch_arguments: list[str] = Field(default_factory=list)
     install_scripts: list[str] = Field(default_factory=list)
+    # Where a `local:` project is copied from. Never written to cards or pins.
+    local_path: str | None = Field(default=None, exclude=True, repr=False)
 
 
 class RemoteRef(BaseModel):
@@ -129,6 +131,8 @@ class ToolSummary(BaseModel):
     injection: list[str] = Field(default_factory=list)
     exercised: bool = False
     skip_reason: str | None = None
+    # Of the whole definition as listed, so that a comparison of two cards sees every change.
+    definition_sha256: str | None = None
 
 
 class Observation(BaseModel):
