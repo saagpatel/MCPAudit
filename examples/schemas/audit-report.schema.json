@@ -2413,6 +2413,40 @@
       "title": "SchemaFinding",
       "type": "object"
     },
+    "SeenServers": {
+      "description": "Counts and problems from looking for seen servers; the names are listed elsewhere.\n\nNone of it is a finding, so it changes no grade or estimate.",
+      "properties": {
+        "running": {
+          "default": false,
+          "title": "Running",
+          "type": "boolean"
+        },
+        "named_servers": {
+          "default": 0,
+          "title": "Named Servers",
+          "type": "integer"
+        },
+        "unnamed_processes": {
+          "default": 0,
+          "title": "Unnamed Processes",
+          "type": "integer"
+        },
+        "folded_processes": {
+          "default": 0,
+          "title": "Folded Processes",
+          "type": "integer"
+        },
+        "errors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Errors",
+          "type": "array"
+        }
+      },
+      "title": "SeenServers",
+      "type": "object"
+    },
     "ServerAudit": {
       "description": "Complete audit result for a single MCP server.",
       "properties": {
@@ -3451,6 +3485,17 @@
       },
       "title": "Suppressed",
       "type": "array"
+    },
+    "seen_servers": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SeenServers"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [
