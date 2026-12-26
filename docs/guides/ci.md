@@ -5,7 +5,7 @@ letting a local policy evaluate available configuration evidence.
 
 ```yaml
 - uses: actions/checkout@v6
-- uses: saagpatel/MCPAudit@v2.12.0
+- uses: saagpatel/MCPAudit@v2.12.1
   with:
     skip-connect: "true"
     sarif: mcp-audit.sarif
@@ -53,9 +53,9 @@ lockstep core, labs and proof wheels and sdists have been published and verified
 [release checklist](../../maintainers/RELEASE-CHECKLIST.md#three-distribution-release-train-groundwork-not-active-yet)
 for publication and partial-publication recovery.
 
-The package, Action and hook receive **security-only 2.x backports for 120
-calendar days after 3.0.0** on `release/2.x`. The explicit end date belongs in
-the 3.0.0 notes; the branch carries its own release state, checked by
+4.1.1 is the current version. The package, Action and hook receive **security-only 2.x
+backports for 120 calendar days after 3.0.0** on `release/2.x`. The end date is
+March 1, 2027; the branch carries its own release state, checked by
 `verify_release.py`. This policy does not promise feature backports. See
 [2.x security maintenance](../../maintainers/RELEASE-CHECKLIST.md#release2x-security-maintenance).
 
