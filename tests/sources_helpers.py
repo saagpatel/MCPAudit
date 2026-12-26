@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from mcp_audit.connector import ServerConnector
+from mcp_audit.discovery.extension import extensions_root, settings_path
 from mcp_audit.models import ServerConfig
 
 CODEX_MAIN = """
@@ -35,6 +37,18 @@ def make_home(home: Path) -> Path:
     (codex / "config.toml").write_text(CODEX_MAIN)
     (codex / "deep.config.toml").write_text(CODEX_PROFILE)
     return home
+
+
+def add_extension(ext_id: str, server: object, switch: str | None = None) -> Path:
+    """Write one made-up extension under the current HOME; ``switch`` is the text of its settings file."""
+    manifest = extensions_root() / ext_id / "manifest.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps({"name": ext_id, "server": server}))
+    if switch is not None:
+        settings = settings_path(manifest)
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(switch)
+    return manifest
 
 
 def record_connections(monkeypatch: pytest.MonkeyPatch) -> list[str]:
