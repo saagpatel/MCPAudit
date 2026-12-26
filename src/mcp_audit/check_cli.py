@@ -17,8 +17,7 @@ from rich.console import Console
 
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.checkup import generate_card, load_previous, sticker
-from mcp_audit.discovery import _SOURCE_DISCOVERERS
-from mcp_audit.engine import ScanOptions, connect_refusal, run_scan
+from mcp_audit.engine import OPT_IN_CONNECT_CLIENTS, ScanOptions, connect_refusal, run_scan
 from mcp_audit.models import ClientType, ScanWarning
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
 from mcp_audit.redaction import one_line_error, one_line_path, report_path
@@ -193,6 +192,11 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
             is_flag=True,
             help="Include project-scope servers in --connect-all; --connect selects one identity.",
         ),
+        click.option(
+            "--connect-sources",
+            is_flag=True,
+            help="Also connect to Codex servers with --connect-all.",
+        ),
         click.option("--skip-connect", is_flag=True, hidden=True),
         click.option("--config-only", is_flag=True, hidden=True),
         click.option("--verbose", is_flag=True, help="Show per-tool permission details."),
@@ -325,6 +329,7 @@ def check(
     timeout: int,
     max_concurrency: int,
     connect_project_configs: bool,
+    connect_sources: bool,
     skip_connect: bool,
     config_only: bool,
     verbose: bool,
@@ -337,6 +342,8 @@ def check(
     connecting = connect or connect_all
     if connect_project_configs and not connecting:
         raise click.UsageError("--connect-project-configs requires --connect or --connect-all.")
+    if connect_sources and not connecting:
+        raise click.UsageError("--connect-sources requires --connect or --connect-all.")
     if skip_connect and connecting:
         raise click.UsageError("--skip-connect cannot be combined with --connect or --connect-all.")
     if scan_compatible_sources and (
@@ -350,7 +357,7 @@ def check(
             "--scan-compatible-sources requires --include-discovered and cannot be combined with "
             "--config, --project, --config-only, --connect or --connect-all."
         )
-    if scan_compatible_sources and not _SOURCE_DISCOVERERS.keys().isdisjoint(clients):
+    if scan_compatible_sources and OPT_IN_CONNECT_CLIENTS.intersection(clients):
         raise click.UsageError("--scan-compatible-sources reads only the clients that scan reads.")
     if config_only and (config is None or include_discovered):
         raise click.UsageError(
@@ -494,7 +501,8 @@ def check(
                 )
             refusal = connect_refusal(selected[0])
             if refusal:
-                raise ValueError(f"Cannot connect to {server_id}: {refusal}")
+                unread = [w.message for w in sources.warnings if w.code == "codex_config_not_read"]
+                raise ValueError(" ".join([f"Cannot connect to {server_id}: {refusal}", *unread]))
             servers = selected
             out.print(
                 terminal_safe(f"Connecting to {server_id} from {one_line_path(servers[0].config_path)}.")
@@ -545,6 +553,7 @@ def check(
             max_surface_bytes=max_surface_bytes,
             sdk_stdio_fallback=sdk_stdio_fallback,
             connect_project_configs=connecting and (connect or connect_project_configs),
+            connect_sources=connecting and (connect or connect_sources),
             config_only=config is not None and not include_discovered,
             inject_check=inject_check or (card is not None and connecting),
             trifecta_check=trifecta_check or (card is not None and connecting),
@@ -561,6 +570,9 @@ def check(
         stage = "scan"
         report = anyio.run(operation)
         report.warnings.extend(sources.warnings)
+        config_health = report.coverage.get("config_health")
+        if sources.warnings and config_health and config_health.state == "complete":
+            config_health.state, config_health.reason = "partial", "a config file was not read"
         if not any(status.startswith("checked:") for _, status in sources.paths):
             report.warnings.append(
                 ScanWarning(

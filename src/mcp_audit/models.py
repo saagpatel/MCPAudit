@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, Any, Literal, Self, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Literal, Self, cast, get_args, get_origin
 
 from pydantic import (
     BaseModel,
@@ -264,7 +264,7 @@ class ReferencedFinding(BaseModel):
         return finding_url("MCP009" if isinstance(self, DriftFinding) else "MCP010")
 
 
-_SOURCE_FIELDS = ("enabled", "profile")
+_SOURCE_FIELDS = ("enabled", "profile", "launch_blocker")
 
 
 class ServerConfig(BaseModel):
@@ -285,6 +285,7 @@ class ServerConfig(BaseModel):
     headers_keys: list[str] = Field(default_factory=list)  # Header key names for HTTP, NEVER values
     enabled: bool | None = None  # None = the source does not say; False = declared off
     profile: str | None = None  # Codex profile name; None = always on for its client
+    launch_blocker: Literal["cwd", "unread_file"] | None = None  # why it is never started
 
     @model_serializer(mode="wrap")
     def _omit_unset_source_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1611,8 +1612,12 @@ class AuditReport(BaseModel):
             names.update(f.server_name for f in self.config_health_findings if f.server_name)
             width = max(2, len(str(len(names))))  # Keep alias ordering stable across repeated redaction.
             aliases = {name: f"server-{index:0{width}d}" for index, name in enumerate(sorted(names), start=1)}
+            profiles = sorted({audit.server.profile for audit in self.audits if audit.server.profile})
             data = redact_identifiers(data, hostname=self.hostname, name_aliases=aliases)
             _restore_fixed_words(self, data)
+            for audit, copied in zip(self.audits, cast(list[Any], data["audits"]), strict=True):
+                if audit.server.profile:  # only here: a profile can be named like a word of the report
+                    copied["server"]["profile"] = f"profile-{profiles.index(audit.server.profile) + 1:02d}"
         # Redaction may change only display text within the saved summary.
         summary = self.ensure_review_summary()
         saved = data["review_summary"]
