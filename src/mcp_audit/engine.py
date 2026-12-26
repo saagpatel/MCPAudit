@@ -61,7 +61,7 @@ from mcp_audit.models import (
 )
 from mcp_audit.observe import observation_supported, observed_annotation_findings
 from mcp_audit.overrides import OverrideApplier, OverrideConfig
-from mcp_audit.redaction import one_line, one_line_path, redact_data, redact_text, redact_url
+from mcp_audit.redaction import one_line, one_line_path, redact_data, redact_text, redact_url, report_path
 from mcp_audit.schema_rules import scan_tool_schema
 from mcp_audit.scorer import RiskScorer
 from mcp_audit.stdio_transport import DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_SURFACE_BYTES
@@ -1109,7 +1109,7 @@ def _finalize_scan(context: _ScanContext) -> AuditReport:
             if corrupted:
                 warn(
                     "pin_baseline_corrupted",
-                    f"{flag}: pin baseline file {pin_store.path} exists but could not "
+                    f"{flag}: pin baseline file {report_path(pin_store.path)} exists but could not "
                     f"be parsed ({corrupted}). Repair the file or re-pin; pin "
                     "mutations refuse to overwrite it.",
                     check=check_field,
