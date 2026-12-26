@@ -83,7 +83,7 @@ the target you name, public registry metadata and, with `--pin`, an earlier pin.
    synthetic inputs, and only required fields are filled. `--safe-tool NAME`
    waives only the `readOnlyHint` requirement for that tool; a destructive hint,
    the vetoes, an unsuitable input schema and the call budget still apply.
-   Results are not stored.
+   Results, the inputs and the server's error output are not stored.
 5. **Record.** After startup, after each call and after shutdown it records:
    - **File writes**, from `docker diff` against the freshly installed image.
    - **Network attempts**, from a sinkhole that owns the server's network
@@ -143,6 +143,29 @@ never the path of the URL.
 
 ## What a card shows
 
+Names, descriptions, addresses and paths from the server, a registry or the container
+client go through the same credential check as every other report. What looks like a
+credential is shown as `<redacted>`, and your home folder's path as `~`. The check can
+hide too much. It knows labels with a value (`password=…`, `X-Api-Key: …`), `Bearer` and
+`Basic`, login data and secret parameters in addresses, JSON web tokens, and the keys of
+OpenAI and Anthropic (`sk-`), GitHub, GitLab, Slack, npm and AWS (key IDs). It doesn't
+recognize:
+
+- other key formats, such as `sk_live_…`, `AIza…`, `hf_…`, a PEM private key or a cookie
+- a secret without a label or known form, such as a random part of an address or a host
+  name, or the value after a flag such as `-p`
+- a secret in pieces: spread over two fields, over a label in one and a value in the
+  other, or over a line break in a file name
+- a key whose upper and lower case were changed, as in a DNS lookup, or a credential or
+  home path with percent-encoded letters or signs (`password%3D…`, `sk%2Dproj…`)
+
+Paths inside the container are shown as they are, even if yours looks the same.
+
+Hashes in a pin and in hidden names can confirm a guess of a short secret. Read a card or
+pin before you share it.
+
+- A tool or prompt whose name can't be shown in full appears as `<hidden tool …>`,
+  without its description, and gets no suggested permission.
 - A tool whose name has other characters than `A-Z a-z 0-9 _ -` gets no suggested permission:
   `*` could stand for every tool, and a client can turn `a.b` into `a_b`. The card names it.
 - If a list of prompts or resources fails, the run is incomplete.
@@ -150,6 +173,13 @@ never the path of the URL.
   suggests no rules, and there is no pin. Tools that were listed still count for mismatches.
 - If an address turns out not to be public during the run, the card keeps what was seen
   until then, but suggests neither the address nor a rule, and there is no pin.
+- If one declared argument can't be shown, the suggested launch entry has
+  `<hidden arguments>` instead of all of them.
+- Errors name only what failed, with an exit code, HTTP status or kind of error. The
+  output of the container client, the installer and the server is not repeated. To see
+  why an install fails, install the package in a container of your own.
+- Log lines are switched off during a run, also with `--debug`, because they can repeat
+  server text.
 
 ## Verdicts and exit codes
 
@@ -193,9 +223,10 @@ another directory.
   also prints it to stdout.
 - `card.html`: a small self-contained page with the main content. All
   server-provided text is escaped.
-- `pin.json`: the target, tool names, redacted descriptions and annotation hints, and SHA-256
-  hashes of the target and of each tool's description, input schema and other fields
-  (`schema: mcp-audit.trust-pin/2`). A pin of another format is refused.
+- `pin.json`: the target, tool names and descriptions as a card shows them, annotation hints,
+  and SHA-256 hashes of the target and of each tool's original name, description, input schema
+  and other fields (`schema: mcp-audit.trust-pin/2`). Only the hashes and the hints are
+  compared. A pin of another format is refused; make a new one.
 
 On macOS and Linux only you can read these files (mode `0600`); on Windows the folder's
 permissions decide. Two runs of one target at the same time can leave the card of one and the
@@ -262,7 +293,9 @@ the output says so.
 
 ## Cleanup
 
-Each run tries to remove its containers and its run image, also after Ctrl-C.
+Each run tries to remove its containers and its run image, also after Ctrl-C. If that
+fails, the card names what can be left; after Ctrl-C there is no card. A step that was cut
+off by a time limit can still finish in the runtime later.
 The base images and the small sinkhole image stay cached. The
 containers and the run image carry the label `io.mcp-audit.trust=1`, so leftovers from
 a killed process can be found with:

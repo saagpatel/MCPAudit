@@ -7,7 +7,7 @@ synthetic inputs only; tool results are never resolved, stored, or forwarded.
 
 from __future__ import annotations
 
-import tempfile
+import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -25,11 +25,11 @@ from mcp_audit.http_transport import BoundedHttpClient, create_mcp_http_client
 from mcp_audit.injection import InjectionDetector
 from mcp_audit.models import PermissionCategory, ProtocolObservation, ToolInfo
 from mcp_audit.protocol import ProtocolCapture, observe_session, observe_transport
-from mcp_audit.redaction import redact_text
 from mcp_audit.stdio_transport import bounded_stdio_client
 from mcp_audit.trust.models import Observation, Phase, ToolSummary
 from mcp_audit.trust.public_http import PublicOnlyTransport
-from mcp_audit.trust.sandbox import PhaseRecord
+from mcp_audit.trust.sandbox import PhaseRecord, SandboxError
+from mcp_audit.trust.shown import shown, shown_name
 
 CLIENT_INFO = Implementation(name="mcp-audit-trust", version=__version__)
 SYNTHETIC_TEXT = "mcpaudit-synthetic"
@@ -79,11 +79,13 @@ def convert_tool(tool: SdkTool) -> ToolInfo:
 def summarize_tool(tool: ToolInfo) -> ToolSummary:
     inferred = sorted({f.category.value for f in PermissionAnalyzer().analyze_tool_keywords(tool)})
     injection = sorted({f.pattern_name for f in InjectionDetector().scan_tool(tool)})
-    description = redact_text(tool.description or "")[:MAX_DESCRIPTION] or None
+    name = shown_name("tool", tool.name)
+    # A text beside a hidden name can repeat it in another form.
+    description = shown(tool.description or "")[:MAX_DESCRIPTION] if name == tool.name else ""
     hints = tool.annotations
     return ToolSummary(
-        name=tool.name,
-        description=description,
+        name=name,
+        description=description or None,
         read_only_hint=hints.read_only_hint if hints else None,
         destructive_hint=hints.destructive_hint if hints else None,
         open_world_hint=hints.open_world_hint if hints else None,
@@ -227,7 +229,7 @@ async def _inspect(client: Client, observation: Observation, tools: list[ToolInf
     if capabilities.prompts is not None:
         try:
             prompts = await _list_all(client.list_prompts, "prompts")
-            observation.prompts = sorted(redact_text(p.name) for p in prompts)
+            observation.prompts = sorted(shown_name("prompt", p.name) for p in prompts)
         except Exception as exc:  # noqa: BLE001 - a failed optional listing is recorded, not fatal
             observation.status = "partial"
             observation.limits.append(f"Prompt listing failed ({type(exc).__name__}).")
@@ -257,7 +259,8 @@ async def observe_stdio(
     """Run one session: startup, listing, read-only-safe calls. Phases attribute effects in time."""
     capture = ProtocolCapture(ProtocolObservation())
     tools: list[ToolInfo] = []
-    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errlog:
+    # The server's own error output is never shown, so it isn't kept either.
+    with open(os.devnull, "w", encoding="utf-8") as errlog:
         budget = plan.startup_timeout + plan.max_calls * (plan.call_timeout + plan.settle_seconds + 5) + 30
         try:
             with anyio.fail_after(budget):
@@ -279,12 +282,14 @@ async def observe_stdio(
                 )
         except Exception as exc:  # noqa: BLE001 - every failure becomes card evidence
             observation.status = "partial" if observation.tools_listed else "failed"
-            observation.error = _describe(exc, errlog)
+            observation.error = f"Session failed ({_kinds(exc)})."
             if not observation.phases:
                 try:
                     await _record(observation, Phase(name="startup", error=observation.error), snapshot, 0)
                 except Exception as record_error:  # noqa: BLE001 - the session error already explains it
-                    observation.limits.append(f"Startup effects could not be recorded ({record_error}).")
+                    known = isinstance(record_error, SandboxError)
+                    reason = str(record_error) if known else type(record_error).__name__
+                    observation.limits.append(f"Startup effects could not be recorded ({reason}).")
     return tools
 
 
@@ -301,7 +306,7 @@ async def _exercise(
             continue
         calls += 1
         arguments = synthesize_arguments(tool.input_schema)
-        phase = Phase(name=f"tool:{tool.name}", tool=tool.name, arguments=arguments)
+        phase = Phase(name=f"tool:{summary.name}", tool=summary.name)
         try:
             with anyio.fail_after(plan.call_timeout):
                 result = await client.call_tool(tool.name, arguments)
@@ -325,13 +330,9 @@ def _status_code(exc: BaseException) -> object:
     return getattr(response, "status_code", None)
 
 
-def _describe(exc: BaseException, errlog: Any) -> str:
-    leaves = _leaves(exc)
-    names = ", ".join(dict.fromkeys(type(e).__name__ for e in leaves)) or type(exc).__name__
-    errlog.seek(0)
-    tail = [line.strip() for line in errlog.read()[-4000:].splitlines() if line.strip()][-3:]
-    stderr = redact_text(" | ".join(tail))[:400]
-    return f"Session failed ({names})." + (f" Server stderr: {stderr}" if stderr else "")
+def _kinds(exc: BaseException) -> str:
+    """The kinds of the errors, never their text: that can repeat what the server sent."""
+    return ", ".join(dict.fromkeys(type(e).__name__ for e in _leaves(exc)))
 
 
 async def observe_remote(
@@ -363,17 +364,14 @@ async def observe_remote(
     except Exception as exc:  # noqa: BLE001 - recorded on the card
         leaves = _leaves(exc)
         codes = sorted({str(code) for e in leaves if isinstance(code := _status_code(e), int)})
-        names = ", ".join(dict.fromkeys(type(e).__name__ for e in leaves))
         observation.status = "partial" if observation.tools_listed else "failed"
         observation.error = (
             f"The remote answered HTTP {', '.join(codes)}; its surface could not be listed without "
             "credentials or payment."
             if codes and all(code in {"401", "402", "403"} for code in codes)
-            else f"Could not list the remote surface ({names}"
+            else f"Could not list the remote surface ({_kinds(exc)}"
             + (f", HTTP {', '.join(codes)}" if codes else "")
-            + ")"
-            + (f": {redact_text(str(leaves[0]))[:160]}" if str(leaves[0]) else "")
-            + "."
+            + ")."
         )
     for summary in observation.tools:
         summary.skip_reason = "remote server: tools are not called from outside"

@@ -20,8 +20,8 @@ from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from mcp_audit.redaction import redact_text
 from mcp_audit.trust.models import Check, CheckStatus, EnvVar, PackageRef, RemoteRef, Resolution, TargetKind
+from mcp_audit.trust.shown import shown
 
 DEFAULT_REGISTRY_URL = "https://registry.modelcontextprotocol.io"
 NPM_URL = "https://registry.npmjs.org"
@@ -132,7 +132,7 @@ def target_digest(target: Target) -> str:
 def target_key(target: Target) -> str:
     """The one name of a target: for its folder, its client entry and its permissions."""
     name = (urlsplit(target.name).hostname or "") if target.kind == "url" else canonical_name(target)
-    short = re.sub(r"[^A-Za-z0-9_-]+", "-", name.rsplit("/", 1)[-1]).strip("-")[:64].rstrip("-")
+    short = re.sub(r"[^A-Za-z0-9_-]+", "-", shown(name).rsplit("/", 1)[-1]).strip("-")[:64].rstrip("-")
     return f"{short or 'server'}-{target_digest(target)[:16]}"
 
 
@@ -235,7 +235,7 @@ def _str(value: object) -> str | None:
 def _prose(value: object, limit: int = 600) -> str | None:
     """Published free text, redacted and bounded before it reaches a card."""
     text = _str(value)
-    return redact_text(text)[:limit] if text else None
+    return shown(text)[:limit] if text else None
 
 
 def _dict(value: object) -> dict[str, Any]:

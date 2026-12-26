@@ -107,7 +107,6 @@ class Phase(BaseModel):
 
     name: str
     tool: str | None = None
-    arguments: dict[str, object] | None = None
     is_error: bool | None = None
     error: str | None = None
     file_changes: list[FileChange] = Field(default_factory=list)
@@ -182,6 +181,7 @@ class VerdictCard(BaseModel):
 
 class PinnedTool(BaseModel):
     name: str
+    name_sha256: str
     description: str | None = None
     description_sha256: str
     input_schema_sha256: str
@@ -193,7 +193,7 @@ class TrustPin(BaseModel):
     schema_: Literal["mcp-audit.trust-pin/2"] = Field(default="mcp-audit.trust-pin/2", alias="schema")
     created_at: str
     target: str
-    # What pins are compared by: a registry can stop naming the server.
+    # Texts are for reading only and can be hidden; pins are compared by these digests.
     target_sha256: str
     server_name: str | None = None
     package: str | None = None

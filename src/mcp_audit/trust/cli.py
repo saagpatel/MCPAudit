@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import warnings
 from pathlib import Path
 
 import anyio
@@ -33,6 +34,7 @@ from mcp_audit.trust.sandbox import (
     SandboxConfig,
 )
 from mcp_audit.trust.session import ExercisePlan
+from mcp_audit.trust.shown import without_logs
 
 EXIT_CODES = {"no_mismatches_observed": 0, "review": 1, "do_not_install": 1, "incomplete": 3}
 
@@ -185,10 +187,17 @@ def trust(
     )
     resolver = Resolver(default_fetcher(registry_url), registry_url)
     try:
-        result = anyio.run(run_trust, target, resolver, options)
+        # Also while the event loop closes; warnings of libraries can hold what the server sent.
+        with without_logs(), warnings.catch_warnings(action="ignore"):
+            result = anyio.run(run_trust, target, resolver, options)
     except RuntimeUnavailable as exc:
         click.echo(f"Error: {exc}", err=True)
         click.echo("Nothing was installed or started. Start a container runtime and rerun.", err=True)
+        raise SystemExit(3) from None
+    except Exception as exc:  # noqa: BLE001 - a traceback would repeat text from outside
+        click.echo(
+            f"Error: The check stopped unexpectedly ({type(exc).__name__}); no card was made.", err=True
+        )
         raise SystemExit(3) from None
     card = result.card
     payload = card.model_dump_json(by_alias=True, indent=2)
@@ -218,7 +227,10 @@ def trust(
         click.echo(json.dumps(json.loads(payload), indent=2))
     else:
         paths = "not every file" if refused else ", ".join(map(one_line_path, written)) or "nothing"
-        click.echo(f"{terminal(card)}\n\nWritten: {paths}")
+        # An output that is not UTF-8 gets "?" for what it cannot print, never an error.
+        encoding = click.get_text_stream("stdout").encoding or "utf-8"
+        text = f"{terminal(card)}\n\nWritten: {paths}"
+        click.echo(text.encode(encoding, "replace").decode(encoding))
     if result.pin is None and (folders[-1] / "pin.json").exists():
         click.echo("This run made no pin. The pin.json in the folder is from an earlier run.", err=as_json)
     if failure:
