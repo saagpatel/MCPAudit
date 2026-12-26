@@ -506,6 +506,7 @@ mcp_audit/trust/diff.py
 mcp_audit/trust/diff_cli.py
 mcp_audit/trust/diff_render.py
 mcp_audit/trust/diff_run.py
+mcp_audit/trust/local.py
 mcp_audit/trust/models.py
 mcp_audit/trust/public_http.py
 mcp_audit/trust/render.py
