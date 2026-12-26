@@ -51,3 +51,9 @@ def test_nothing_is_deleted_while_codex_cannot_be_read_in_full(home: Path, how: 
         assert code == 1 and "No pins were changed" in out
         assert how == "broken file" or "from another folder" in out
     assert len(PinStore(path=home / "pins.yaml").pinned_servers()) == 3
+
+
+def test_root_markers_are_not_cured_by_another_folder(home: Path) -> None:
+    (home / "codex" / "config.toml").write_text('project_root_markers = [".hg"]\n')
+    code, out = _pin(home, "--stale")
+    assert code == 1 and "remove that setting" in out and "another folder" not in out
