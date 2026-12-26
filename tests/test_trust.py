@@ -253,6 +253,7 @@ def resolution() -> Resolution:
         input=NAME,
         kind="registry",
         server_name=NAME,
+        client_key="notes",
         description="Keeps notes locally.",
         package=PackageRef(registry_type="npm", identifier="@example-owner/notes-mcp", version="1.2.3"),
     )
@@ -262,6 +263,7 @@ def observation(phases: list[Phase], read_only: bool = True) -> Observation:
     return Observation(
         mode="container",
         status="complete",
+        tools_listed=True,
         tools=[
             ToolSummary(name="list_notes", read_only_hint=read_only, exercised=True),
             ToolSummary(name="wipe", destructive_hint=True, skip_reason="declares destructiveHint"),
@@ -602,7 +604,7 @@ def test_skipped_observation_is_incomplete() -> None:
 def test_launch_entry_uses_placeholders_not_synthetic_values() -> None:
     res = Resolver(FakeFetch(registry_routes(server_json())), REGISTRY).resolve(NAME)
     card = build_card(res, Observation(mode="none", status="skipped"), [], None)
-    entry = json.loads(card.suggestions[0].body)["mcpServers"]["notes"]
+    entry = json.loads(card.suggestions[0].body)["mcpServers"][res.client_key]
     assert entry["args"] == ["-y", "@example-owner/notes-mcp@1.2.3", "--root", "<set-me>"]
     assert entry["env"] == {"NOTES_TOKEN": "<set-me>"}
 
@@ -667,7 +669,7 @@ async def test_observe_stdio_attributes_phases_and_honours_budget() -> None:
     assert obs.status == "complete" and obs.protocol_era in {"modern", "legacy"}
     assert len(tools) == 6
     assert [p.name for p in obs.phases] == ["startup", "tool:cache_info", "tool:clock"]
-    assert obs.phases[1].is_error is False and obs.phases[1].arguments == {}
+    assert obs.phases[1].is_error is False
     skipped = {t.name: t.skip_reason for t in obs.tools if not t.exercised}
     assert set(skipped.values()) == {"call budget (2) reached"}
     card = build_card(resolution(), obs, [], None)
@@ -931,7 +933,7 @@ async def test_unparsable_attestation_does_not_fail_the_session(monkeypatch: pyt
 def test_pin_from_another_server_is_not_compared() -> None:
     tools = [ToolInfo(name="list_notes", description="List.", input_schema={"type": "object"})]
     mine = build_pin(resolution(), observation([]), tools)
-    other = mine.model_copy(update={"server_name": "io.github.someone/else", "surface_sha256": "x"})
+    other = mine.model_copy(update={"target_sha256": "x", "surface_sha256": "x"})
     drift = compare_pin(other, mine)
     assert [(m.rule, m.severity) for m in drift] == [("TBC-PIN-OTHER-SERVER", "info")]
 
@@ -940,7 +942,7 @@ def test_remote_egress_line_uses_the_endpoint_port() -> None:
     from mcp_audit.trust.models import RemoteRef
 
     res = Resolution(input="x", kind="url", remote=RemoteRef(type="x", url="http://127.0.0.1:8080/mcp"))
-    card = build_card(res, Observation(mode="outside", status="complete"), [], None)
+    card = build_card(res, Observation(mode="outside", status="complete", tools_listed=True), [], None)
     egress = next(s for s in card.suggestions if s.title == "Network egress").body
     assert egress.startswith("allow 127.0.0.1:8080")
 

@@ -13,7 +13,7 @@ from mcp_audit.models import ToolInfo
 from mcp_audit.trust.models import Check, Observation, PackageRef, Phase, Resolution, TrustPin, VerdictCard
 from mcp_audit.trust.resolve import SYNTHETIC_VALUE, Resolver
 from mcp_audit.trust.sandbox import PROXY_NAMES, Sandbox, SandboxConfig, SandboxError
-from mcp_audit.trust.session import ExercisePlan, observe_remote, observe_stdio
+from mcp_audit.trust.session import NOT_PUBLIC, ExercisePlan, observe_remote, observe_stdio
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 
 SINKHOLE_POLICY = (
@@ -125,6 +125,8 @@ async def observe_container(
                     rewrites_checked=record.rewrites_checked,
                 )
             )
+            if not (observation.tools_listed or record.changes or record.network):
+                observation.phases.pop()  # "Nothing" would read as good news here.
         except SandboxError as exc:
             observation.status = "partial" if observation.status == "complete" else observation.status
             observation.limits.append(f"Shutdown was not recorded: {exc}")
@@ -150,10 +152,7 @@ def remote_refusal(url: str, user_supplied: bool) -> str | None:
         return f"The remote host {host} did not resolve."
     addresses = {ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]) for info in infos}
     if not addresses or any(not address.is_global for address in addresses):
-        return (
-            f"The registry-supplied remote host {host} resolves to a non-public address; "
-            "not connecting. Pass the URL directly to connect anyway."
-        )
+        return NOT_PUBLIC
     return None
 
 
@@ -178,7 +177,7 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
                 resolution.remote.url, options.plan, observation, public_only=resolution.kind != "url"
             )
         else:
-            observation.status, observation.error = "skipped", refusal
+            observation.status, observation.error, observation.refused = "skipped", refusal, True
     else:
         reason = (
             f"{package.registry_type} package with {package.transport} transport "
@@ -188,6 +187,9 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
         )
         observation = Observation(mode="none", status="skipped", error=reason)
     # An empty listing still pins: a server that drops every tool is drift too.
-    pin = build_pin(resolution, observation, tools) if observation.tools_listed else None
+    sound = observation.tools_listed and not observation.refused
+    pin = build_pin(resolution, observation, tools) if sound else None
     drift = compare_pin(options.previous_pin, pin) if options.previous_pin and pin else []
-    return TrustResult(card=build_card(resolution, observation, drift, command), pin=pin)
+    card = build_card(resolution, observation, drift, command)
+    card.pin_surface_sha256 = pin.surface_sha256 if pin else None
+    return TrustResult(card=card, pin=pin)
