@@ -56,8 +56,7 @@ def test_a_rejected_entry_blocks_only_itself_in_a_connected_check(
 
 
 def test_a_broken_file_still_blocks_every_connected_check(home: Path) -> None:
-    (home / ".cursor").mkdir()
-    (home / ".cursor" / "mcp.json").write_text("{broken")
+    (home / ".mcp.json").write_text("{broken")  # a project file of the same client
     result = CliRunner().invoke(cli.main, ["check", "--connect", "--server", "claude_code:workstation:good"])
     assert result.exit_code != 0 and "no config diagnostics" in " ".join(result.output.split())
 

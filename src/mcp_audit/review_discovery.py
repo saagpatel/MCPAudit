@@ -7,10 +7,10 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from mcp_audit.discovery import _DISCOVERERS
+from mcp_audit.discovery import _DISCOVERERS, _SOURCE_DISCOVERERS
 from mcp_audit.discovery._config import decode_config
 from mcp_audit.discovery._entry import parse_server_map
-from mcp_audit.discovery.base import ConfigParseError, look
+from mcp_audit.discovery.base import ConfigDiscoverer, ConfigParseError, look
 from mcp_audit.discovery.claude_code import parse_mapping
 from mcp_audit.models import ClientType, ScanWarning, ServerConfig
 from mcp_audit.redaction import report_path
@@ -27,6 +27,7 @@ class ReviewSources:
     errors: list[ConfigParseError] = field(default_factory=list)
     paths: list[tuple[str, str]] = field(default_factory=list)
     warnings: list[ScanWarning] = field(default_factory=list)
+    adapters: dict[ClientType, ConfigDiscoverer] = field(default_factory=dict, compare=False, repr=False)
 
 
 class _SourceLimitError(ValueError):
@@ -75,11 +76,13 @@ def _check_structure(text: str) -> None:
         index += 1
 
 
-def _read_bounded(path: Path, *, explicit: bool) -> str:
+def _read_bounded(path: Path, *, explicit: bool, structure: bool = True) -> str:
     if explicit:
         path = path.resolve(strict=True)
     elif any(part.is_symlink() for part in (path, *path.parents)):
-        raise _SourceLimitError("symlink skipped; select it explicitly with --config")
+        # Only Codex files are read without a structure check, and --config cannot read TOML.
+        hint = "select it explicitly with --config" if structure else "linked Codex files are not read"
+        raise _SourceLimitError(f"symlink skipped; {hint}")
     if not stat.S_ISREG(path.stat().st_mode):
         raise ValueError("config path is not a regular file")
     descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
@@ -93,7 +96,8 @@ def _read_bounded(path: Path, *, explicit: bool) -> str:
     if len(content) > MAX_CONFIG_BYTES:
         raise _SourceLimitError(f"config exceeds {MAX_CONFIG_BYTES}-byte limit")
     text = content.decode("utf-8-sig")
-    _check_structure(text)
+    if structure:
+        _check_structure(text)
     return text
 
 
@@ -106,6 +110,11 @@ def _parse_source(
     explicit: bool,
     scan_compatible: bool = False,
 ) -> list[ServerConfig]:
+    if client in _SOURCE_DISCOVERERS:
+        found = sources.adapters[client].parse(path, sources.errors)
+        if len(found) + len(sources.servers) > MAX_SERVERS:
+            raise _SourceLimitError(f"config exceeds {MAX_SERVERS}-server review limit")
+        return found
     text = _read_bounded(path, explicit=explicit)
     data = decode_config(
         text,
@@ -197,11 +206,16 @@ def review_sources(
     if config is None or include_discovered:
         # Only the first of two equal paths is the project's; run from home, the other is the user's own.
         moved = {Path.cwd() / name: project / name for name in (".mcp.json", ".vscode/mcp.json")}
-        selected_clients = clients or tuple(_DISCOVERERS)
-        for client, discoverer in _DISCOVERERS.items():
+        known = dict(_DISCOVERERS) if scan_compatible else {**_DISCOVERERS, **_SOURCE_DISCOVERERS}
+        selected_clients = clients or tuple(known)
+        for client, discoverer in known.items():
             if client not in selected_clients:
                 continue
-            paths = discoverer().config_paths()
+            adapter = sources.adapters[client] = discoverer()
+            paths = adapter.config_paths()
+            for skip in adapter.skipped:
+                sources.errors.append(skip)
+                sources.paths.append((skip.path, f"skipped: {skip.reason}"))
             candidates.extend((moved.pop(path, path), client, False) for path in paths)
         if ClientType.CURSOR in selected_clients and not scan_compatible:
             candidates.append((project / ".cursor" / "mcp.json", ClientType.CURSOR, False))
@@ -259,4 +273,5 @@ def review_sources(
 
 
 def server_identity(server: ServerConfig) -> str:
-    return f"{server.client.value}:{server.scope}:{server.name}"
+    base = f"{server.client.value}:{server.scope}:{server.name}"
+    return f"{base}@{server.profile}" if server.profile else base

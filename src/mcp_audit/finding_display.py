@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from rich.console import Console
 
 from mcp_audit.models import AuditReport
+from mcp_audit.review_discovery import server_identity
 from mcp_audit.taxonomy import config_health_rule_id, finding_copy, finding_url
 from mcp_audit.terminal_text import terminal_safe
 
@@ -107,9 +108,7 @@ def finding_views(report: AuditReport) -> Iterator[FindingView]:
         paths = finding.config_paths or [audit.server.config_path for audit in audits]
         labels = list(
             dict.fromkeys(
-                f"{audit.server.source_label} | identity: "
-                f"{audit.server.client.value}:{audit.server.scope}:{audit.server.name}"
-                for audit in audits
+                f"{audit.server.source_label} | identity: {server_identity(audit.server)}" for audit in audits
             )
         )
         yield _view(
@@ -145,8 +144,7 @@ def finding_views(report: AuditReport) -> Iterator[FindingView]:
             yield _view(
                 record,
                 server=server.name,
-                source=f"{server.source_label} | identity: "
-                f"{server.client.value}:{server.scope}:{server.name}",
+                source=f"{server.source_label} | identity: {server_identity(server)}",
                 config_path=server.config_path,
                 config_pointer=server.config_pointer or "",
             )

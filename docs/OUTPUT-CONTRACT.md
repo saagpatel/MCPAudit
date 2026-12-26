@@ -21,7 +21,8 @@ runs before source reads. `would-silently-shrink` prints its reason and a
 shell-quoted replacement command on stderr, labelled **not exact**, then exits
 2 without scanning or writing artifacts. For example, bare `scan` suggests
 `mcp-audit check --include-discovered --connect-all`, which tries to
-start or contact every workstation server, but no project server; the suggestion
+start or contact every workstation server of the clients that `scan` read, but no
+project server and no Codex server; the suggestion
 requires manual review and is never executed automatically. Unsafe argument
 values are withheld from both lines.
 
@@ -460,13 +461,14 @@ unless `--include-discovered` is explicit. Saved overrides are not loaded for
 explicit-file checks unless selected; remembered preferences are not loaded.
 An explicit policy evaluates evidence without
 enabling extra checks. Single-server connections require
-`--connect --server CLIENT:SCOPE:NAME` and exactly one matching entry with no
-collected config diagnostic for it or for a whole file. A rejected entry of another
-server does not block it. Fleet connections require `--connect-all`, which
+`--connect --server CLIENT:SCOPE:NAME` (with `@PROFILE` for a Codex profile entry)
+and exactly one matching entry with no collected config diagnostic for it or for a whole file. A rejected entry of another
+server does not block it. A Codex server is refused before connecting: it is read, never started. Fleet connections require `--connect-all`, which
 conflicts with `--connect` and `--server`. The fleet uses the same source selection
-as static review, retains skipped project audits and their warnings, and connects
-project servers only with `--connect-project-configs`. That opt-in requires either
-connection mode. `--max-concurrency` and per-session `--timeout` apply to the fleet;
+as static review, retains skipped project audits and their warnings, connects
+project servers only with `--connect-project-configs`, and never connects Codex
+servers (`source_not_connected` warns for each one left out).
+The project opt-in requires either connection mode. `--max-concurrency` and per-session `--timeout` apply to the fleet;
 queue wait is excluded from the timeout. Eligible large fleets use the same CLI
 sharding path as legacy `scan`. No report fields or schema version change. Setup and
 artifact-write errors exit 1; artifact path validation errors exit 2 before any

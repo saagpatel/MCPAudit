@@ -108,6 +108,10 @@ class ConfigDiscoverer(ABC):
 
     client: ClassVar[ClientType | None] = None  # without it, lost locations are only logged or skipped
 
+    def __init__(self) -> None:
+        # Sources ``config_paths`` found but does not return, each with its reason.
+        self.skipped: list[ConfigParseError] = []
+
     @abstractmethod
     def config_paths(self) -> list[Path]:
         """Return candidate config file paths for this client."""

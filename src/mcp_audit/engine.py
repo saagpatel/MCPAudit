@@ -71,6 +71,17 @@ from mcp_audit.text_limits import MAX_FIELD_BYTES, bounded_text
 logger = logging.getLogger(__name__)
 
 
+# Servers of these clients are reviewed and listed, never started.
+READ_ONLY_CLIENTS = frozenset({ClientType.CODEX})
+
+
+def connect_refusal(server: ServerConfig) -> str | None:
+    """Why this server is never started, even when it is chosen by name."""
+    if server.client in READ_ONLY_CLIENTS:
+        return "its source is read and reviewed here, but never started."
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class ScanOptions:
     """Configuration for one :func:`run_scan` invocation.
@@ -682,7 +693,16 @@ async def _analyze_server(context: _ScanContext, idx: int, srv: ServerConfig) ->
     project_skipped = (
         srv.scope == "project" or srv.project_path is not None
     ) and not opts.connect_project_configs
-    skip_connect = opts.skip_connect or project_skipped
+    # Servers from sources added after the first five are reviewed statically, never started.
+    not_connected = connect_refusal(srv)
+    skip_connect = opts.skip_connect or project_skipped or not_connected is not None
+    if not_connected and not opts.skip_connect and not project_skipped:
+        warn(
+            "source_not_connected",
+            f"Server '{redact_text(srv.name)}' ({srv.client.value}) not connected: {not_connected}",
+            check="connection",
+            servers=[srv.name],
+        )
     if project_skipped:
         launch = (
             shlex.join(cast(list[str], redact_data([srv.command, *srv.args])))

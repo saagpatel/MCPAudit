@@ -93,7 +93,7 @@ def test_discover_reports_lost_places(home: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(Path, place, lambda: (_ for _ in ()).throw(error()))
     names, errors = _discover()
     assert not names and {e.reason for e in errors} == {f"cannot resolve config paths: {error.__name__}"}
-    lost = [ClientType.CLAUDE_CODE, ClientType.VSCODE] if place == "cwd" else list(ClientType)
+    lost = [ClientType.CLAUDE_CODE, ClientType.VSCODE] if place == "cwd" else list(_DISCOVERERS)
     assert sorted(e.client for e in errors) == sorted(lost)
     assert len(review_sources(home / ".claude.json", project=home).servers) == 1
 
