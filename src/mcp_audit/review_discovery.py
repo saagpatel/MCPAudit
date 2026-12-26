@@ -13,6 +13,7 @@ from mcp_audit.discovery._entry import parse_server_map
 from mcp_audit.discovery.base import ConfigDiscoverer, ConfigParseError, look
 from mcp_audit.discovery.claude_code import parse_mapping
 from mcp_audit.discovery.codex import CodexDiscoverer, unread_layers
+from mcp_audit.discovery.extension import settings_path
 from mcp_audit.models import ClientType, ScanWarning, ServerConfig
 from mcp_audit.redaction import report_path
 
@@ -283,6 +284,8 @@ def review_sources(
             sources.servers.extend(servers)
             label = "; explicit file; parsed as Claude-style config" if explicit else ""
             sources.paths.append((str(path), f"checked: {len(servers)} entries{label}"))
+            if client == ClientType.CLAUDE_EXTENSION:  # its switch is read too, so no report goes over it
+                sources.paths.append((str(settings_path(path)), "read: on/off switch of the extension"))
     codex = sources.adapters.get(ClientType.CODEX)
     for path in codex.custom_roots if isinstance(codex, CodexDiscoverer) else ():
         sources.warnings.append(
