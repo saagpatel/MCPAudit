@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.redaction import one_line_path
+from mcp_audit.trust.local import LocalError, read_project, resolve_folder, tree_digest
 from mcp_audit.trust.models import TrustPin
 from mcp_audit.trust.render import html, terminal
 from mcp_audit.trust.resolve import (
@@ -166,9 +167,11 @@ def trust(
     evidence, not a guarantee. See docs/guides/trust-before-connect.md.
 
     TARGET is an MCP Registry name (io.github.owner/name), npm:PACKAGE[@VERSION],
-    pypi:PACKAGE[==VERSION], or an https:// remote URL. Packages are installed
-    in one throwaway container with normal network access, then run in a second
-    one with no real network. Neither has host mounts or credentials.
+    pypi:PACKAGE[==VERSION], local:PATH (a Python project folder, copied and
+    never mounted), or an https:// remote URL. Packages, or the dependencies of
+    a local folder, are installed in one throwaway container with normal network
+    access, then run in a second one with no real network. Neither has host
+    mounts or credentials.
     Proxy settings are not passed on, so an install behind a proxy can fail. With
     --allow-install-scripts, package code runs during the networked install.
     Remote servers are only listed from outside. Writes a verdict card
@@ -215,10 +218,31 @@ def trust(
         previous_pin=previous,
     )
     resolver = Resolver(default_fetcher(registry_url), registry_url)
+    project: Path | None = None
+    digest = ""
+    if checked.kind == "local":
+        try:
+            project = resolve_folder(checked.name)
+            read_project(project)
+            target_folder = folders[-1].resolve()
+            if target_folder == project or project in target_folder.parents:
+                raise LocalError(
+                    "The output folder is inside the project folder, which would change it. "
+                    "Use --out with a folder elsewhere."
+                )
+            digest = tree_digest(project)
+        except (LocalError, OSError) as exc:
+            reason = str(exc) if isinstance(exc, LocalError) else type(exc).__name__
+            click.echo(f"Error: The folder cannot be checked. {reason}", err=True)
+            raise SystemExit(3) from None
     try:
         # Also while the event loop closes; warnings of libraries can hold what the server sent.
         with without_logs(), warnings.catch_warnings(action="ignore"):
             result = anyio.run(run_trust, target, resolver, options)
+    except LocalError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        click.echo("Nothing was copied or started.", err=True)
+        raise SystemExit(3) from None
     except RuntimeUnavailable as exc:
         click.echo(f"Error: {exc}", err=True)
         click.echo("Nothing was installed or started. Start a container runtime and rerun.", err=True)
@@ -231,6 +255,14 @@ def trust(
             f"Error: The check stopped unexpectedly ({type(exc).__name__}); no card was made.", err=True
         )
         raise SystemExit(3) from None
+    if project is not None:
+        try:
+            changed = tree_digest(project) != digest
+        except (LocalError, OSError):
+            changed = True
+        if changed:
+            click.echo("Error: The folder changed during the check, so no card was written.", err=True)
+            raise SystemExit(3)
     card = result.card
     payload = card.model_dump_json(by_alias=True, indent=2)
     written: list[Path] = []

@@ -29,7 +29,7 @@ def with_version(target: str, version: str) -> str:
     parsed = parse_target(target)
     if parsed.version:
         raise TargetError("Give the target without a version; the old and new versions come after it.")
-    if parsed.kind == "url":
+    if parsed.kind in {"url", "local"}:
         raise TargetError("trust-diff compares published versions: registry, npm or PyPI targets only.")
     version = version.strip()
     if version == "latest" or (parsed.kind != "registry" and not is_exact_version(parsed.kind, version)):
