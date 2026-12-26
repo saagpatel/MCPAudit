@@ -41,7 +41,8 @@ One more source is read only when you ask for it: `--running` runs `ps`.
 that Codex lists, so a pin is not called stale because only Codex still has the server. If a Codex file
 cannot be read in full, or a file that Codex can use is not read here (see above), both stop with
 exit code 1 and change no pin, as they do for an unread client config. In a repository with a
-`.codex/config.toml`, run `pin` from another folder. A `config.toml` that is a link is not read, so
+`.codex/config.toml`, run `pin` from another folder. If a Codex file sets `project_root_markers`, another folder
+does not help: remove that setting. A `config.toml` that is a link is not read, so
 while it is one, both stop too.
 
 ## Seen servers
