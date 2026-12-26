@@ -284,7 +284,9 @@ def test_a_folder_below_a_linked_one_is_fine(monkeypatch: pytest.MonkeyPatch, tm
     (tmp_path / "real").mkdir()
     (tmp_path / "link").symlink_to(tmp_path / "real")
     _writes(monkeypatch)
-    assert CliRunner().invoke(trust, [NAME, "--out", str(tmp_path / "link/out")]).exit_code == 0
+    out = tmp_path / "link/user:correcthorse@out"  # A login in the path is shown nowhere.
+    result = CliRunner().invoke(trust, [NAME, "--out", str(out)])
+    assert result.exit_code == 0 and "correcthorse" not in result.output and (out / "card.json").exists()
 
 
 def test_only_the_owner_can_read_what_is_written(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
