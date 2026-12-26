@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+CLAUDE_LIST_NOTE = (
+    "MCPAudit ran `claude mcp list`, which may have started and contacted servers of Claude Code"
+)
+
 
 class SeenServers(BaseModel):
     """Counts and problems from looking for seen servers; the names are listed elsewhere.
@@ -11,6 +15,7 @@ class SeenServers(BaseModel):
     None of it is a finding, so it changes no grade or estimate.
     """
 
+    from_claude_cli: bool = False  # `claude mcp list` ran
     running: bool = False  # `ps` ran
     named_servers: int = 0
     unnamed_processes: int = 0
@@ -20,7 +25,7 @@ class SeenServers(BaseModel):
     @property
     def notes(self) -> list[str]:
         """Plain sentences for the terminal and HTML."""
-        notes: list[str] = []
+        notes = [f"{CLAUDE_LIST_NOTE}."] if self.from_claude_cli else []
         if self.unnamed_processes:
             notes.append(
                 f"{self.unnamed_processes} other processes mention MCP in their command line and could "

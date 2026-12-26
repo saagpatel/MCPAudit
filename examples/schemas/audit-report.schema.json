@@ -2416,6 +2416,11 @@
     "SeenServers": {
       "description": "Counts and problems from looking for seen servers; the names are listed elsewhere.\n\nNone of it is a finding, so it changes no grade or estimate.",
       "properties": {
+        "from_claude_cli": {
+          "default": false,
+          "title": "From Claude Cli",
+          "type": "boolean"
+        },
         "running": {
           "default": false,
           "title": "Running",

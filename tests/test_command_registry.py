@@ -432,6 +432,7 @@ mcp_audit/artifact_paths.py
 mcp_audit/canonical.py
 mcp_audit/check_cli.py
 mcp_audit/checkup.py
+mcp_audit/claude_list.py
 mcp_audit/cli.py
 mcp_audit/client_filter.py
 mcp_audit/confighealth.py

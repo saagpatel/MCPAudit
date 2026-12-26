@@ -12,6 +12,7 @@ from rich.console import Console
 from mcp_audit.coverage import missing_checks
 from mcp_audit.finding_display import _view, recheck_source
 from mcp_audit.models import AuditReport, ConnectionMode, ReviewActionDisplay, ServerAudit
+from mcp_audit.source_models import CLAUDE_LIST_NOTE
 from mcp_audit.taxonomy import FINDING_COPY, config_health_rule_id, finding_copy, finding_url
 from mcp_audit.terminal_text import terminal_safe
 
@@ -182,6 +183,7 @@ def _coverage(report: AuditReport) -> str:
 def what_happened(report: AuditReport, *, explicit_config: bool = False) -> str:
     """Describe auditor reach using execution state, never empty findings."""
     config = report.coverage.get("config_health")
+    listed = report.seen_servers is not None and report.seen_servers.from_claude_cli
     read = (
         "Reviewed configuration evidence"
         if config and config.state == "complete"
@@ -189,6 +191,8 @@ def what_happened(report: AuditReport, *, explicit_config: bool = False) -> str:
     )
     if report.connection_mode == ConnectionMode.SKIPPED:
         first = f"{read}; started no servers and contacted no MCP endpoints"
+        if listed:
+            first = f"{read}; MCPAudit itself started no servers and contacted no MCP endpoints"
     elif report.connection_mode == ConnectionMode.ATTEMPTED:
         attempted = [a for a in report.audits if a.connection_status != "skipped"]
         contacted = (
@@ -203,6 +207,8 @@ def what_happened(report: AuditReport, *, explicit_config: bool = False) -> str:
         )
     else:
         first = f"{read}; connection reach was not recorded"
+    if listed:
+        first += f". {CLAUDE_LIST_NOTE}"
     metadata = report.coverage.get("metadata")
     tools = (
         "metadata listing completed"

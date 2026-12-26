@@ -1569,7 +1569,7 @@ class AuditReport(BaseModel):
     coverage: dict[str, CheckCoverage] = Field(default_factory=dict)
     review_summary: ReviewSummary | None = None
     suppressed: list[SuppressedFinding] = Field(default_factory=list)
-    seen_servers: SeenServers | None = None  # set when `ps` was asked for
+    seen_servers: SeenServers | None = None  # set when `claude mcp list` or `ps` was asked for
 
     def ensure_review_summary(self) -> ReviewSummary:
         """Freeze once at first presentation/export, after scan and policy evaluation."""
