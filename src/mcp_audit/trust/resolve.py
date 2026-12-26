@@ -684,19 +684,20 @@ class Resolver:
             if not cursor:
                 break
         # In a fixed order: the registry's own order must not decide the result.
-        listing: list[dict[str, Any]] = []
+        listing: list[tuple[dict[str, Any], list[str]]] = []
         unsure = bool(cursor)
         for entry in sorted(entries, key=lambda entry: str(entry["server"]["name"])):
             server = entry["server"]
             remotes = [r for r in (_remote(raw) for raw in _list(server.get("remotes"))) if r is not None]
-            listed = any(_normal_url(r.url) == wanted for r in remotes)
+            types = [r.type for r in remotes if _normal_url(r.url) == wanted]
+            listed = bool(types)
             if not namespace_covers(server["name"], host):
                 # Anyone can list any URL; only an entry whose verified namespace owns the
                 # host speaks for it.
                 outsiders += listed
             elif listed:
                 _check(_Answer, entry, "The registry's entry for this address")
-                listing.append(entry)
+                listing.append((entry, types))
             else:
                 try:
                     _check(_Answer, entry, "")
@@ -705,9 +706,12 @@ class Resolver:
         status: CheckStatus = "info"
         summary = f"No registry entry under {namespace} lists this remote"
         if listing:
-            for found in reversed(listing):  # So the status kept is that of the entry applied below.
+            for found, _ in reversed(listing):  # So the status kept is that of the entry applied below.
                 _status_checks(resolution, found, check_latest=False)
-            self._apply_server_json(resolution, listing[0]["server"])
+            entry, types = listing[0]
+            self._apply_server_json(resolution, entry["server"])
+            if resolution.remote is not None and resolution.remote.type not in types:
+                resolution.remote.type = types[0]
             status, summary = "pass", f"Registry entry {resolution.server_name} lists this remote"
         elif outsiders:
             status = "warn"

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import select
 import signal
 import socket
 import socketserver
@@ -33,6 +34,7 @@ SO_ORIGINAL_DST = 80
 FAKE_NET = ipaddress.IPv4Network("198.18.0.0/15")
 MAX_PEEK = 4096
 MAX_RECORDS = 20_000  # A server can connect without end; the log says when it stops recording.
+PROC = "/proc/net"
 
 _lock = threading.Lock()
 _names: dict[str, str] = {}
@@ -52,7 +54,7 @@ def emit(record: dict[str, object]) -> None:
     global _seq, _closed
     with _lock:
         if record["kind"] == "end":
-            record, _closed = {"kind": "end", "count": _seq + 1}, True
+            record, _closed = {**record, "count": _seq + 1}, True
         elif _closed:
             return
         elif _seq >= MAX_RECORDS:
@@ -61,6 +63,26 @@ def emit(record: dict[str, object]) -> None:
         record = {"seq": _seq, "t": round(time.monotonic(), 3), **record}
         sys.stdout.write(json.dumps(record, sort_keys=True) + "\n")
         sys.stdout.flush()
+
+
+def dropped(ipv6: bool) -> dict[str, int] | None:
+    """What the system says it dropped in this network namespace; the recorder never saw that."""
+    found: dict[str, int] = {}
+    try:
+        for file, table, wanted in (
+            ("snmp", "Udp:", ("InErrors",)),
+            ("netstat", "TcpExt:", ("ListenOverflows", "ListenDrops")),
+        ):
+            with open(f"{PROC}/{file}", encoding="ascii") as text:
+                names, values = [line.split() for line in text if line.startswith(table)]
+            counts = dict(zip(names, values, strict=True))
+            found |= {name: int(counts[name]) for name in wanted}
+        if ipv6:
+            with open(f"{PROC}/snmp6", encoding="ascii") as text:
+                found["Udp6InErrors"] = int(dict(line.split() for line in text)["Udp6InErrors"])
+    except (OSError, ValueError, KeyError):
+        return None
+    return found
 
 
 def fake_address(name: str) -> str:
@@ -273,6 +295,7 @@ class Recorded(socketserver.BaseServer):
 
 class Tcp4(Recorded, socketserver.ThreadingTCPServer):
     allow_reuse_address = True
+    request_queue_size = 1024
     daemon_threads = True
 
 
@@ -297,7 +320,8 @@ class Udp6(Udp4):
         super().server_bind()
 
 
-def serve(server: socketserver.BaseServer) -> None:
+def serve(server: socketserver.TCPServer) -> None:
+    server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)  # The system caps it.
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
@@ -309,7 +333,7 @@ def main() -> int:
         return 1
     # Blocked before any thread starts, so that only sigwait below takes it.
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-    servers: list[socketserver.BaseServer] = [
+    servers: list[socketserver.TCPServer] = [
         Udp4(("127.0.0.1", DNS_PORT), DnsSink),
         Tcp4(("127.0.0.1", TCP_PORT), TcpSink),
         Udp4(("127.0.0.1", UDP_PORT), UdpSink),
@@ -323,11 +347,20 @@ def main() -> int:
             ]
         except OSError:
             ipv6 = False
+    before = dropped(ipv6)
     for server in servers:
         serve(server)
     emit({"kind": "ready", "ipv6": ipv6})
     signal.sigwait({signal.SIGTERM})
-    emit({"kind": "end"})
+    waiting = True
+    for _ in range(60):  # What already waits in a queue or a thread is still recorded.
+        time.sleep(0.05)
+        waiting = bool(select.select(servers, [], [], 0)[0]) or threading.active_count() > len(servers) + 1
+        if not waiting:
+            break
+    after = dropped(ipv6)
+    lost = {name: after[name] - before[name] for name in after} if before and after else None
+    emit({"kind": "end", "waiting": waiting, "dropped": lost})
     return 0
 
 
