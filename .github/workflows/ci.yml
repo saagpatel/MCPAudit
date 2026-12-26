@@ -250,7 +250,7 @@ jobs:
           set -euo pipefail
           uv sync --all-packages --locked --dev
           uv run coverage combine "$RUNNER_TEMP"/measured/*/coverage.*
-          uv run coverage report --fail-under=85
+          uv run coverage report --fail-under=99.9
 
   install-shape:
     runs-on: ubuntu-latest
