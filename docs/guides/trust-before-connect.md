@@ -120,7 +120,8 @@ Some valid but unusual targets are refused with a message instead of guessed at:
   way PyPI spells it: `1.0` is refused if the release is called `1.0.0`.
 - an npm or PyPI package whose `registryBaseUrl` is not `https://registry.npmjs.org`
   or `https://pypi.org`, matching its type
-- a remote address that is not `https://`, or that has credentials, a query or a
+- a remote address that is not `https://` (only for `localhost`, `127.0.0.1` and `::1` can
+  you name an `http://` address), or that has credentials, a query or a
   fragment
 - a registry answer in which a field that `trust` reads is `null`, a status other than
   `active`, `deprecated` or `deleted` (a missing one is shown as `unknown`), or a package
@@ -177,6 +178,8 @@ pin before you share it.
   clean-up worked. For a remote server the session was still open at the end and its list of
   tools was the same as at the start. Otherwise the
   card says what is missing, suggests no rules and never ends with `no_mismatches_observed`.
+- What an incomplete card shows was really seen, but something can be missing. That it shows
+  nothing of a kind says nothing.
 - The isolation is read back as soon as the server's container exists, before the MCP
   handshake. If the network, mounts, user, capabilities or another setting are not as asked
   for, or can't be read, no tool is called and the server is stopped; if the runtime doesn't
@@ -294,8 +297,9 @@ baseline stays.
 
 Every output is a new file that takes the place of the old one, so nothing is written through a
 link in the folder. The output folder itself can't be a link, and one that exists at the start
-must stay the same. Both are checked at the start and before each file; if one changed, the
-command ends with 2 and writes no more.
+must still be the same when writing starts. Otherwise the command ends with 2 and writes no
+file. All files go to the folder that was checked, even if it is moved meanwhile, and the
+output says so. On Windows it is checked before each file instead.
 
 If a run makes no pin, a `pin.json` that is still in the folder is from an earlier run, and
 the output says so.
@@ -307,7 +311,8 @@ the output says so.
 - Only tools declared read-only (plus any `--safe-tool`) can be called. Every
   other tool's behaviour is unobserved.
 - Effects are attributed to the phase in which they appeared. Background
-  activity can land in a neighbouring phase.
+  activity can land in a neighbouring phase. If the session breaks off or the server ends by itself, what follows is shown
+  as `the rest of the run` and not taken for the shutdown.
 - A file already changed in an earlier phase is reported again when its size
   or modification time moves while the server runs, and reported as deleted
   when it disappears. A rewrite that keeps both size and time, or one during
@@ -316,7 +321,7 @@ the output says so.
 - Recorded host names are reduced to letters, digits, `.`, `-` and `:`; any
   other character a server put in a name shows as `?`.
 - The network recorder numbers its lines and stops after 20,000. A missing or unreadable
-  line, a line that is not understood, an attempt it could not handle, a missing end or a
+  line, a line that is not understood, details without their attempt, a connection twice, an attempt it could not handle, a missing end or a
   reached limit makes the run incomplete. So does any increase in the system's counters `InErrors` (UDP),
   `Udp6InErrors`, `ListenOverflows` and `ListenDrops`; the card says how many packets that
   were. Other losses, such as in the network interface or connection tracking, are not seen.

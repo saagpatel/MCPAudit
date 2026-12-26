@@ -143,7 +143,7 @@ _LASTING = {
 }
 
 
-def _kind(change: FileChange) -> Literal["outside", "lasting", "other", "home", "harmless"]:
+def _kind(change: FileChange) -> Literal["outside", "lasting", "other", "link", "home", "harmless"]:
     """What a write means. The runtime reports where a file really is, also behind a link."""
     if not change.in_home:
         return "outside"
@@ -153,8 +153,9 @@ def _kind(change: FileChange) -> Literal["outside", "lasting", "other", "home", 
     starts = {parts[:length] for length in (1, 2, 3)}
     if starts & _LASTING:
         return "lasting"
-    harmless = starts & _HARMLESS and not (parts in _HARMLESS and change.link)
-    return "harmless" if harmless else "other"
+    if parts in _HARMLESS and change.link:
+        return "link"
+    return "harmless" if starts & _HARMLESS else "other"
 
 
 def _by_kind(changes: list[FileChange]) -> dict[str, list[FileChange]]:
@@ -165,8 +166,12 @@ def _by_kind(changes: list[FileChange]) -> dict[str, list[FileChange]]:
         if change.change != "deleted"
         for parent in PurePosixPath(change.path).parents
     }
-    kinds = ("outside", "lasting", "other", "home", "harmless")
+    kinds = ("outside", "lasting", "other", "link", "home", "harmless")
     found: dict[str, list[FileChange]] = {kind: [] for kind in kinds}
+    if any(
+        change.change == "deleted" and str(PurePosixPath(change.path).parent) == HOME for change in changes
+    ):
+        folders.add(HOME)  # What was removed from the home explains why it is listed itself.
     for change in changes:
         if not change.in_home or change.path not in folders:
             found[_kind(change)].append(change)
@@ -254,6 +259,7 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
     rules: tuple[tuple[str, Severity, str, str], ...] = (
         ("lasting", "medium", "TBC-HOME-CONFIG-WRITE", "Changed files that other programs read or run later"),
         ("other", "low", "TBC-HOME-WRITE", "Keeps files in its home"),
+        ("link", "low", "TBC-HOME-WRITE", "Made a link of a place for caches or temporary files"),
         ("home", "low", "TBC-HOME-WRITE", "Changed its home directory itself"),
         ("harmless", "info", "TBC-STARTUP-WRITE", "Wrote caches or temporary files"),
     )
@@ -293,14 +299,16 @@ def settle(observation: Observation) -> None:
         missing.append(f"These calls got no usable answer: {', '.join(silent)}.")
     elif calls and all(phase.is_error for phase in calls):
         missing.append("Every call returned an error.")
-    elif not calls and observation.mode == "container" and observation.tools_listed:
-        observation.limits.append("No tool was called.")
     # A rewrite during shutdown is never seen; the limits say so.
     unchecked = [p.name for p in observation.phases if not p.rewrites_checked and p.name != "shutdown"]
     if unchecked:
         missing.append(f"Rewritten files could not all be checked during: {', '.join(unchecked)}.")
+    missing += (gap for phase in observation.phases for gap in phase.gaps)
     if over := [phase.name for phase in observation.phases if phase.file_changes_truncated]:
         missing.append(f"More files changed than can be recorded during: {', '.join(over)}.")
+    missing[:] = dict.fromkeys(missing)  # Each reason once.
+    if not calls and not missing and observation.mode == "container":
+        observation.limits.append("No tool was called.")
     if missing:
         observation.network_policy = None  # It says that the recorder worked.
         observation.status = "partial" if observation.status == "complete" else observation.status

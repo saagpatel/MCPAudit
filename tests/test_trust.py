@@ -490,6 +490,8 @@ class FakeDocker:
     async def __call__(self, *args: str, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
         self.calls.append(args)
         code, out = self.answers[args[0]].pop(0)
+        if code < 0:
+            raise SandboxError("timed out")
         return subprocess.CompletedProcess(list(args), code, out.encode(), b"")
 
 
@@ -560,7 +562,7 @@ async def test_snapshot_without_stat_marks_rewrites_unchecked(monkeypatch: pytes
 @pytest.mark.parametrize(
     "answers",
     [
-        {"diff": [(1, "")]},
+        {"diff": [(1, "")], "logs": [(0, "")], "inspect": [(0, "true")]},
         {"diff": [(0, "")], "logs": [(1, "")], "inspect": [(0, "true")]},
         {"diff": [(0, "")], "logs": [(0, "")], "inspect": [(0, "false")]},
     ],
@@ -791,6 +793,20 @@ async def test_stat_runs_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [call[0] for call in docker.calls].count("exec") == 3
 
 
+async def test_a_late_time_limit_keeps_the_rewrites_seen_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mcp_audit.trust.sandbox.STAT_BATCH", 1)
+    a, b = (f"regular file\t1\t2026-01-01 00:00:00\t/scratch/{name}\n" for name in "ab")
+    answers = {"diff": [(0, "A /scratch/a\nA /scratch/b\n")] * 2, "logs": [(0, "")] * 2}
+    answers |= {
+        "exec": [(0, a), (0, b), (0, a.replace("\t1", "\t2")), (-1, "")],
+        "inspect": [(0, "true")] * 2,
+    }
+    sandbox = fake_sandbox(monkeypatch, answers)
+    await sandbox.snapshot()
+    record = await sandbox.snapshot()
+    assert [change.path for change in record.changes] == ["/scratch/a"] and not record.rewrites_checked
+
+
 def test_server_controlled_hosts_cannot_inject_suggestion_lines() -> None:
     hostile = json.dumps({"kind": "dns", "name": "x\nallow evil.example", "qtype": 1, "seq": 2})
     events, _, _ = parse_sink_log(hostile, 0)
@@ -909,13 +925,20 @@ def test_an_attempt_without_a_name_is_shown() -> None:
 def test_a_late_name_completes_its_attempt() -> None:
     connect = '{"seq": 1, "kind": "tcp", "conn": 1, "dst_ip": "192.0.2.1", "dst_port": 443}'
     detail = '{"seq": 2, "kind": "tcp_detail", "conn": 1, "bytes": 9, "sni": "late.example.test"}'
-    opened: dict[int, NetworkEvent] = {}
+    opened: dict[int, NetworkEvent | None] = {}
     first, last, _ = parse_sink_log(connect, 0, opened)
     assert parse_sink_log(detail, last, opened)[0] == [] and hosts(first) == ["late.example.test:443"]
+    # Nothing is added once its details came, or after the same connection was opened again.
+    parse_sink_log(detail.replace("late", "other"), 1, opened)
+    twice, _, _ = parse_sink_log("\n".join([connect, connect, detail]).replace('"seq": 1', '"seq": 2'), 0)
+    assert (hosts(first), hosts(twice)) == (["late.example.test:443"], ["192.0.2.1:443"])
+
+
+READABLE = {"exec": [(1, "")], "logs": [(0, "")], "inspect": [(0, "true")]}
 
 
 async def test_a_list_of_changes_that_cannot_be_read_is_no_record(monkeypatch: pytest.MonkeyPatch) -> None:
-    sandbox = fake_sandbox(monkeypatch, {"diff": [(0, "A /scratch/a\nb\n")]})
+    sandbox = fake_sandbox(monkeypatch, {"diff": [(0, "A /scratch/a\nb\n")]} | READABLE)
     with pytest.raises(SandboxError, match="can't be read"):
         await sandbox.snapshot()
 

@@ -22,14 +22,15 @@ import subprocess
 import tarfile
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from subprocess import DEVNULL
+from typing import Any
 
 import anyio
 from mcp.client.stdio import StdioServerParameters
 
-from mcp_audit.trust.models import FileChange, NetworkEvent, PackageRef
+from mcp_audit.trust.models import FileChange, NetworkEvent, PackageRef, Phase
 from mcp_audit.trust.shown import shown
 
 DEFAULT_NODE_IMAGE = "node:24-slim"
@@ -45,6 +46,7 @@ STAT_BATCH = 500
 MAX_STAT_PATHS = 20000
 MAX_CHANGES = 20000  # Per phase. Beyond it, recording is unconfirmed.
 ATTEST_SECONDS = 20.0
+_NO_WRITES = "The file writes could not be read"
 MAX_TAR_START = 16 * 1024
 _PASSTHROUGH_ENV = (
     "PATH",
@@ -138,7 +140,7 @@ class _Seen:
     changes: dict[str, str] = field(default_factory=dict)
     stats: dict[str, str] = field(default_factory=dict)
     last_seq: int = 0
-    opened: dict[int, NetworkEvent] = field(default_factory=dict)
+    opened: dict[int, NetworkEvent | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -149,6 +151,19 @@ class PhaseRecord:
     truncated: int
     network: list[NetworkEvent]
     rewrites_checked: bool
+    gaps: list[str] = field(default_factory=list)
+
+    def fill(self, phase: Phase) -> None:
+        phase.file_changes, phase.file_changes_truncated = self.changes, self.truncated
+        phase.network, phase.rewrites_checked, phase.gaps = self.network, self.rewrites_checked, self.gaps
+
+
+class Unrecorded(SandboxError):
+    """The writes or the network could not be read, so the session has to end. The rest is in `record`."""
+
+    def __init__(self, record: PhaseRecord) -> None:
+        super().__init__(" ".join(record.gaps))
+        self.record = record
 
 
 def parse_stat(output: str) -> dict[str, str]:
@@ -232,40 +247,57 @@ def diff_paths(output: str) -> set[str]:
     }
 
 
-def parse_sink_log(
-    output: str, after: int, opened: dict[int, NetworkEvent] | None = None
-) -> tuple[list[NetworkEvent], int, dict[str, object] | None]:
-    """Return events with seq > after, the highest seq seen, and the ready/setup record.
+def _record(line: str) -> dict[str, Any] | None:
+    """One line of the recorder, or None if it can't be read or has no whole number."""
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    return record if isinstance(record, dict) and _is(record.get("seq"), int) else None
 
-    With the same `opened` in each call, a name that arrives late completes its earlier event.
-    What is not understood is left out here; sink_log_gap reports it.
+
+def _before_hole(output: str, after: int) -> tuple[str, bool]:
+    """The lines 1 to n, and whether these are all lines and include all that were read before."""
+    lines = output.splitlines()
+    good = 0
+    while good < len(lines) and (record := _record(lines[good])) and record["seq"] == good + 1:
+        good += 1
+    return "\n".join(lines[:good]), after <= good == len(lines)
+
+
+def parse_sink_log(
+    output: str, after: int, opened: dict[int, NetworkEvent | None] | None = None
+) -> tuple[list[NetworkEvent], int, dict[str, object] | None]:
+    """Return the events after line `after`, the highest line seen, and the ready/setup record.
+
+    With the same `opened` in each call, a name that arrives late completes its earlier event, and
+    a connection that is already known is no new one. sink_log_gap reports what is left out here.
     """
     events: list[NetworkEvent] = []
+    # None once nothing can be added: its details came, or it was opened again.
     opened = {} if opened is None else opened
     last = after
     status: dict[str, object] | None = None
     for line in output.splitlines():
-        try:
-            record = json.loads(line)
-        except (ValueError, RecursionError):
+        if (record := _record(line)) is None:
             continue
-        if not isinstance(record, dict) or not isinstance(kind := record.get("kind"), str):
-            continue
+        seq, kind, conn = record["seq"], str(record.get("kind")), record.get("conn")
         if kind in {"ready", "setup_error"}:
             status = record
-            continue
-        seq = record.get("seq")
-        if not isinstance(seq, int) or seq <= after or kind not in {"dns", "tcp", "tcp_detail", "udp"}:
+        if seq <= after:
             continue
         last = max(last, seq)
-        conn = record.get("conn")
         if kind == "tcp_detail":
             # SNI and Host arrive after the connect record, which keeps its phase.
-            if isinstance(conn, int) and conn in opened:
-                event = opened[conn]
+            if isinstance(conn, int) and (event := opened.get(conn)) is not None:
+                opened[conn] = None
                 event.sni = _host(record.get("sni"))
                 event.http_method = _text(record.get("http_method"))
                 event.http_host = _host(record.get("http_host"))
+        if kind == "tcp" and isinstance(conn, int) and conn in opened:
+            opened[conn] = None
+            continue
+        if kind not in {"dns", "tcp", "udp"}:
             continue
         events.append(
             NetworkEvent(
@@ -313,38 +345,51 @@ def _understood(record: dict[str, object]) -> bool:
 
 def sink_log_gap(output: str) -> str:
     """What keeps the recorder's whole log from being complete, or "": lines 1 to n and an end that says n."""
-    number, record = 0, {}
+    record: dict[str, Any] = {}
+    reasons: dict[str, None] = {}
+    opened: set[int] = set()
+    waiting: set[int] = set()  # Those without their details yet.
     for number, line in enumerate(output.splitlines(), start=1):
-        try:
-            record = json.loads(line)
-        except (ValueError, RecursionError):
-            return "has an unreadable line"
-        if not isinstance(record, dict) or record.get("seq") != number:
-            return "misses a line"
-        if record.get("kind") == "limit":
-            return "reached its limit, so later attempts are not in it"
-        if record.get("kind") == "lost":
-            return "lost an attempt that it could not handle"
-        if record.get("kind") != "end" and not _understood(record):
-            return "has a line that is not understood"
-    if record.get("kind") != "end" or record.get("count") != number:
-        return "has no proper end"
-    if record.get("waiting") is not False:
-        return "ended while attempts were still waiting to be recorded"
+        record = _record(line) or {}
+        kind = record.get("kind")
+        if not record:
+            reasons["has an unreadable line"] = None
+        elif record["seq"] != number:
+            reasons["misses a line"] = None
+        if kind == "limit":
+            reasons["reached its limit, so later attempts are not in it"] = None
+        elif kind == "lost":
+            reasons["lost an attempt that it could not handle"] = None
+        elif record and kind != "end" and not _understood(record):
+            reasons["has a line that is not understood"] = None
+        elif kind in {"tcp", "tcp_detail"} and not reasons:  # After a hole this would only follow from it.
+            # A connection is opened once and has at most one line with details after that.
+            conn = record["conn"]
+            if conn in opened if kind == "tcp" else conn not in waiting:
+                reasons["has details without their attempt, or a connection twice"] = None
+            opened.add(conn)
+            waiting ^= {conn}
     lost = record.get("dropped")
     needed = {"InErrors", "ListenOverflows", "ListenDrops"}
-    if (
+    if record.get("kind") != "end" or record.get("count") != record["seq"]:
+        reasons["has no proper end"] = None
+    elif record.get("waiting") is not False:
+        reasons["ended while attempts were still waiting to be recorded"] = None
+    elif (
         not isinstance(lost, dict)
         or not needed <= lost.keys() <= needed | {"Udp6InErrors"}
         or not all(_is(value, int) for value in lost.values())
     ):
-        return "can miss attempts: the system's count of what it dropped could not be read"
-    if any(lost.values()):
+        reasons["can miss attempts: the system's count of what it dropped could not be read"] = None
+    elif any(lost.values()):
         # An overflow is counted as a drop, too.
         tcp = max(lost["ListenOverflows"], lost["ListenDrops"])
         udp = lost["InErrors"] + lost.get("Udp6InErrors", 0)
-        return f"misses what the system dropped before the recorder saw it: {tcp} TCP and {udp} UDP packets"
-    return ""
+        text = f"misses what the system dropped before the recorder saw it: {tcp} TCP and {udp} UDP packets"
+        reasons[text] = None
+    if waiting and not reasons:  # The recorder writes the details of every connection before its end.
+        reasons["has an attempt without its details"] = None
+    return "; it ".join(reasons)
 
 
 def _text(value: object) -> str | None:
@@ -785,15 +830,49 @@ class Sandbox:
         vanishes. Paths seen before and now absent are reported as deleted. While
         the server runs, size and mtime of every changed path are compared too,
         which catches rewrites; any path that could not be checked marks the phase
-        as not fully checked. Collection failures raise: missing evidence must
-        never read as no effects.
+        as not fully checked. What can't be read becomes a gap and never drops what
+        the other parts saw; without the writes or the network it raises Unrecorded,
+        which carries the rest. Only at the end counts what was seen as reported.
         """
-        diff = await self.docker("diff", self.server_id, check=False)
-        if diff.returncode != 0:
-            raise SandboxError("File-write recording failed (docker diff); observation is incomplete.")
-        output = diff.stdout.decode("utf-8", "replace")
-        if odd := [line for line in output.splitlines() if not re.match(r"[ACD] /", line)]:
-            raise SandboxError(f"The list of file changes has {len(odd)} line(s) that can't be read.")
+        gaps: list[str] = []
+        seen = replace(self._seen)  # Kept only at the end: a time limit can stop this at every await.
+        changes, complete, truncated = await self._changes(gaps, seen)
+        unreadable = any(gap.startswith(_NO_WRITES) for gap in gaps)
+        log = await self._read("logs", self.sink_id)
+        running = await self._read("inspect", "--format", "{{.State.Running}}", self.sink_id)
+        events: list[NetworkEvent] = []
+        whole = False
+        if log is not None:
+            # What comes after a hole could belong to an earlier phase, so only the lines before it count.
+            start, whole = _before_hole(log, seen.last_seq)
+            events, seen.last_seq, _ = parse_sink_log(start, seen.last_seq, seen.opened)
+        if not whole or (running or "").strip() != "true":
+            gaps.append("The network recorder stopped or could not be read.")
+            unreadable = True
+        self._seen = seen
+        record = PhaseRecord(changes, truncated, events, complete, gaps)
+        if unreadable:
+            raise Unrecorded(record)
+        return record
+
+    async def _read(self, *args: str) -> str | None:
+        """What a command prints, or None if it fails or takes too long."""
+        try:
+            result = await self.docker(*args, check=False)
+        except SandboxError:
+            return None
+        return result.stdout.decode("utf-8", "replace") if result.returncode == 0 else None
+
+    async def _changes(self, gaps: list[str], seen: _Seen) -> tuple[list[FileChange], bool, int]:
+        """The file changes since the previous snapshot, if rewrites were checked, and how many are cut."""
+        output = await self._read("diff", self.server_id)
+        if output is None:
+            gaps.append(f"{_NO_WRITES} (docker diff).")
+            return [], False, 0
+        if odd := sum(1 for line in output.splitlines() if not re.match(r"[ACD] /", line)):
+            # A name with a line break makes every border uncertain, so no entry counts.
+            gaps.append(f"{_NO_WRITES}: {odd} line(s) of the list can't be read.")
+            return [], False, 0
         current = {c.path: c for c in parse_diff(output)}
         present = diff_paths(output)
         existing = sorted(path for path, c in current.items() if c.change != "deleted")
@@ -811,7 +890,7 @@ class Sandbox:
             elif moved and change.change != "deleted":
                 directory = stats is not None and stats[path].startswith("directory|")
                 rewritten.append(change.model_copy(update={"entries_only": directory}))
-        for path, earlier in list(self._seen.changes.items()):
+        for path, earlier in self._seen.changes.items():
             if path not in present and earlier != "deleted":
                 # Created in an earlier phase and removed since: a deletion, not churn.
                 new.append(
@@ -819,8 +898,6 @@ class Sandbox:
                         path=path, change="deleted", in_home=path == HOME or path.startswith(HOME + "/")
                     )
                 )
-                del self._seen.changes[path]
-                self._seen.stats.pop(path, None)
         lasting = {c.path for c in new} | {c.path for c in rewritten if not c.entries_only}
         explained = _folders_of(lasting)
         for change in rewritten:
@@ -833,31 +910,29 @@ class Sandbox:
         if stats is None:  # The server is stopped. The listing doesn't say what is a link now.
             folders = {posixpath.dirname(path) for path, c in current.items() if c.change != "deleted"}
             for path in (f"{HOME}/{place}" for place in (*HARMLESS, ".npm")):
-                kept = path in current and current[path].change != "deleted" and path not in folders
-                if kept and await self._is_link(path):
+                if path not in current or current[path].change == "deleted" or path in folders:
+                    continue
+                link, listed = await self._is_link(path), self._seen.changes.get(path) in (None, "deleted")
+                before = self._seen.stats.get(path)
+                if link is None or (link and not listed and before is None):
+                    # Reported as a write it would accuse the server, or a tool, of nothing seen.
+                    gaps.append(
+                        f"It could not be read whether {path.removeprefix(HOME + '/')} became a link."
+                    )
+                    continue
+                if link and (listed or not str(before).startswith("symbolic")):
                     new = [c for c in new if c.path != path]
                     new.append(current[path].model_copy(update={"link": True}))
         # Writes outside home come first, so that the limit cuts them last.
         new.sort(key=lambda c: (c.in_home, c.entries_only, c.path))
-        self._seen.changes.update({path: c.change for path, c in current.items()})
-        if stats:
-            self._seen.stats.update(stats)
-        truncated = max(0, len(new) - MAX_CHANGES)
-        logs = await self.docker("logs", self.sink_id, check=False)
-        running = await self.docker("inspect", "--format", "{{.State.Running}}", self.sink_id, check=False)
-        if logs.returncode != 0 or running.stdout.strip() != b"true":
-            raise SandboxError(
-                "The network recorder stopped or could not be read; observation is incomplete."
-            )
-        events, self._seen.last_seq, _ = parse_sink_log(
-            logs.stdout.decode("utf-8", "replace"), self._seen.last_seq, self._seen.opened
-        )
-        return PhaseRecord(
-            changes=new[:MAX_CHANGES], truncated=truncated, network=events, rewrites_checked=complete
-        )
+        kept = {path: change for path, change in self._seen.changes.items() if path in present}
+        seen.changes = kept | {path: c.change for path, c in current.items()}
+        # What was not checked now is unknown in the next phase, too: a change in between is not its doing.
+        seen.stats = {} if stats is None else stats
+        return new[:MAX_CHANGES], complete, max(0, len(new) - MAX_CHANGES)
 
-    async def _is_link(self, path: str) -> bool:
-        """Whether a path of the stopped server is a link; also True if that can't be read."""
+    async def _is_link(self, path: str) -> bool | None:
+        """Whether a path of the stopped server is a link; None if that can't be read."""
         command, start = [self.binary, "cp", f"{self.server_id}:{path}", "-"], b""
         try:
             with anyio.fail_after(60):
@@ -875,17 +950,22 @@ class Sandbox:
             with tarfile.open(fileobj=io.BytesIO(start), mode="r:") as tar:
                 first = tar.next()
         except (OSError, tarfile.TarError):  # TimeoutError is an OSError, too.
-            return True
-        return first is None or first.issym()
+            return None
+        return first.issym() if first is not None else None
 
-    async def recorder_gap(self) -> str:
-        """Stop the network recorder after the last snapshot and check its log as a whole."""
-        await self.docker("stop", "--time", "5", self.sink_id)
-        logs = await self.docker("logs", self.sink_id)
-        output = logs.stdout.decode("utf-8", "replace")
+    async def recorder_gap(self) -> tuple[str, list[NetworkEvent]]:
+        """Stop the network recorder after the last snapshot and check its log as a whole.
+
+        Returns what is wrong with it, and the attempts that no snapshot has reported.
+        """
+        stopped = await self._read("stop", "--time", "5", self.sink_id)
+        trouble = "The network recorder could not be stopped. " if stopped is None else ""
+        output = await self._read("logs", self.sink_id)
+        if output is None:
+            return f"{trouble}The network record could not be read at the end.", []
         late, _, _ = parse_sink_log(output, self._seen.last_seq, self._seen.opened)
         gap = sink_log_gap(output) or ("has attempts after the last snapshot" if late else "")
-        return f"The network record {gap}." if gap else ""
+        return trouble + (f"The network record {gap}." if gap else ""), late
 
     async def _stat(self, paths: list[str]) -> dict[str, str] | None:
         """Size and mtime of paths inside the running server, in bounded batches.
@@ -898,23 +978,15 @@ class Sandbox:
             return None
         stats: dict[str, str] = {}
         for start in range(0, len(paths), STAT_BATCH):
-            result = await self.docker(
-                "exec",
-                *_NO_PROXY_ENV,
-                "--user",
-                SERVER_USER,
-                self.server_id,
-                "stat",
-                "--printf",
-                "%F\\t%s\\t%y\\t%n\\n",
-                "--",
-                *paths[start : start + STAT_BATCH],
-                check=False,
-                timeout=30,
-            )
+            asked = ("stat", "--printf", "%F\\t%s\\t%y\\t%n\\n", "--", *paths[start : start + STAT_BATCH])
+            command = ("exec", *_NO_PROXY_ENV, "--user", SERVER_USER, self.server_id, *asked)
+            try:
+                result = await self.docker(*command, check=False, timeout=30)
+            except SandboxError:  # What the batches before have measured stays.
+                return stats or None
             batch = parse_stat(result.stdout.decode("utf-8", "replace"))
             if result.returncode != 0 and not batch:
-                return None
+                return stats or None
             stats.update(batch)
         return stats
 
