@@ -89,8 +89,9 @@ _MAX_ARTIFACT_FILES = 24
 _ALLOWED_DOWNLOAD_HOSTS = frozenset({"registry.npmjs.org", "files.pythonhosted.org", "pypi.org"})
 
 # Value flags per runner: options whose NEXT token is a value, so that token is
-# neither the package nor the launched command. Unknown options are treated as
-# boolean switches. Flags that name the package itself are listed separately.
+# neither the package nor the launched command. Flags that name the package itself are
+# listed separately. After an option in no list it is not certain what the next word is,
+# so it is never taken for a package.
 # npm takes any config as "--key value"; these are the common value-taking ones.
 _NPM_VALUE_FLAGS = {
     "-c",
@@ -106,6 +107,11 @@ _NPM_VALUE_FLAGS = {
     "--script-shell",
 }
 _NPM_PACKAGE_FLAGS = {"--package", "-p"}
+_NPM_SWITCHES = set(
+    "-y --yes -q --quiet -s --silent -d --verbose --offline --prefer-offline --prefer-online --force -f "
+    "--ignore-existing --ignore-scripts --legacy-peer-deps --workspaces --include-workspace-root "
+    "--parseable --json -g --global --no --dd --ddd --yq --qy --ws --iwr".split()
+)
 _UV_VALUE_FLAGS = {
     "--with",
     "-w",  # short for --with
@@ -164,18 +170,49 @@ _UV_VALUE_FLAGS = {
     "--upgrade-package",
     "-P",
 }
+_UV_SWITCHES = set(
+    "--active --all-extras --all-groups --all-packages --compile-bytecode --exact --frozen --gui-script "
+    "--isolated --locked --managed-python --native-tls --offline --only-dev --refresh --reinstall "
+    "--require-build-hashes --system-certs -U --upgrade -n -m --module -q --quiet -s --script "
+    "-v --verbose".split()
+)
 # Checked against `pipx run --help` (pipx 1.18).
+_PIPX_SWITCHES = set(
+    "-q --quiet -v --verbose --skip-maintenance --global --refresh --path --pypackages "
+    "--fetch-missing-python --system-site-packages -e --editable".split()
+)
 _PIPX_VALUE_FLAGS = {
     "--python",
     "--python-args",
     "--pip-args",
     "--index-url",
+    "-i",
     "--spec",
     "--with",
     "--fetch-python",
     "--cooldown",
     "--backend",
 }
+
+# Checked against `docker --help` and `docker run --help`. ``-c`` and ``-l`` differ in type only.
+_DOCKER_VALUE_FLAGS = set(
+    "--config -c --context -H --host -l --log-level --tlscacert --tlscert --tlskey".split()
+)
+_DOCKER_RUN_VALUE_FLAGS = set(
+    "--add-host --annotation -a --attach --cap-add --cap-drop --cgroupns --cidfile -c --cpu-shares --cpus "
+    "--cpuset-cpus --device --dns --dns-option --dns-search --domainname --entrypoint -e --env --env-file "
+    "--expose --gpus --group-add --health-cmd --health-interval --health-retries --health-timeout "
+    "-h --hostname --ip --ip6 --ipc --isolation -l --label --label-file --link --log-driver --log-opt "
+    "--mac-address -m --memory --memory-reservation --memory-swap --mount --name --net --network "
+    "--network-alias --pid --pids-limit --platform -p --publish --pull --restart --runtime "
+    "--security-opt --shm-size --stop-signal --stop-timeout --storage-opt --sysctl --tmpfs --ulimit "
+    "-u --user --userns --uts -v --volume --volume-driver --volumes-from -w --workdir".split()
+)
+_DOCKER_SWITCHES = set(
+    "-D --debug --tls --tlsverify -a --all-tags --disable-content-trust -d --detach --init -i --interactive "
+    "--oom-kill-disable --privileged -P --publish-all -q --quiet --read-only --rm --sig-proxy -t --tty "
+    "--use-api-socket".split()
+)
 
 _NPM_EXACT_VERSION = re.compile(r"v?\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?")
 # Registry-shaped names and versions. Anything else (a URL, a VCS or file source, a
@@ -296,9 +333,23 @@ class _ParsedArgs:
     values: dict[str, list[str]] = field(default_factory=dict)
     positional: str | None = None
     rest: list[str] = field(default_factory=list)
+    uncertain: bool = False  # a word may be the value of an unknown option: reading stopped there
 
 
-def _parse_runner_args(args: list[str], value_flags: set[str]) -> _ParsedArgs:
+def _may_take_next(args: list[str], i: int, value_flags: set[str], switches: set[str]) -> bool:
+    """Whether the word after ``args[i]``, an option that is no value flag, can be its value."""
+    arg = args[i]
+    if i + 1 >= len(args) or args[i + 1].startswith("-") or "=" in arg or arg.startswith("--no-"):
+        return False
+    if arg.startswith("--"):
+        return arg not in switches
+    if arg[:2] in value_flags:
+        # "-p8080:80" holds its own value, but "-port" is more likely a long option with one dash.
+        return re.fullmatch(r"-\w[a-z][\w-]*", arg) is not None
+    return any(f"-{letter}" not in switches for letter in arg[1:])
+
+
+def parse_runner_args(args: list[str], value_flags: set[str], switches: set[str]) -> _ParsedArgs:
     """Read options up to the first positional; everything after it belongs to it.
 
     ``--flag value`` and ``--flag=value`` are recorded under ``--flag`` when it is a
@@ -323,6 +374,9 @@ def _parse_runner_args(args: list[str], value_flags: set[str]) -> _ParsedArgs:
             i += 2
             continue
         if arg.startswith("-"):
+            if _may_take_next(args, i, value_flags, switches):
+                parsed.uncertain = True
+                return parsed
             i += 1
             continue
         parsed.positional, parsed.rest = arg, args[i + 1 :]
@@ -377,12 +431,35 @@ def _npm_spec_refs(specs: list[str]) -> list[PackageRef]:
     return [PackageRef("npm", *_split_npm_spec(spec)) for spec in specs if spec]
 
 
+def _npm_words(args: list[str]) -> list[str]:
+    """``args`` with each option as npm reads it: a whole word, with one dash or two.
+
+    ``-yes`` is ``--yes`` and ``--p`` is ``-p``. A word that starts with a dash is never the
+    value of the option before it, so that option gets an empty one.
+    """
+    words = list(args)
+    for i, arg in enumerate(args):
+        if arg == "--":
+            break
+        key = arg.lstrip("-")
+        if arg.startswith("-") and key:
+            words[i] = ("-" if len(key.split("=", 1)[0]) == 1 else "--") + key
+            before_option = i + 1 < len(args) and args[i + 1].startswith("-")
+            if before_option and words[i] in _NPM_VALUE_FLAGS | _NPM_PACKAGE_FLAGS:
+                words[i] += "="
+    return words
+
+
+def _npx_specs(args: list[str]) -> tuple[list[str], bool]:
+    parsed = parse_runner_args(_npm_words(args), _NPM_VALUE_FLAGS | _NPM_PACKAGE_FLAGS, _NPM_SWITCHES)
+    named = [value for flag in ("--package", "-p") for value in parsed.values.get(flag, []) if value]
+    return named or [parsed.positional or ""], parsed.uncertain
+
+
 def _npx_refs(args: list[str]) -> list[PackageRef]:
     """``npx``: options end at the first positional. Every ``--package``/``-p`` is a
     package; without one, the first positional is."""
-    parsed = _parse_runner_args(args, _NPM_VALUE_FLAGS | _NPM_PACKAGE_FLAGS)
-    named = [value for flag in ("--package", "-p") for value in parsed.values.get(flag, [])]
-    return _npm_spec_refs(named or [parsed.positional or ""])
+    return _npm_spec_refs(_npx_specs(args)[0])
 
 
 def _npm_refs(args: list[str]) -> list[PackageRef]:
@@ -391,6 +468,7 @@ def _npm_refs(args: list[str]) -> list[PackageRef]:
     ``--package``, or else the command."""
     packages: list[str] = []
     positionals: list[str] = []
+    args = _npm_words(args)
     i = 0
     while i < len(args):
         arg = args[i]
@@ -409,6 +487,8 @@ def _npm_refs(args: list[str]) -> list[PackageRef]:
         elif arg in _NPM_VALUE_FLAGS:
             i += 2
         elif arg.startswith("-"):
+            if _may_take_next(args, i, _NPM_VALUE_FLAGS, _NPM_SWITCHES | {"-p"}):
+                break
             i += 1
         else:
             positionals.append(arg)
@@ -420,7 +500,7 @@ def _npm_refs(args: list[str]) -> list[PackageRef]:
 
 def _uv_tool_run_refs(args: list[str]) -> list[PackageRef]:
     """``uvx`` / ``uv tool run``: the package (``--from`` or the command) plus ``--with``."""
-    parsed = _parse_runner_args(args, _UV_VALUE_FLAGS)
+    parsed = parse_runner_args(args, _UV_VALUE_FLAGS, _UV_SWITCHES)
     source = parsed.values.get("--from", [None])[0] or parsed.positional
     ref = _pypi_ref(source, at_version=True) if source else None
     return ([ref] if ref else []) + _with_refs(parsed)
@@ -462,21 +542,35 @@ def _resolve_package_refs(server_config: ServerConfig) -> list[PackageRef]:
     if command == "uvx":
         return _uv_tool_run_refs(args)
     if command == "uv":
-        parsed = _parse_runner_args(args, _UV_VALUE_FLAGS)
+        parsed = parse_runner_args(args, _UV_VALUE_FLAGS, _UV_SWITCHES)
         if parsed.positional == "tool" and parsed.rest[:1] == ["run"]:
             return _uv_tool_run_refs(parsed.rest[1:])
         if parsed.positional == "run":
-            return _with_refs(_parse_runner_args(parsed.rest, _UV_VALUE_FLAGS))
+            return _with_refs(parse_runner_args(parsed.rest, _UV_VALUE_FLAGS, _UV_SWITCHES))
         return []
     if command == "pipx":
-        parsed = _parse_runner_args(args, _PIPX_VALUE_FLAGS)
+        parsed = parse_runner_args(args, _PIPX_VALUE_FLAGS, _PIPX_SWITCHES)
         if parsed.positional != "run":
             return []
-        run = _parse_runner_args(parsed.rest, _PIPX_VALUE_FLAGS)
+        run = parse_runner_args(parsed.rest, _PIPX_VALUE_FLAGS, _PIPX_SWITCHES)
         spec = run.values.get("--spec", [None])[0] or run.positional
         ref = _pypi_ref(spec) if spec else None
         return ([ref] if ref else []) + _with_refs(run, uv=False)
     return []
+
+
+def runner_source(command: str, args: list[str]) -> tuple[str | None, bool]:
+    """The package or image as ``npx``, ``uvx`` or ``docker`` was told, and whether that is uncertain."""
+    if command == "npx":
+        specs, uncertain = _npx_specs(args)
+        return specs[0] or None, uncertain
+    if command == "uvx":
+        parsed = parse_runner_args(args, _UV_VALUE_FLAGS, _UV_SWITCHES)
+        return parsed.values.get("--from", [None])[0] or parsed.positional, parsed.uncertain
+    parsed = parse_runner_args(args, _DOCKER_VALUE_FLAGS, _DOCKER_SWITCHES)
+    while parsed.positional in {"container", "image", "pull", "run"}:
+        parsed = parse_runner_args(parsed.rest, _DOCKER_RUN_VALUE_FLAGS, _DOCKER_SWITCHES)
+    return parsed.positional, parsed.uncertain
 
 
 def _iter_pinned_refs(

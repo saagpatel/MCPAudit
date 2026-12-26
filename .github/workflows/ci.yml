@@ -73,24 +73,27 @@ jobs:
       PROOFOS_POSTGRES_BIN: /usr/lib/postgresql/16/bin
       PART: ${{ matrix.part }}
       PARTS: ${{ matrix.parts }}
+      # Python 3.14 measures coverage at little cost. Older versions can take four times as long with
+      # it, so they run the same tests without it.
+      MEASURE_COVERAGE: ${{ matrix.python-version == '3.14' }}
     strategy:
       fail-fast: false
       matrix:
-        # Coverage makes 3.11 and 3.12 slower than 3.14. The slowest test file alone takes about six
-        # minutes there, so more parts would not finish sooner.
         # The number of parts is repeated in `test`, which fails when the two differ.
         include:
-          - {python-version: "3.11", part: 1, parts: 3}
-          - {python-version: "3.11", part: 2, parts: 3}
-          - {python-version: "3.11", part: 3, parts: 3}
+          - {python-version: "3.11", part: 1, parts: 4}
+          - {python-version: "3.11", part: 2, parts: 4}
+          - {python-version: "3.11", part: 3, parts: 4}
+          - {python-version: "3.11", part: 4, parts: 4}
           - {python-version: "3.12", part: 1, parts: 3}
           - {python-version: "3.12", part: 2, parts: 3}
           - {python-version: "3.12", part: 3, parts: 3}
           - {python-version: "3.13", part: 1, parts: 3}
           - {python-version: "3.13", part: 2, parts: 3}
           - {python-version: "3.13", part: 3, parts: 3}
-          - {python-version: "3.14", part: 1, parts: 2}
-          - {python-version: "3.14", part: 2, parts: 2}
+          - {python-version: "3.14", part: 1, parts: 3}
+          - {python-version: "3.14", part: 2, parts: 3}
+          - {python-version: "3.14", part: 3, parts: 3}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,7 +126,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/part"
           uv run python .github/scripts/test_parts.py select "$PART" "$PARTS" > "$RUNNER_TEMP/files.txt"
           mapfile -t files < "$RUNNER_TEMP/files.txt"
-          uv run pytest "${files[@]}" -v --cov=mcp_audit --cov=mcp_audit_labs --cov-branch \
+          coverage=()
+          if [ "$MEASURE_COVERAGE" = true ]; then
+            coverage=(--cov=mcp_audit --cov=mcp_audit_labs --cov-branch)
+          fi
+          uv run pytest "${files[@]}" -v "${coverage[@]}" \
             --junitxml="$RUNNER_TEMP/part/part-$PART-unit.xml" 2>&1 | tee "$RUNNER_TEMP/unit-pytest.log"
           grep -Eq '^=+ .* (passed|failed|error|skipped|xfailed|xpassed)(,| )' "$RUNNER_TEMP/unit-pytest.log"
 
@@ -159,7 +166,11 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          uv run pytest tests/test_connector.py -v --cov=mcp_audit --cov=mcp_audit_labs --cov-append --cov-branch \
+          coverage=()
+          if [ "$MEASURE_COVERAGE" = true ]; then
+            coverage=(--cov=mcp_audit --cov=mcp_audit_labs --cov-append --cov-branch)
+          fi
+          uv run pytest tests/test_connector.py -v "${coverage[@]}" \
             --junitxml="$RUNNER_TEMP/part/part-1-connector.xml" 2>&1 | tee "$RUNNER_TEMP/connector-pytest.log"
           grep -Eq '^=+ .* (passed|failed|error|skipped|xfailed|xpassed)(,| )' "$RUNNER_TEMP/connector-pytest.log"
 
@@ -168,6 +179,7 @@ jobs:
         run: uv run python scripts/smoke_named_server.py --executable "$PWD/.venv/bin/mcp-audit"
 
       - name: Keep the coverage data with the results
+        if: matrix.python-version == '3.14'
         run: mv .coverage "$RUNNER_TEMP/part/coverage.$PART"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -192,10 +204,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {python-version: "3.11", parts: 3}
+          - {python-version: "3.11", parts: 4}
           - {python-version: "3.12", parts: 3}
           - {python-version: "3.13", parts: 3}
-          - {python-version: "3.14", parts: 2}
+          - {python-version: "3.14", parts: 3}
 
     steps:
       # One failed part of any version turns all four checks red; its own check names it.
@@ -224,11 +236,22 @@ jobs:
       - name: Require every test to have run once
         run: uv run python .github/scripts/test_parts.py verify "$PARTS" "$RUNNER_TEMP/parts"
 
+      # Each version's check applies the gate, because branch protection does not ask for 3.14.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: test-part-3.14-*
+          path: ${{ runner.temp }}/measured
+
+      # Coverage reads the source again, so it needs the Python version that measured it.
       - name: Coverage gate
         shell: bash
+        env:
+          UV_PYTHON: "3.14"
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/coverage-venv
         run: |
           set -euo pipefail
-          uv run coverage combine "$RUNNER_TEMP"/parts/*/coverage.*
+          uv sync --all-packages --locked --dev
+          uv run coverage combine "$RUNNER_TEMP"/measured/*/coverage.*
           uv run coverage report --fail-under=85
 
   install-shape:
