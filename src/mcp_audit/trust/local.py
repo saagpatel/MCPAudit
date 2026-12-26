@@ -51,7 +51,7 @@ _SECRET_NAME = re.compile(
 )
 # As a whole word anywhere in a name: .secrets.toml, google_token.json, gcp-oauth.keys.json.
 _SECRET_WORD = re.compile(
-    r"(?<![a-z])(credentials?|secrets?|tokens?|passwords?|passwd|service[-_.]?accounts?"
+    r"(?<![a-z])(credentials?|(client[-_]?)?secrets?|tokens?|passwords?|passwd|service[-_.]?accounts?"
     r"|(api|private|access)[-_.]?keys?|oauth.*[-_.]keys?)(?![a-z])",
     re.IGNORECASE,
 )
@@ -104,6 +104,8 @@ def is_secret_name(name: str, is_dir: bool = False) -> bool:
         return True
     if is_dir and (lower in _SECRET_DIRS or lower in _NOISE_DIRS or lower.startswith(_DIR_PREFIXES)):
         return True
+    if _SECRET_WORD.fullmatch(name.partition(".")[0]) and not lower.endswith((".py", ".pyi")):
+        return True  # Nothing but the word: passwords.md is a list of them, token-guide.md is not.
     return _has_secret_word(name) and (is_dir or not lower.endswith(tuple(_ABOUT)))
 
 

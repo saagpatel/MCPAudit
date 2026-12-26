@@ -201,7 +201,7 @@ def test_project_text_is_cleaned_before_it_reaches_an_error(tmp_path: Path) -> N
     "name",
     "prod.env app.env.local .mcp.json token.json .htpasswd terraform.tfstate .secrets.toml token.pickle "
     "gcp-oauth.keys.json google_credentials.json .credentials.json my-service-account.json api_key.txt "
-    "clientSecret.json .token credentials.json.bak credentials.md secrets.ts auth.json kubeconfig".split(),
+    "clientSecret.json .token credentials.json.bak credentials.md passwords.md secrets.ts auth.json kubeconfig".split(),
 )
 def test_other_common_secret_files_are_left_out(tmp_path: Path, name: str) -> None:
     project = make_project(tmp_path)
@@ -254,6 +254,9 @@ def test_code_about_secrets_is_copied_but_not_what_lies_beside_it(tmp_path: Path
     (project / "src/secrets").mkdir()
     (project / "src/secrets/__init__.py").write_text("x = 1\n")
     (project / "src/secrets/prod.yaml").write_text(SENTINEL)
+    (project / "src/client_secrets").mkdir()
+    (project / "src/client_secrets/__init__.py").write_text("x = 1\n")
+    (project / "src/client_secrets/prod.yaml").write_text(SENTINEL)
     (project / "token-guide.md").write_text("How to get a token.")
     (project / ".secrets").mkdir()
     (project / ".secrets/__init__.py").write_text(SENTINEL)
