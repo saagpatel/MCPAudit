@@ -11,13 +11,14 @@ import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, cast
 
 import anyio
 from mcp import Client, MCPError
 from mcp.client.stdio import StdioServerParameters
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import CONNECTION_CLOSED, Implementation
+from mcp.types import CONNECTION_CLOSED, METHOD_NOT_FOUND, Implementation, ListToolsResult
 from mcp.types import Tool as SdkTool
 
 from mcp_audit import __version__
@@ -206,6 +207,18 @@ async def _list_all(
     raise RuntimeError(f"{attr} listing exceeded {MAX_PAGES} pages")
 
 
+async def _tools(client: Client, **asked: Any) -> ListToolsResult:
+    """One page of tools. A server that declares no tools and doesn't know the question has none."""
+    try:
+        return await client.list_tools(**asked)
+    except MCPError as exc:
+        # The SDK's text for an HTTP 404, which can also mean that nothing answers there any more.
+        gone = exc.message == "Not Found"
+        if client.server_capabilities.tools is None and exc.code == METHOD_NOT_FOUND and not gone:
+            return ListToolsResult(tools=[])
+        raise
+
+
 async def _inspect(client: Client, observation: Observation, tools: list[ToolInfo]) -> None:
     """Fill the caller's list, so that a failure after the listing doesn't lose the tools."""
     session = observe_session(client)
@@ -220,7 +233,7 @@ async def _inspect(client: Client, observation: Observation, tools: list[ToolInf
         listed.extend(infos)
         observation.tools.extend(summarize_tool(info) for info in infos)
 
-    await _list_all(client.list_tools, "tools", arrived)
+    await _list_all(partial(_tools, client), "tools", arrived)
     if len({tool.name for tool in listed}) < len(listed):
         observation.limits.append("The server lists a tool name twice, so no tool was called.")
         raise DuplicateToolName
@@ -252,13 +265,23 @@ async def _record(observation: Observation, phase: Phase, snapshot: Snapshot, se
 
 @asynccontextmanager
 async def _checked(
-    transport: AbstractAsyncContextManager[Any], after_start: Callable[[], Awaitable[None]] | None
+    transport: AbstractAsyncContextManager[Any],
+    after_start: Callable[[], Awaitable[None]] | None,
+    on_failure: Callable[[], Awaitable[None]] | None,
 ) -> AsyncIterator[Any]:
-    """The started server's transport, once after_start is through; the handshake comes later."""
+    """The started server's transport, once after_start is through; the handshake comes later.
+
+    on_failure runs before the transport closes, because closing it also ends the server.
+    """
     async with transport as streams:
         if after_start is not None:
             await after_start()
-        yield streams
+        try:
+            yield streams
+        except BaseException:
+            if on_failure is not None:
+                await on_failure()
+            raise
 
 
 async def observe_stdio(
@@ -268,6 +291,7 @@ async def observe_stdio(
     observation: Observation,
     after_start: Callable[[], Awaitable[None]] | None = None,
     before_end: Callable[[], Awaitable[None]] | None = None,
+    on_failure: Callable[[], Awaitable[None]] | None = None,
 ) -> list[ToolInfo]:
     """Run one session: startup, listing, read-only-safe calls. Phases attribute effects in time."""
     capture = ProtocolCapture(ProtocolObservation())
@@ -277,7 +301,7 @@ async def observe_stdio(
         budget = plan.startup_timeout + plan.max_calls * (plan.call_timeout + plan.settle_seconds + 5) + 30
         try:
             with anyio.fail_after(budget):
-                transport = _checked(bounded_stdio_client(params, errlog=errlog), after_start)
+                transport = _checked(bounded_stdio_client(params, errlog=errlog), after_start, on_failure)
                 async with Client(observe_transport(transport, capture), client_info=CLIENT_INFO) as client:
                     with anyio.fail_after(plan.startup_timeout):
                         await _inspect(client, observation, tools)
@@ -376,7 +400,7 @@ async def observe_remote(
                 ) as client,
             ):
                 await _inspect(client, observation, tools)
-                await client.list_tools(cache_mode="bypass")
+                await _tools(client, cache_mode="bypass")
                 observation.proof["running"] = ""  # The session was still open at the end.
         observation.status = "partial" if observation.status == "partial" else "complete"
     except Exception as exc:  # noqa: BLE001 - recorded on the card

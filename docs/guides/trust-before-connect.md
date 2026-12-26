@@ -71,6 +71,7 @@ the target you name, public registry metadata and, with `--pin`, an earlier pin.
    - all Linux capabilities dropped, `no-new-privileges`, and a non-root user
      (`10001`)
    - memory, CPU and process limits
+   - a writable root file system: it is not set read-only
    - its home directory is `/scratch` inside the container
 
    Declared environment variables that are required get inert placeholder
@@ -88,7 +89,7 @@ the target you name, public registry metadata and, with `--pin`, an earlier pin.
    - **File writes**, from `docker diff` against the freshly installed image.
    - **Network attempts**, from a sinkhole that owns the server's network
      namespace. There is no route out. DNS queries are answered with
-     placeholder addresses, and every TCP connection and UDP datagram is
+     placeholder addresses, and TCP connections and UDP datagrams are
      redirected to a local recorder. That recorder notes the host, port, TLS
      SNI and HTTP `Host`, never paths, headers or bodies, then closes the
      connection. No network traffic of the server leaves the sandbox.
@@ -175,6 +176,13 @@ pin before you share it.
 - If the runtime reports another network than the closed one, the server is stopped at
   once. This is read as soon as the container exists, before the MCP handshake, but the
   server can have run for a moment.
+- "Nothing else was recorded" means just that. What the recorder can't see is named under
+  [Limits](#limits).
+- A text that leaves out hosts or paths says how many, and `card.json` has them. It keeps
+  up to 200 file changes per phase, mismatches first, and says how many it leaves out. All
+  of them are judged before that. With more than 20,000 in a phase the run is incomplete.
+- A server that declares no tools and has none can still be a whole observation.
+- If the tools match the pin passed with `--pin`, a line under the claims says so.
 - A call that returned an error was answered, but doesn't count as exercised. If every
   call returned an error, the observation is not whole.
 - If a list of prompts or resources fails, the observation is not whole.
@@ -194,12 +202,12 @@ pin before you share it.
 
 | Verdict | Exit | Meaning |
 | --- | --- | --- |
-| `no_mismatches_observed` | 0 | Nothing it did contradicted what it claims. This is evidence, not a guarantee. |
-| `review` | 1 | At least one medium mismatch, such as network use at startup or writes outside its home directory. |
+| `no_mismatches_observed` | 0 | Nothing that was recorded contradicts what it claims, apart from notes (`info`), which the headline counts. This is evidence, not a guarantee. |
+| `review` | 1 | At least one medium mismatch, such as network use at startup or writes outside its home directory, or a low one in a whole observation. |
 | `do_not_install` | 1 | At least one high mismatch, such as a read-only tool writing files, an ownership check failing, or injection text. |
 | `incomplete` | 3 | The server could not be observed, or observation stopped early. |
 
-A target, pin or output folder that is refused ends the command with 2.
+After Ctrl-C the command ends with 130. A target, pin or output folder that is refused ends the command with 2.
 
 If a card file can't be written, the verdict is still shown, and a run that would have ended
 with 0 ends with 3. It ends with 2 if a link or another folder has replaced the output folder.
@@ -218,8 +226,15 @@ with 0 ends with 3. It ends with 2 if a link or another folder has replaced the 
 | `TBC-DRIFT` | medium / low | The tool surface differs from the pin passed with `--pin`. |
 | `TBC-TRANSIENT-WRITE` | low | A read-only tool created and removed temporary entries (such as lock files) in a directory during its call. |
 | `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They run only with `--allow-install-scripts`, and their effects are not recorded. |
-| `TBC-STARTUP-WRITE` | info | Files created in its home directory at startup or shutdown. |
-| `TBC-PIN-OTHER-SERVER` | info | The `--pin` file belongs to another target; drift was not compared. This does not change the exit code. |
+| `TBC-HOME-CONFIG-WRITE` | medium | In any phase it changed files in its home directory that other programs are known to read or run later, such as shell, SSH and Git files, autostart entries, folders on the `PATH`, and settings of editors and AI programs. The list isn't complete. |
+| `TBC-HOME-WRITE` | low | At startup or shutdown it kept or changed other files in its home directory. |
+| `TBC-STARTUP-WRITE` | info | A note, not a mismatch: at startup or shutdown it wrote only to the places named below. |
+| `TBC-PIN-OTHER-SERVER` | low | The `--pin` file belongs to another target; drift was not compared. |
+
+A write to the home directory outside a call is a mismatch, except in these places, where it
+is a note: `.cache`, npm's cache and logs (`.npm/_cacache`, `.npm/_logs`), `tmp`, `.tmp`
+and `temp`. If one of these is a link, that is a mismatch. So a server that keeps data in its
+home from the start gets a `review`; the card names the files.
 
 ## Output
 
@@ -293,8 +308,14 @@ the output says so.
   other character a server put in a name shows as `?`.
 - The network recorder numbers its lines and stops after 20,000. A missing or unreadable
   line, an attempt it could not handle, a missing end or a reached limit makes the run
-  incomplete. Attempts that the system drops before they reach the recorder, because a
-  queue is full, are not seen.
+  incomplete. So does any increase in the system's counters `InErrors` (UDP),
+  `Udp6InErrors`, `ListenOverflows` and `ListenDrops`; the card says how many packets that
+  were. Other losses, such as in the network interface or connection tracking, are not seen.
+- Attempts over other protocols than TCP and UDP, such as ICMP, are not seen.
+- The recorder closes a connection after half a second of silence. If a client sends the
+  TLS name or the HTTP host later, the card shows only the address.
+- If the base image has volumes of its own, writes into them are not recorded and the run
+  is incomplete.
 - If write or network recording fails, the run is reported as incomplete
   rather than clean.
 - One short session is observed. Delayed or conditional behaviour may not
@@ -309,6 +330,7 @@ the output says so.
 Each run tries to remove its containers and its run image, also after Ctrl-C. If that
 fails, the card names what can be left; after Ctrl-C there is no card. A step that was cut
 off by a time limit can still finish in the runtime later.
+Volumes that an image declares are removed with their container. They carry no label.
 The base images and the small sinkhole image stay cached. The
 containers and the run image carry the label `io.mcp-audit.trust=1`, so leftovers from
 a killed process can be found with:

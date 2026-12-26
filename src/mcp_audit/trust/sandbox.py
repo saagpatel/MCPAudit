@@ -14,15 +14,18 @@ from __future__ import annotations
 import io
 import json
 import os
+import posixpath
 import re
 import secrets
 import shutil
 import subprocess
 import tarfile
 from collections.abc import Callable, Iterable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
+from subprocess import DEVNULL
 
 import anyio
 from mcp.client.stdio import StdioServerParameters
@@ -36,10 +39,13 @@ DEFAULT_SINK_BASE_IMAGE = "python:3.13-alpine"
 LABEL = "io.mcp-audit.trust=1"
 SERVER_USER = "10001:10001"
 HOME = "/scratch"
-MAX_CHANGES_PER_PHASE = 200
+# Where a write in the home is only a note, unless the place itself is a link.
+HARMLESS = (".cache", ".npm/_cacache", ".npm/_logs", "tmp", ".tmp", "temp")
 STAT_BATCH = 500
 MAX_STAT_PATHS = 20000
+MAX_CHANGES = 20000  # Per phase. Beyond it, recording is unconfirmed.
 ATTEST_SECONDS = 20.0
+MAX_TAR_START = 16 * 1024
 _PASSTHROUGH_ENV = (
     "PATH",
     "HOME",
@@ -154,6 +160,8 @@ def parse_stat(output: str) -> dict[str, str]:
 
 
 _RUNTIME_LINE = re.compile(r"v?(\d+(?:\.\d+){0,3})\S* ([a-z]+)/\S+")
+_VOLUME = re.compile(r"[0-9a-f]{64}")
+_STATE = re.compile(r"([a-z]+) (\d+)\s*")
 _DIGEST = re.compile(r"@(sha256:[0-9a-f]{64})")
 # What `attest` asks the runtime for, and what this command had asked for.
 _ISOLATION = {
@@ -189,7 +197,7 @@ def parse_diff(output: str) -> list[FileChange]:
     for line in output.splitlines():
         code, _, path = line.partition(" ")
         if code in kinds and path.startswith("/"):
-            entries.append((path, kinds[code]))
+            entries.append((posixpath.normpath(path), kinds[code]))
     folders = _folders_of(path for path, _ in entries)
     result: list[FileChange] = []
     for path, change in entries:
@@ -207,7 +215,11 @@ def parse_diff(output: str) -> list[FileChange]:
 
 def diff_paths(output: str) -> set[str]:
     """Every path `docker diff` lists, including parents parse_diff folds away."""
-    return {line[2:] for line in output.splitlines() if line[:2] in {"A ", "C ", "D "} and line[2:3] == "/"}
+    return {
+        posixpath.normpath(line[2:])
+        for line in output.splitlines()
+        if line[:2] in {"A ", "C ", "D "} and line[2:3] == "/"
+    }
 
 
 def parse_sink_log(output: str, after: int) -> tuple[list[NetworkEvent], int, dict[str, object] | None]:
@@ -272,7 +284,23 @@ def sink_log_gap(output: str) -> str:
             return "reached its limit, so later attempts are not in it"
         if record.get("kind") == "lost":
             return "lost an attempt that it could not handle"
-    return "" if record.get("kind") == "end" and record.get("count") == number else "has no proper end"
+    if record.get("kind") != "end" or record.get("count") != number:
+        return "has no proper end"
+    if record.get("waiting") is not False:
+        return "ended while attempts were still waiting to be recorded"
+    lost = record.get("dropped")
+    if (
+        not isinstance(lost, dict)
+        or not {"InErrors", "ListenOverflows", "ListenDrops"} <= lost.keys()
+        or min(lost.values()) < 0
+    ):
+        return "can miss attempts: the system's count of what it dropped could not be read"
+    if any(lost.values()):
+        # An overflow is counted as a drop, too.
+        tcp = max(lost["ListenOverflows"], lost["ListenDrops"])
+        udp = lost["InErrors"] + lost.get("Udp6InErrors", 0)
+        return f"misses what the system dropped before the recorder saw it: {tcp} TCP and {udp} UDP packets"
+    return ""
 
 
 def _text(value: object) -> str | None:
@@ -349,6 +377,7 @@ class Sandbox:
         self.installer = f"mcp-audit-trust-install-{run_id}"
         self.image = f"mcp-audit-trust-run:{run_id}"
         self.sink_id: str | None = None
+        self.install_ran = False
         self.stopped_early = False  # Because the server was not in the closed network.
         self.runtime: str | None = None
         self.ipv6 = False
@@ -391,12 +420,33 @@ class Sandbox:
         left: list[str] = []
         with anyio.CancelScope(shield=True):
             for verb, name in self._made:
+                # An image can declare volumes; each container then gets new ones, without our label.
+                volumes: set[str] | None = set()
+                if verb == "rm":
+                    volumes = await self._volumes("ps", "--all", "--no-trunc", "--filter", f"name={name}")
                 try:
-                    await self.docker(verb, "-f", name)
+                    await self.docker(verb, "-f", *(["-v"] if verb == "rm" else []), name)
                 except SandboxError:
                     left.append(name)
-        text = f"Cleaning up failed, so these can be left: {', '.join(left)}. They carry {LABEL}."
+                there = await self._volumes("volume", "ls") if volumes else set()
+                if volumes is None or there is None:
+                    left.append(f"volumes of {name}")
+                else:
+                    left += [f"volume {volume}" for volume in sorted(volumes & there)]
+        text = f"Cleaning up failed, so these can be left: {', '.join(left)}. All but volumes carry {LABEL}."
         self.cleaned_up(text if left else "")
+
+    async def _volumes(self, *listing: str) -> set[str] | None:
+        """The volumes a listing names, or None without a usable answer."""
+        column = "{{.Mounts}}" if listing[0] == "ps" else "{{.Name}}"
+        try:
+            result = await self.docker(*listing, "--format", column)
+        except SandboxError:
+            return None
+        found = set(re.split(r"[,\s]+", result.stdout.decode("utf-8", "replace"))) - {""}
+        # Ours have only names that the runtime makes up; anything else is not shown.
+        odd = listing[0] == "ps" and not all(map(_VOLUME.fullmatch, found))
+        return None if odd else found
 
     async def prepare(self, package: PackageRef) -> Prepared:
         """Install the package into a fresh container and commit it as the run image."""
@@ -456,6 +506,14 @@ class Sandbox:
             timeout=self.config.install_timeout,
             check=False,
         )
+        if result.returncode == 125:  # The client's own code: the container did not start.
+            found = await self.docker("image", "inspect", base, check=False)
+            raise SandboxError(
+                "The install container could not be started (exit code 125)."
+                if found.returncode == 0
+                else f"The base image {base} was not found and could not be pulled; nothing was installed."
+            )
+        self.install_ran = True
         if result.returncode != 0:
             # pip's sentence is only looked for, not shown. npm skips blocked scripts without failing.
             no_wheel = package.registry_type == "pypi" and b"No matching distribution found" in result.stderr
@@ -494,11 +552,11 @@ class Sandbox:
             base,
             check=False,
         )
-        found = _DIGEST.search(digest.stdout.decode("utf-8", "replace"))
+        exact = _DIGEST.search(digest.stdout.decode("utf-8", "replace"))
         return Prepared(
             image=self.image,
             base_image=base,
-            base_digest=found[1] if found else None,
+            base_digest=exact[1] if exact else None,
             command=command,
             version=version,
         )
@@ -508,9 +566,13 @@ class Sandbox:
         context, tag = sink_context(source, self.config.sink_base_image)
         exists = await self.docker("image", "inspect", tag, check=False)
         if exists.returncode != 0:
-            await self.docker(
-                "build", "--quiet", *_NO_PROXY_BUILD_ARGS, "--tag", tag, "-", input=context, timeout=300
-            )
+            build = ("build", "--quiet", *_NO_PROXY_BUILD_ARGS, "--tag", tag, "-")
+            built = await self.docker(*build, input=context, timeout=300, check=False)
+            if built.returncode != 0:
+                base = self.config.sink_base_image
+                raise SandboxError(
+                    f"The recorder's image could not be built from {base} (exit code {built.returncode})."
+                )
         self._made.insert(0, ("rm", self.sink))
         started = await self.docker(
             "run",
@@ -608,17 +670,31 @@ class Sandbox:
             if part in (wanted or {f"container:{self.sink}", f"container:{self.sink_id}"}):
                 facts.append(f"{label}: {text}.")
                 continue
+            if label == "Host mounts" and _only_volumes(part):
+                doubts.append("The image has volumes of its own, and writes into them are not recorded.")
+                continue
             doubts.append(f"{label}: the runtime reports something else than was asked for.")
             if wanted is None:
                 self.stopped_early = True
-                await self.docker("kill", self.server, check=False)
-                doubts.append("The server was stopped, because its network was not the closed one.")
+                killed = await self.docker("kill", self.server, check=False)
+                doubts.append(
+                    "The server was stopped, because its network was not the closed one."
+                    if killed.returncode == 0
+                    else "Its network was not the closed one, and it could not be stopped at once."
+                )
         return facts, " ".join(doubts)
 
-    async def running(self) -> bool:
-        """Whether the server still runs; a server that ended early was not observed to the end."""
-        state = await self.docker("inspect", "--format", "{{.State.Running}}", self.server, check=False)
-        return state.returncode == 0 and state.stdout.strip() == b"true"
+    async def ended(self) -> str:
+        """How the server ended before it was stopped, or "" while it runs."""
+        asked = "{{.State.Status}} {{.State.ExitCode}}"
+        result = await self.docker("inspect", "--format", asked, self.server, check=False)
+        state = _STATE.fullmatch(result.stdout.decode("utf-8", "replace"))
+        if result.returncode != 0 or state is None:
+            return "It could not be read whether the server still ran."
+        if state[1] == "created":
+            return f"The server could not be started (exit code {state[2]})."
+        ended = f"The server ended by itself with code {state[2]}, so it was not observed to the end."
+        return "" if state[1] == "running" else ended
 
     async def snapshot(self) -> PhaseRecord:
         """Changes and egress attempts since the previous snapshot.
@@ -668,12 +744,22 @@ class Sandbox:
             # A directory only counts on its own when no child change explains it.
             if not change.entries_only or change.path not in explained:
                 new.append(change)
-        # Writes outside home come first so presentation truncation never hides them.
+        new = [
+            c.model_copy(update={"link": (stats or {}).get(c.path, "").startswith("symbolic")}) for c in new
+        ]
+        if stats is None:  # The server is stopped. The listing doesn't say what is a link now.
+            folders = {posixpath.dirname(path) for path, c in current.items() if c.change != "deleted"}
+            for path in (f"{HOME}/{place}" for place in (*HARMLESS, ".npm")):
+                kept = path in current and current[path].change != "deleted" and path not in folders
+                if kept and await self._is_link(path):
+                    new = [c for c in new if c.path != path]
+                    new.append(current[path].model_copy(update={"link": True}))
+        # Writes outside home come first, so that the limit cuts them last.
         new.sort(key=lambda c: (c.in_home, c.entries_only, c.path))
         self._seen.changes.update({path: c.change for path, c in current.items()})
         if stats:
             self._seen.stats.update(stats)
-        truncated = max(0, len(new) - MAX_CHANGES_PER_PHASE)
+        truncated = max(0, len(new) - MAX_CHANGES)
         logs = await self.docker("logs", self.sink, check=False)
         running = await self.docker("inspect", "--format", "{{.State.Running}}", self.sink, check=False)
         if logs.returncode != 0 or running.stdout.strip() != b"true":
@@ -684,11 +770,33 @@ class Sandbox:
             logs.stdout.decode("utf-8", "replace"), self._seen.last_seq
         )
         return PhaseRecord(
-            changes=new[:MAX_CHANGES_PER_PHASE],
+            changes=new[:MAX_CHANGES],
             truncated=truncated,
             network=events,
             rewrites_checked=complete,
         )
+
+    async def _is_link(self, path: str) -> bool:
+        """Whether a path of the stopped server is a link; also True if that can't be read."""
+        command, start = [self.binary, "cp", f"{self.server}:{path}", "-"], b""
+        try:
+            with anyio.fail_after(60):
+                async with await anyio.open_process(
+                    command, stdin=DEVNULL, stderr=DEVNULL, env=self.env
+                ) as copy:
+                    # Only the first header matters; what follows can be as large as the server likes.
+                    while copy.stdout is not None and len(start) < MAX_TAR_START:
+                        try:
+                            start += await copy.stdout.receive()
+                        except anyio.EndOfStream:
+                            break
+                    with suppress(ProcessLookupError):
+                        copy.kill()
+            with tarfile.open(fileobj=io.BytesIO(start), mode="r:") as tar:
+                first = tar.next()
+        except (OSError, tarfile.TarError):  # TimeoutError is an OSError, too.
+            return True
+        return first is None or first.issym()
 
     async def recorder_gap(self) -> str:
         """Stop the network recorder after the last snapshot and check its log as a whole."""
@@ -732,6 +840,13 @@ class Sandbox:
 
     async def stop_server(self) -> None:
         await self.docker("stop", "--time", "2", self.server, check=False, timeout=30)
+
+
+def _only_volumes(mounts: str) -> bool:
+    try:
+        return all(mount["Type"] == "volume" for mount in json.loads(mounts))
+    except (ValueError, TypeError, KeyError):
+        return False
 
 
 def _meta(stdout: str) -> dict[str, object]:

@@ -7,7 +7,7 @@ from html import escape
 
 from mcp_audit.terminal_text import strip_controls
 from mcp_audit.trust.models import Phase, VerdictCard
-from mcp_audit.trust.verdict import hosts
+from mcp_audit.trust.verdict import hosts, some
 
 _VERDICT_LABEL = {
     "no_mismatches_observed": "NO MISMATCHES OBSERVED",
@@ -21,12 +21,20 @@ _MODE_LABEL = {
     "none": "not observed",
 }
 # The first only if the observation is whole.
-_NOTHING = "no writes, no network"
+_NOTHING = "no writes and no network attempts recorded"
 _UNSURE = "not fully observed"
 
 
 def _t(value: object) -> str:
     return strip_controls(str(value))
+
+
+def _more(phase: Phase, shown: int) -> str:
+    """How many file changes are left out; the card itself keeps only the first ones, too."""
+    kept, cut = max(0, len(phase.file_changes) - shown), phase.file_changes_truncated
+    if not kept + cut:
+        return ""
+    return f"and {kept + cut} more (see card.json" + (f", which leaves out {cut})" if cut else ")")
 
 
 def _phase_line(phase: Phase, whole: bool) -> str:
@@ -35,7 +43,7 @@ def _phase_line(phase: Phase, whole: bool) -> str:
         bits.append(f"{len(phase.file_changes) + phase.file_changes_truncated} file change(s)")
     reached = hosts(phase.network)
     if reached:
-        bits.append("network: " + ", ".join(reached[:6]))
+        bits.append("network: " + some(reached, 6))
     if phase.error:
         bits.append(f"error: {phase.error}")
     elif phase.is_error:
@@ -79,13 +87,15 @@ def terminal(card: VerdictCard) -> str:
         for change in phase.file_changes[:5]:
             kind = "entries" if change.entries_only else change.change
             lines.append(f"      {kind:<8} {_t(change.path)}")
+        if more := _more(phase, 5):
+            lines.append(f"      {more}")
     exercised = [t.name for t in obs.tools if t.exercised]
     if obs.tools:
         lines.append(f"  exercised: {', '.join(map(_t, exercised)) if exercised else 'none'}")
         called = {phase.tool for phase in obs.phases}
         failed = [t for t in obs.tools if t.name in called and not t.exercised]
         lines.extend(f"      {_t(t.name)}: {_t(t.skip_reason)}" for t in failed)
-    lines += ["", "Mismatches"]
+    lines += ["", "Mismatches and notes"]
     if not card.mismatches:
         lines.append(f"  {_UNSURE if obs.missing else 'none'}")
     for mismatch in card.mismatches:
@@ -224,12 +234,14 @@ def html(card: VerdictCard) -> str:
             f"{'temporary entries in' if c.entries_only else escape(c.change)} <code>{escape(c.path)}</code>"
             for c in phase.file_changes[:30]
         )
-        if phase.file_changes_truncated or len(phase.file_changes) > 30:
-            files += f"<br>… {len(phase.file_changes) - 30 + phase.file_changes_truncated} more"
+        if more := _more(phase, 30):
+            files += f"<br>{more}"
         counts = Counter(e.label() for e in phase.network)
         net = "<br>".join(
             escape(label + (f" ×{n}" if n > 1 else "")) for label, n in list(counts.items())[:30]
         )
+        if len(counts) > 30:
+            net += f"<br>and {len(counts) - 30} more (see card.json)"
         label = escape(phase.name)
         if phase.error or phase.is_error:
             label += f"<div class=note>{escape(phase.error or 'returned an error result')}</div>"
@@ -238,7 +250,7 @@ def html(card: VerdictCard) -> str:
     if not obs.phases:
         unseen = "not observable from outside" if obs.mode == "outside" else "not observed"
         parts.append(_row("—", unseen, unseen))
-    parts += ["</table></div>", "<h2>Mismatches</h2>"]
+    parts += ["</table></div>", "<h2>Mismatches and notes</h2>"]
     if card.mismatches:
         parts += ["<div class=wrap><table>", _row("Severity", "Rule", "Detail", head=True)]
         parts += [
@@ -254,7 +266,7 @@ def html(card: VerdictCard) -> str:
         text = (
             "Not compared as a whole."
             if obs.missing
-            else "None found between what it claims and what it did."
+            else "None found between what it claims and what was recorded."
         )
         parts.append(f"<p>{text}</p>")
     parts.append("<h2>Suggested lines</h2>")

@@ -551,7 +551,7 @@ async def test_directory_churn_is_entries_only(monkeypatch: pytest.MonkeyPatch) 
     phase = Phase(name="tool:list_notes", tool="list_notes", is_error=False, file_changes=record.changes)
     card = build_card(resolution(), observation([phase]), [], None)
     assert [m.rule for m in card.mismatches] == ["TBC-TRANSIENT-WRITE"]
-    assert card.verdict == "no_mismatches_observed"
+    assert card.verdict == "review"
     assert json.loads(card.suggestions[1].body)["permissions"]["allow"] == []
 
 
@@ -887,12 +887,13 @@ async def test_outside_home_write_survives_truncation(monkeypatch: pytest.Monkey
         },
     )
     record = await sandbox.snapshot()
-    assert record.changes[0].path == "/tmp/outside" and record.truncated == 51
+    assert record.changes[0].path == "/tmp/outside" and (len(record.changes), record.truncated) == (251, 0)
     phase = Phase(name="startup", file_changes=record.changes, file_changes_truncated=record.truncated)
     card = build_card(resolution(), observation([phase]), [], None)
     assert "TBC-WRITE-OUTSIDE-HOME" in {m.rule for m in card.mismatches}
     writes = next(s for s in card.suggestions if s.title == "Filesystem writes").body
-    assert "list truncated" in writes and "nothing else was written" not in writes
+    assert len(card.observation.phases[0].file_changes) == 200 and card.observation.missing == []
+    assert "list truncated" in writes and "nothing else was recorded" not in writes
 
 
 def test_missing_registry_status_is_unknown_not_fail() -> None:
@@ -942,7 +943,7 @@ def test_pin_from_another_server_is_not_compared() -> None:
     mine = build_pin(resolution(), observation([]), tools)
     other = mine.model_copy(update={"target_sha256": "x", "surface_sha256": "x"})
     drift = compare_pin(other, mine)
-    assert [(m.rule, m.severity) for m in drift] == [("TBC-PIN-OTHER-SERVER", "info")]
+    assert [(m.rule, m.severity) for m in drift] == [("TBC-PIN-OTHER-SERVER", "low")]
 
 
 def test_remote_egress_line_uses_the_endpoint_port() -> None:

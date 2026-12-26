@@ -8,6 +8,7 @@ import os
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import warnings
@@ -20,7 +21,7 @@ import pytest
 from click.testing import CliRunner
 from mcp import MCPError
 from mcp.client.stdio import StdioServerParameters
-from mcp.types import CONNECTION_CLOSED
+from mcp.types import CONNECTION_CLOSED, METHOD_NOT_FOUND
 from mcp.types import Tool as SdkTool
 
 from mcp_audit.models import ProtocolObservation, ToolAnnotations, ToolInfo
@@ -55,13 +56,14 @@ from mcp_audit.trust.sandbox import (
     Sandbox,
     SandboxConfig,
     SandboxError,
+    parse_diff,
     parse_sink_log,
     sink_log_gap,
 )
 from mcp_audit.trust.session import ExercisePlan, summarize_tool
 from mcp_audit.trust.shown import HIDDEN_ARGUMENTS, shown, shown_name, without_logs
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
-from tests.test_trust import PROOF, client_hello, dns_query, observation
+from tests.test_trust import PROOF, client_hello, dns_query, fake_sandbox, observation
 from tests.test_trust_resolve import NAME, REGISTRY, FakeFetch, registry_routes, server_json
 
 SECRET = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz123456"
@@ -567,6 +569,7 @@ def test_an_output_without_unicode_still_shows_the_verdict(
     monkeypatch.chdir(tmp_path)
     url = "https://mcp.example.com/a"
     server = {"name": "com.example/x", "description": "\U0001f600", "remotes": [{"url": url}]}
+    server["version"] = "1.0.0"
     result = _run(monkeypatch, url, {"servers": [{"server": server}]}, "cp1252")
     assert result.exit_code == 0 and "description: ?" in result.stdout
 
@@ -576,30 +579,43 @@ echo "$@" >> "{log}"
 echo "{private}" >&2
 case "$1" in
   version) echo "{private}"; echo "27.1 linux/arm64";;
-  run) echo 'MCPAUDIT_META={{"version": "1.0.0", "bin": "cli.js"}}'; [ "$2" = "{fail}" ] && exit 9;;
-  inspect) case "$3" in *State*) [ "{fail}" = exited ] && echo false || echo true; exit 0;; esac
+  run) echo 'MCPAUDIT_META={{"version": "1.0.0", "bin": "cli.js"}}'
+    [ "{fail}" = image ] && echo "Unable to find image 'x' locally" >&2 && exit 125
+    [ "$2" = "{fail}" ] && exit 9;;
+  ps) [ "{fail}" = ps ] && exit 9; echo {volume};;
+  volume) [ "{fail}" = volume ] && echo {volume}; echo other;;
+  inspect) case "$3" in
+      *Status*) case "{fail}" in exited) echo exited 3;; created) echo created 127;; *) echo running 0;; esac
+        exit 0;;
+    esac
     m='[]'; n="container:mcp-audit-trust-sink-${{4##*-}}"
-    case "{fail}" in mount) m='[{{"Source":"{private}"}}]';; bridge) n=bridge;; unreadable) exit 9;; esac
+    case "{fail}" in mount) m='[{{"Source":"{private}"}}]';; unreadable) exit 9;;
+      bridge|kill) n=bridge;;
+      declared) m='[{{"Type":"volume","Name":"{volume}","Source":"/var/lib/docker/volumes/{volume}/_data"'
+        m="$m"',"Destination":"/data","Driver":"local","Mode":"","RW":true,"Propagation":""}}]';;
+    esac
     echo "$m|[\\"ALL\\"]null|$n|10001:10001|[\\"no-new-privileges\\"]";;
   logs) cat "{log}.sink";;
-  image) echo "{private}@sha256:{digest}";;
+  image) [ "{fail}" = image ] && exit 1; echo "{private}@sha256:{digest}";;
   {fail}) exit 9;;
 esac
 exit 0
 """
 
 
+VOLUME = "0123456789abcdef" * 4
 SINK_LOG = [
     '{"seq": 1, "kind": "ready"}',
     '{"seq": 2, "kind": "tcp_detail", "conn": 1}',
-    '{"seq": 3, "kind": "end", "count": 3}',
+    '{"seq": 3, "kind": "end", "waiting": false, "count": 3, '
+    '"dropped": {"InErrors": 0, "ListenDrops": 0, "ListenOverflows": 0, "Udp6InErrors": 0}}',
 ]
 
 
 def _client(tmp_path: Path, private: str, fail: str) -> SandboxConfig:
     client = tmp_path / "docker"
     log = tmp_path / "calls"
-    client.write_text(CLIENT.format(log=log, private=private, fail=fail, digest="a" * 64))
+    client.write_text(CLIENT.format(log=log, private=private, fail=fail, digest="a" * 64, volume=VOLUME))
     client.chmod(0o755)
     (tmp_path / "calls.sink").write_text("\n".join(SINK_LOG))
     return SandboxConfig(binary=str(client))
@@ -630,7 +646,7 @@ async def test_client_output_is_never_repeated_and_leftovers_are_named(
     )
     # One failure does not keep the rest from being removed.
     calls = (tmp_path / "calls").read_text()
-    assert "rm -f mcp-audit-trust-install-" in calls
+    assert "rm -f -v mcp-audit-trust-install-" in calls
     assert ("rmi -f mcp-audit-trust-run:" in calls) == (fail != "--name")
 
 
@@ -651,7 +667,9 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, ending: str, names: list[str]) ->
     """A server that ends its session at a given point; no process is started."""
 
     class Server:
-        server_capabilities = SimpleNamespace(prompts=ending.startswith("hang") or None, resources=None)
+        server_capabilities = SimpleNamespace(
+            prompts=ending.startswith("hang") or None, resources=None, tools=None
+        )
 
         def __init__(self, transport: Any, **__: Any) -> None:
             self.transport = transport
@@ -659,14 +677,17 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, ending: str, names: list[str]) ->
         async def __aenter__(self) -> Server:
             await self.transport.__aenter__()
             if ending == "never started":
-                await self.__aexit__()
-                raise ConnectionError
+                error = ConnectionError()
+                await self.__aexit__(ConnectionError, error, None)
+                raise error
             return self
 
-        async def __aexit__(self, *_: object) -> None:
-            await self.transport.__aexit__(None, None, None)
+        async def __aexit__(self, *error: Any) -> None:
+            await self.transport.__aexit__(*error)
 
         async def list_tools(self, cursor: str | None = None, **last: Any) -> Any:
+            if ending == "no tools" or (ending == "tools denied" and last):
+                raise MCPError(METHOD_NOT_FOUND, "Not Found" if last else "Method not found")
             if ending == "exit before the list" or (last and ending == "closed after the list"):
                 raise ConnectionError
             hints: Any = {"readOnlyHint": ending != "exit, nothing to call"}
@@ -700,14 +721,24 @@ LOGS = {
     "log with a gap": [SINK_LOG[0], SINK_LOG[2]],
     "log with a broken line": [SINK_LOG[0], SINK_LOG[1][:-5], SINK_LOG[2]],
     "log without an end": SINK_LOG[:2],
-    "log with a wrong count": [*SINK_LOG[:2], SINK_LOG[2].replace(": 3}", ": 4}")],
+    "log with a wrong count": [*SINK_LOG[:2], SINK_LOG[2].replace('"count": 3', '"count": 4')],
     "log at its limit": [SINK_LOG[0], '{"seq": 2, "kind": "limit"}', SINK_LOG[2]],
+    "log with dropped UDP": [*SINK_LOG[:2], SINK_LOG[2].replace('"InErrors": 0', '"InErrors": 4720')],
+    "log with dropped TCP": [*SINK_LOG[:2], SINK_LOG[2].replace('"ListenDrops": 0', '"ListenDrops": 34')],
+    "log with a wrapped count": [
+        *SINK_LOG[:2],
+        SINK_LOG[2].replace('"InErrors": 0', '"InErrors": -4294967290'),
+    ],
+    "log without a count": [*SINK_LOG[:2], SINK_LOG[2].split('"dropped"')[0] + '"dropped": null}'],
+    "log with a queue": [*SINK_LOG[:2], SINK_LOG[2].replace("false", "true")],
     "log with a lost attempt": [SINK_LOG[0], '{"seq": 2, "kind": "lost"}', SINK_LOG[2]],
     "log with a late attempt": [SINK_LOG[0], '{"seq": 2, "kind": "udp"}', SINK_LOG[2]],
 }
-EARLY += LOGS
+EARLY += [*LOGS, "declared volume", "volume left", "unknown volumes", "not stopped", "no start"]
 FAIL = {"install failed": "--name", "clean-up failed": "rm", "host mount": "mount", "open network": "bridge"}
 FAIL |= {"unreadable isolation": "unreadable"} | dict.fromkeys(EARLY[10:12], "exited")
+FAIL |= {"exit before the list": "exited", "declared volume": "declared", "volume left": "volume"}
+FAIL |= {"unknown volumes": "ps", "not stopped": "kill", "no start": "created"}
 REASON = {"exit after the calls": "ended by itself", "exit, nothing to call": "ended by itself"}
 REASON |= dict.fromkeys(EARLY[12:14], "Every call returned an error") | {"host mount": "Host mounts:"}
 REASON |= {"open network": "The server was stopped", "unreadable isolation": "could not be read back"}
@@ -715,10 +746,20 @@ REASON |= {"log with a gap": "misses a line", "log with a broken line": "has an 
 REASON |= {"log with a lost attempt": "lost an attempt"}
 REASON |= {"log without an end": "has no proper end", "log with a wrong count": "has no proper end"}
 REASON |= {"log at its limit": "reached its limit", "log with a late attempt": "after the last snapshot"}
+REASON |= {"log with dropped UDP": "0 TCP and 4720 UDP", "log with dropped TCP": "34 TCP and 0 UDP"}
+REASON |= dict.fromkeys(("log without a count", "log with a wrapped count"), "it dropped could not be read")
+REASON |= {"log with a queue": "still waiting"}
+REASON |= {
+    "exit before the list": "ended by itself with code 3",
+    "no start": "not be started (exit code 127)",
+}
+REASON |= {"declared volume": "volumes of its own, and writes into them are not recorded"}
+REASON |= {"volume left": f"can be left: volume {VOLUME}, volume", "unknown volumes": "volumes of mcp-audit"}
+REASON |= {"not stopped": "could not be stopped at once"}
 REASON |= {"exit at the first call": "no usable answer: a, b"}
 
 
-@pytest.mark.parametrize("ending", [*EARLY, "one JSON-RPC error", ""])
+@pytest.mark.parametrize("ending", [*EARLY, "one JSON-RPC error", "no tools", ""])
 async def test_only_a_whole_observation_gives_good_news(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
@@ -733,6 +774,7 @@ async def test_only_a_whole_observation_gives_good_news(
         return PhaseRecord([], 0, [], True)
 
     monkeypatch.setattr("mcp_audit.trust.sandbox.ATTEST_SECONDS", 0)
+    monkeypatch.setattr(run, "ENDING_SECONDS", 0.3)
     _stand_in(monkeypatch, ending, ["a", "b"])
     for name, stand_in in (("start_sink", nothing), ("stop_server", nothing), ("snapshot", snapshot)):
         monkeypatch.setattr(Sandbox, name, stand_in)
@@ -746,37 +788,96 @@ async def test_only_a_whole_observation_gives_good_news(
     assert (card.observation.missing == []) == (ending not in EARLY)
     assert REASON.get(ending, "") in " ".join(card.observation.missing)
     assert (" kill " in " " + (tmp_path / "calls").read_text().replace("\n", " ")) == (
-        ending == "open network"
+        ending in ("open network", "not stopped")
     )
-    assert ("soundly listed" in str(card.observation.missing)) == (ending in [*EARLY[:3], "open network"])
+    assert ("soundly listed" in str(card.observation.missing)) == (
+        ending in [*EARLY[:3], "open network", "not stopped"]
+    )
     if card.observation.missing:
         assert card.verdict == "incomplete"
         assert [found.title for found in card.suggestions] == ["Pinned launch entry", "No rule suggested"]
         for text in (terminal(card), html(card), card.model_dump_json()):
             assert [news for news in GOOD_NEWS if news in text] == []
             assert all(gap.split(":")[0] in text for gap in card.observation.missing)
+    elif ending == "no tools":
+        assert card.verdict == "no_mismatches_observed" and "No tool was called." in card.observation.limits
     elif ending:
         assert "exercised: b\n      a: called, but it returned an error" in terminal(card)
     else:
         assert "exercised: a, b" in terminal(card) and card.verdict == "no_mismatches_observed"
 
 
-@pytest.mark.parametrize(("limit", "reason"), [(20_000, ""), (2, "reached its limit")])
-def test_the_recorder_ends_its_log_so_that_it_can_be_checked(limit: int, reason: str) -> None:
+# The first columns and rows as Linux writes them; the real files have more.
+COUNTERS = {
+    "snmp": """Tcp: RtoAlgorithm RtoMin RtoMax MaxConn ActiveOpens PassiveOpens
+Tcp: 1 200 120000 -1 268 234
+Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors InCsumErrors IgnoredMulti MemErrors
+Udp: 280 1 {udp} 5000 {udp} 0 0 0 0
+UdpLite: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors InCsumErrors
+UdpLite: 0 0 0 0 0 0 0
+""",
+    "netstat": """TcpExt: SyncookiesSent SyncookiesRecv TW ListenOverflows ListenDrops TCPHPHits
+TcpExt: 0 0 7 {tcp} {tcp} 12
+IpExt: InNoRoutes InTruncatedPkts InMcastPkts
+IpExt: 0 0 0
+""",
+    "snmp6": "Ip6InReceives                   \t9\nUdp6InErrors                    \t{udp}\n",
+}
+
+
+def _counters(folder: Path, tcp: int, udp: int) -> None:
+    for name, text in COUNTERS.items():
+        (folder / name).write_text(text.format(tcp=tcp, udp=udp))
+
+
+def test_the_counters_of_the_system_are_read_or_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sinkhole_agent, "PROC", str(tmp_path))
+    assert sinkhole_agent.dropped(False) is None
+    _counters(tmp_path, 34, 4720)
+    seen = {"InErrors": 4720, "ListenOverflows": 34, "ListenDrops": 34}
+    assert sinkhole_agent.dropped(False) == seen
+    assert sinkhole_agent.dropped(True) == seen | {"Udp6InErrors": 4720}
+    (tmp_path / "snmp6").unlink()
+    assert sinkhole_agent.dropped(True) is None
+
+
+@pytest.mark.parametrize(
+    ("limit", "after", "reason"),
+    [
+        (20_000, (3, 5), ""),
+        (2, (3, 5), "reached its limit"),
+        (20_000, (3, 4725), "misses what the system dropped before the recorder saw it: 0 TCP and 4720 UDP"),
+        (20_000, (37, 5), "misses what the system dropped before the recorder saw it: 34 TCP and 0 UDP"),
+        (20_000, None, "can miss attempts"),
+    ],
+)
+def test_the_recorder_ends_its_log_so_that_it_can_be_checked(
+    tmp_path: Path, limit: int, after: tuple[int, int] | None, reason: str
+) -> None:
+    _counters(tmp_path, 3, 5)
     code = (
         "from mcp_audit.trust import sinkhole_agent as agent\n"
+        f"agent.PROC = {str(tmp_path)!r}\n"
         f"agent.MAX_RECORDS, agent.DNS_PORT, agent.TCP_PORT, agent.UDP_PORT = {limit}, 0, 0, 0\n"
         "agent.setup_network, wait = lambda: False, agent.signal.sigwait\n"
         "udp = {'kind': 'udp'}\n"
-        "agent.signal.sigwait = lambda asked: [agent.emit(udp), agent.emit(udp), wait(asked)]\n"
+        "late = agent.threading.Timer(0.3, lambda: agent.emit(udp))\n"
+        "agent.signal.sigwait = lambda asked: [agent.emit(udp), agent.emit(udp), wait(asked), late.start()]\n"
         "raise SystemExit(agent.main())"
     )
     with subprocess.Popen([sys.executable, "-u", "-c", code], stdout=subprocess.PIPE, text=True) as agent:
         assert agent.stdout is not None
         output = "".join(agent.stdout.readline() for _ in range(3))
+        if after is None:
+            (tmp_path / "netstat").unlink()
+        else:
+            _counters(tmp_path, *after)
         agent.terminate()
         output += agent.stdout.read()
     assert agent.returncode == 0 and '"kind": "end"' in output
+    assert output.count('"udp"') == min(limit - 1, 3)  # Also what a thread still had in hand.
     assert sink_log_gap(output).startswith(reason) and bool(sink_log_gap(output)) == bool(reason)
 
 
@@ -839,6 +940,189 @@ async def test_isolation_facts_are_our_own_words(tmp_path: Path, home: str) -> N
     assert facts[0] == "Capabilities: all dropped, none added." and home not in str(facts)
 
 
+async def test_a_missing_image_is_named_and_no_step_is_claimed(tmp_path: Path) -> None:
+    package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
+    options = TrustOptions(sandbox=_client(tmp_path, SECRET, "image"))
+    observation, _, _ = await run.observe_container(package, options)
+    assert "node:24-slim was not found" in (observation.error or "") and observation.limits == []
+    options = TrustOptions(sandbox=_client(tmp_path, SECRET, "--name"))
+    observation, _, _ = await run.observe_container(package, options)
+    assert observation.limits[0].startswith("Install ran in a separate container")
+
+
+@pytest.mark.parametrize("mode", ["container", "outside"])
+@pytest.mark.parametrize("files", [[], [".cache"], [".cache", ".npm/_logs/x"], [".cache", ".ssh/config"]])
+@pytest.mark.parametrize("other_pin", [False, True])
+def test_only_a_note_leaves_the_good_verdict_and_is_counted(
+    mode: str, files: list[str], other_pin: bool
+) -> None:
+    phases = [
+        Phase(name=name, file_changes=[FileChange(path=f"/scratch/{file}", change="added", in_home=True)])
+        for name, file in zip(("startup", "shutdown"), files, strict=False)
+    ]
+    mine = _pin(_resolved(), "t")
+    drift = compare_pin(mine.model_copy(update={"target_sha256": "x"}), mine) if other_pin else []
+    card = build_card(_resolved(), _observed(mode=mode, phases=phases), drift, None)
+    if other_pin or ".ssh/config" in files:
+        assert card.verdict == "review" and "No mismatches" not in card.headline
+        return
+    count = ["No mismatches, observed", "No mismatches, 1 note, ", "No mismatches, 2 notes, "][len(files)]
+    assert card.verdict == "no_mismatches_observed" and card.headline.startswith(count)
+    assert [found.severity for found in card.mismatches] == ["info"] * len(files)
+
+
+def _written(paths: list[str], name: str = "startup", tool: str | None = None) -> VerdictCard:
+    """A card for new files; the folders above them are listed too, as the runtime does."""
+    listed = {folder for path in paths for folder in (path, *map(str, Path(path).parents))}
+    changes = parse_diff("".join(f"A /scratch/{path}\n" for path in sorted(listed - {"."})))
+    phase = Phase(name=name, tool=tool, is_error=False if tool else None, file_changes=changes)
+    return build_card(_resolved(), _observed(ToolInfo(name="save"), phases=[phase]), [], None)
+
+
+def test_everything_is_judged_before_the_list_is_cut() -> None:
+    card = _written([*(f".a/{n:03}" for n in range(210)), ".bashrc", ".ssh/authorized_keys"])
+    assert [(found.severity, found.rule) for found in card.mismatches] == [
+        ("medium", "TBC-HOME-CONFIG-WRITE"),
+        ("low", "TBC-HOME-WRITE"),
+    ]
+    for text in (terminal(card), html(card), card.model_dump_json()):
+        assert "/scratch/.bashrc" in text and "/scratch/.ssh/authorized_keys" in text
+    phase = card.observation.phases[0]
+    assert (len(phase.file_changes), phase.file_changes_truncated) == (200, 14)
+
+
+@pytest.mark.parametrize(("name", "tool"), [("startup", None), ("tool:save", "save"), ("shutdown", None)])
+def test_a_lasting_write_counts_in_every_phase(name: str, tool: str | None) -> None:
+    card = _written([".bashrc"], name, tool)
+    assert card.verdict == "review" and [found.severity for found in card.mismatches] == ["medium"]
+
+
+@pytest.mark.parametrize(
+    ("path", "severity"),
+    [
+        *((path, "medium") for path in (".config/fish/config.fish", ".bash_logout", ".config/git/config")),
+        *((path, "medium") for path in (".npmrc", ".config/autostart/x.desktop", ".local/bin/git")),
+        *((path, "medium") for path in (".vscode/mcp.json", ".cache/../.ssh/config")),
+        # Unknown places, beginnings of names, and folders that aren't the server's own.
+        *((path, "low") for path in (".unknownrc", ".bashrc2", ".cached/x", ".config/notes-mcp/x")),
+        *((path, "low") for path in (".npm/_npx/x", ".local/share/x", ".local/state/notes/x")),
+    ],
+)
+def test_a_write_in_the_home_is_a_mismatch_unless_its_place_is_named(path: str, severity: str) -> None:
+    card = _written([path])
+    assert card.verdict == "review" and severity in [found.severity for found in card.mismatches]
+
+
+def test_a_harmless_startup_stays_a_note() -> None:
+    paths = [".cache/x/y", ".npm/_cacache/x", ".npm/_logs/x", "tmp/x"]
+    card = _written(paths)
+    assert [found.rule for found in card.mismatches] == ["TBC-STARTUP-WRITE"]
+    assert card.verdict == "no_mismatches_observed" and "1 note" in card.headline
+
+
+@pytest.mark.parametrize("name", ["gnome-shell", "claude"])
+def test_a_name_the_publisher_picks_excuses_nothing(name: str) -> None:
+    listing = f"A /scratch/.local/share/{name}\nA /scratch/.local/share/{name}/versions\n"
+    resolution = _resolved()
+    resolution.server_name = f"com.example/{name}"
+    observation = _observed(phases=[Phase(name="startup", file_changes=parse_diff(listing))])
+    card = build_card(resolution, observation, [], None)
+    assert card.verdict == "review" and f"Keeps files in its home, at startup: $HOME/.local/share/{name}" in (
+        card.mismatches[0].summary
+    )
+
+
+def test_a_folder_is_not_excused_by_what_was_deleted_in_it() -> None:
+    changes = [
+        FileChange(path="/scratch/.local", change="changed", in_home=True, link=True),
+        FileChange(path="/scratch/.local/share/notes/db", change="deleted", in_home=True),
+        FileChange(path="/scratch/.cache/e/bin/git", change="added", in_home=True),
+    ]
+    card = build_card(_resolved(), _observed(phases=[Phase(name="shutdown", file_changes=changes)]), [], None)
+    assert card.verdict == "review" and "$HOME/.local," in card.mismatches[0].summary
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+@pytest.mark.parametrize("kind", ["symbolic link", "directory", "unreadable"])
+async def test_a_harmless_place_that_becomes_a_link_is_a_mismatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stopped: bool, kind: str
+) -> None:
+    def stat(kind: str) -> tuple[int, str]:
+        return 0, f"{kind}\t9\t2026-01-01 00:00:00\t/scratch/.cache\n"
+
+    member = tarfile.TarInfo(".cache")
+    member.type = tarfile.SYMTYPE if kind == "symbolic link" else tarfile.DIRTYPE
+    (tmp_path / "first").write_bytes(member.tobuf())
+    # Without an end, so that only a reader who stops after the first header gets on.
+    copy = "exit 1" if kind == "unreadable" else f'cat "{tmp_path}/first"; exec yes'
+    (tmp_path / "docker").write_text(f"#!/bin/sh\n{copy}\n")
+    (tmp_path / "docker").chmod(0o755)
+    listing = (0, "A /scratch/.cache\n")
+    answers = {"diff": [listing] * 2, "exec": [stat("directory"), (1, "") if stopped else stat(kind)]}
+    answers |= {"logs": [(0, "")] * 2, "inspect": [(0, "true")] * 2}
+    sandbox = fake_sandbox(monkeypatch, answers)
+    sandbox.binary = str(tmp_path / "docker")
+    with anyio.fail_after(10):
+        before, after = await sandbox.snapshot(), await sandbox.snapshot()
+    verdicts = [
+        build_card(_resolved(), _observed(phases=[Phase(name=name, file_changes=record.changes)]), [], None)
+        for name, record in (("startup", before), ("shutdown", after))
+    ]
+    linked = kind == "symbolic link" or (stopped and kind == "unreadable")
+    assert [card.verdict == "review" for card in verdicts] == [False, linked]
+
+
+async def test_more_changes_than_can_be_recorded_leave_the_run_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("mcp_audit.trust.sandbox.MAX_CHANGES", 2)
+    listing = "A /scratch/.cache/a\nA /scratch/.cache/b\nA /scratch/.cache/c\n"
+    answers = {"diff": [(0, listing)], "exec": [(1, "")], "logs": [(0, "")], "inspect": [(0, "true")]}
+    record = await fake_sandbox(monkeypatch, answers).snapshot()
+    phase = Phase(name="shutdown", file_changes=record.changes, file_changes_truncated=record.truncated)
+    card = build_card(_resolved(), _observed(phases=[phase]), [], None)
+    assert card.verdict == "incomplete" and "More files changed" in card.observation.missing[0]
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_shortened_list_says_how_much_is_left_out(whole: bool) -> None:
+    events = [NetworkEvent(kind="tcp", host=f"h{n}.example.test", port=443) for n in range(40)]
+    changes = [FileChange(path=f"/data/{n:02}", change="added", in_home=False) for n in range(40)]
+    phase = Phase(name="startup", network=events, file_changes=changes, file_changes_truncated=7)
+    observation = _observed(phases=[phase], status="complete" if whole else "partial")
+    card = build_card(_resolved(), observation, [], None)
+    text, page = terminal(card), html(card)
+    assert "h5.example.test:443 and 34 more (see card.json)" in text
+    assert "/data/04\n      and 42 more (see card.json, which leaves out 7)" in text
+    assert (
+        "/data/29</code><br>and 17 more (see card.json" in page and "<br>and 10 more (see card.json)" in page
+    )
+    summaries = " ".join(found.summary for found in card.mismatches)
+    assert "/data/03 and 36 more" in summaries and "h5.example.test:443 and 34 more" in summaries
+
+
+async def test_a_matching_pin_leaves_a_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def container(*_: Any) -> tuple[Observation, list[ToolInfo], None]:
+        return _observed(_reader("a")), [_reader("a")], None
+
+    monkeypatch.setattr(run, "observe_container", container)
+    resolver = Resolver(FakeFetch(registry_routes(server_json())), REGISTRY)
+    first = await run_trust(NAME, resolver, TrustOptions())
+    again = await run_trust(NAME, resolver, TrustOptions(previous_pin=first.pin))
+    assert ("same as in the pin" in terminal(first.card), "same as in the pin" in terminal(again.card)) == (
+        False,
+        True,
+    )
+
+
+def test_ctrl_c_has_an_exit_code_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def stopped(*_: Any) -> TrustResult:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("mcp_audit.trust.cli.run_trust", stopped)
+    assert CliRunner().invoke(trust, [NAME]).exit_code == 130
+
+
 def test_nothing_counts_as_confirmed_by_itself() -> None:
     bare = Observation(mode="container", status="complete", tools_listed=True, phases=[Phase(name="startup")])
     missing = build_card(_resolved(), bare, [], None).observation.missing
@@ -848,7 +1132,7 @@ def test_nothing_counts_as_confirmed_by_itself() -> None:
     assert len(build_card(_resolved(), outside, [], None).observation.missing) == 1
 
 
-@pytest.mark.parametrize("ending", ["closed after the list", ""])
+@pytest.mark.parametrize("ending", ["closed after the list", "tools denied", ""])
 async def test_a_remote_session_has_to_be_open_at_the_end(
     monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
