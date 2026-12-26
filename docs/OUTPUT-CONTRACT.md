@@ -1341,7 +1341,7 @@ Additive, optional fields for compatibility with older reports:
   exercised, a server that writes a new file on every request can still be
   reported against that tool.
 
-- `client_identity`: the presented MCP client name/version, e.g. `mcp-audit/4.0.0`;
+- `client_identity`: the presented MCP client name/version, e.g. `mcp-audit/4.1.0`;
   MCPAudit presents this explicit identity on stdio, Streamable HTTP, and SSE,
   in canary and ordinary connected scans. Older reports load with an empty string
   (identity unrecorded), not the current package identity.
@@ -1692,22 +1692,21 @@ supported throughout 3.x and in 4.0 because notices print it; see the
 [static scan migration guide](guides/scan-migration.md). Subject to the source
 limits above, it preserves every Claude Code project scope, excludes Cursor's
 project file, includes cwd `.mcp.json` and `.vscode/mcp.json`, and deduplicates
-servers by `(name, client, config path, project path)`. A malformed Claude Code
+servers by `(name, client, config path, project path, definition)`. A malformed Claude Code
 sibling project loses the whole file. A file with no server map is accepted
 empty, avoiding a new config-health finding or policy failure. For VS Code,
 entry diagnostics from earlier maps are collected before a malformed `mcp`
-section discards the file, matching library discovery, and an unreadable
-discovered source uses scan's `unreadable config file: ...` reason. Plain
-`check` retains its existing discovery and diagnostics. No report fields or
-schema version change, but translated reports can differ from `scan` in three
+section discards the file, matching library discovery. Plain `check` retains
+its existing discovery. Since 4.1.0 library discovery and both forms of `check`
+report a config that is there but cannot be read, or a link that leads nowhere,
+once and in the same words, such as `unreadable config file: ...`. No report fields or
+schema version change, but translated reports can differ from `scan` in two
 documented ways. A source skipped by the limits above adds
 `review_source_skipped` and a high-severity `config_parse_failure` finding, so
 a `fail_on.config_health` policy exits 2 where `scan`, which read the file,
 exited 0; the translation notice states that a skipped source is reported as a
 config-health finding. A run with no config sources adds the non-fatal
-`no_sources_reviewed` warning (exit unchanged). Run from the home directory,
-`scan` parses `~/.vscode/mcp.json` twice and duplicates its config-health
-diagnostics, while `check` parses it once. Explicit `--config` without
+`no_sources_reviewed` warning (exit unchanged). Explicit `--config` without
 `--config-only` remains untranslatable; the selector cannot be emitted with
 `--config`.
 
@@ -1947,7 +1946,9 @@ that are unreadable, non-regular, invalid, or contain wrong-typed server maps;
 HIGH `malformed_server_entry` for rejected individual entries (with
 `server_name` when available); and HIGH `duplicate_config_key` when object
 keys repeat at any depth. Duplicate-key details give the count and explain
-that the last values are retained; earlier definitions were not audited.
+that the last values are retained; earlier definitions were not audited, or
+none of the keys is in a server map or on the way to one.
+In a discovered file, a `null` server map or only comments (Cursor, VS Code) mean no servers.
 Valid sibling entries remain in the scan when individual entries are malformed.
 In-memory config-only scans retain the same parsing diagnostics and coverage as
 file-based scans, including partial coverage for malformed entries and duplicate keys.

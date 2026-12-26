@@ -20,7 +20,7 @@ from mcp_audit.models import (
     ServerConfig,
     TransportType,
 )
-from mcp_audit.redaction import redact_text, redact_url
+from mcp_audit.redaction import redact_text, redact_url, report_path, report_project
 
 _CREDENTIAL_HEAVY_THRESHOLD = 3
 _REMOTE_URL = re.compile(r"https?://", re.IGNORECASE)
@@ -40,7 +40,7 @@ def _conflicting_scope_server_names(servers: list[ServerConfig]) -> dict[str, li
         scope = "global" if server.project_path is None else f"project:{server.project_path}"
         scopes_by_name.setdefault(server.name, set()).add(scope)
     return {
-        name: sorted(scopes)
+        name: [f"project:{report_project(s[8:])}" if s != "global" else s for s in sorted(scopes)]
         for name, scopes in scopes_by_name.items()
         if "global" in scopes and any(scope.startswith("project:") for scope in scopes)
     }
@@ -70,11 +70,11 @@ def config_health_findings(
                 severity=ConfigHealthSeverity.HIGH,
                 server_name=error.server_name,
                 summary=(
-                    f"Could not parse {error.client.value} config at {error.path}; "
+                    f"Could not parse {error.client.value} config at {report_path(error.path)}; "
                     f"servers defined there were not audited. {redact_text(error.reason)}"
                     if error.finding_type == "config_parse_failure"
                     else (
-                        f"Config diagnostic in {error.client.value} config at {error.path}. "
+                        f"Config diagnostic in {error.client.value} config at {report_path(error.path)}. "
                         f"{redact_text(error.reason)}"
                     )
                 ),

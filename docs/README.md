@@ -19,6 +19,7 @@
 
 ## Reference
 
+- [4.1.0 release and upgrade notes](4.1-RELEASE-NOTES.md)
 - [4.0.0 release and upgrade notes](4.0-RELEASE-NOTES.md)
 - [3.0.0 release and upgrade notes](3.0-RELEASE-NOTES.md)
 - [2.12.0 release and upgrade notes](2.12-RELEASE-NOTES.md)

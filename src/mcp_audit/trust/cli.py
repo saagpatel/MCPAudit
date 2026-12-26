@@ -13,7 +13,7 @@ import click
 from pydantic import ValidationError
 
 from mcp_audit.artifact_paths import validate_artifact_paths
-from mcp_audit.terminal_text import strip_controls
+from mcp_audit.redaction import one_line_path
 from mcp_audit.trust.models import TrustPin
 from mcp_audit.trust.render import html, terminal
 from mcp_audit.trust.resolve import (
@@ -46,7 +46,7 @@ def _outputs(folders: list[Path], pin: Path | None) -> tuple[Path, Path, Path]:
     """
     for folder in folders:
         if folder.is_symlink():
-            text = f"The folder {strip_controls(str(folder))} is a link, so nothing is written there."
+            text = f"The folder {one_line_path(folder)} is a link, so nothing is written there."
             raise click.BadParameter(text, param_hint="--out")
     card_file, page_file, pin_file = (folders[-1] / name for name in ("card.json", "card.html", "pin.json"))
     if pin is not None:
@@ -226,7 +226,7 @@ def trust(
     if as_json:
         click.echo(json.dumps(json.loads(payload), indent=2))
     else:
-        paths = "not every file" if refused else ", ".join(str(path) for path in written) or "nothing"
+        paths = "not every file" if refused else ", ".join(map(one_line_path, written)) or "nothing"
         # An output that is not UTF-8 gets "?" for what it cannot print, never an error.
         encoding = click.get_text_stream("stdout").encoding or "utf-8"
         text = f"{terminal(card)}\n\nWritten: {paths}"

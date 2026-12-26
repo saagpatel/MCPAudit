@@ -35,17 +35,12 @@ coverage. This includes a symlinked or oversized `~/.claude.json`. Because
 the skipped source is a finding, a `fail_on.config_health` policy makes the
 translated `check` exit 2 where `scan`, which read the file, exited 0.
 
-Three other differences remain visible in the report:
+One other difference remains visible in the report:
 
 - With no config sources at all (an empty home directory, as on most CI
   runners), the server set is empty and the exit code is unchanged, but
   `check` adds the non-fatal `no_sources_reviewed` warning that `scan` never
   emitted.
-- Run from the home directory, `scan` parses `~/.vscode/mcp.json` twice (as the
-  user file and as the cwd file), duplicating its config-health diagnostics;
-  `check` parses it once.
-- An unreadable discovered source is reported with `scan`'s wording
-  (`unreadable config file: ...`) under the selector.
 
 `scan --config FILE --skip-connect` without `--config-only` still has no exact
 translation because explicit and discovered sources can overlap. Config-only

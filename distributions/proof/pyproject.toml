@@ -1,6 +1,6 @@
 [project]
 name = "mcp-audits-proof"
-version = "4.0.0"
+version = "4.1.0"
 description = "Proof Before Action — disposable observation and portable evidence"
 readme = "README.md"
 license = "MIT"
