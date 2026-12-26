@@ -9,11 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [4.1.1] - 2026-12-25
 
-MCPAudit 4.1.1 is 4.1.0 plus one fix. Report fields and `schema_version` do not change.
+MCPAudit 4.1.1 is 4.1.0 plus a security fix. Report fields and `schema_version` do not change.
 
-### Fixed
+### Security
 
-- PLACEHOLDER-4.1.1-FIX: the text about the fix goes here before the release.
+- If an option MCPAudit did not know stood before the package in a start command, its value was
+  shown as the package source, even if it was a secret. This affected terminal, JSON and HTML
+  reports (also with `--redact`), extended SARIF, `watch` and the answers of `serve`. `pin` with
+  `--verify-artifacts` or `--download-artifacts` could also ask a package registry for it.
+- `discover` showed secrets in server URLs, and `discover --verbose` also those in arguments.
+- Tried with 2.0.0 to 4.1.0. Update, replace the secret if you shared such output, and create
+  saved reports again. The `args` field of JSON reports and pin files, and `discover --verbose`,
+  can still show the value of an option MCPAudit does not know as secret: look before you share.
+- If an unknown option leaves the package open, the finding says so and package checks skip it.
+  A Docker image literally named `image` or `run` gets no finding.
 
 ### Release boundary details
 
