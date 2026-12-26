@@ -51,6 +51,14 @@ class ConfigParseError(Exception):
         self.server_name = server_name
         super().__init__(f"could not parse {client.value} config {report_path(path)}: {reason}")
 
+    def concerns(self, server_name: str) -> bool:
+        """False for a rejected entry of another server and for a repeated option that hides no server."""
+        from mcp_audit.discovery._config import may_hide_servers
+
+        if self.finding_type == "malformed_server_entry":
+            return self.server_name in (None, server_name)
+        return may_hide_servers(self.finding_type, self.reason)
+
 
 def record_issue(issue: ConfigParseError, parse_errors: list[ConfigParseError] | None) -> None:
     if parse_errors is None:

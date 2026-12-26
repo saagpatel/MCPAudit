@@ -478,9 +478,11 @@ def check(
         servers = sources.servers
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
-            if len(selected) != 1 or sources.errors:
+            # Another server's rejected entry does not concern this one; a whole broken file does.
+            if len(selected) != 1 or any(error.concerns(selected[0].name) for error in sources.errors):
                 raise ValueError(
-                    "Selection must match exactly one server with no config diagnostics. Use inspect."
+                    "Selection must match exactly one server with no config diagnostics for it or for a "
+                    "whole file. Use inspect."
                 )
             servers = selected
             out.print(

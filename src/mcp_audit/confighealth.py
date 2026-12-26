@@ -15,8 +15,10 @@ from pathlib import Path
 
 from mcp_audit.discovery.base import ConfigParseError
 from mcp_audit.models import (
+    AuditReport,
     ConfigHealthFinding,
     ConfigHealthSeverity,
+    ScanWarning,
     ServerConfig,
     TransportType,
 )
@@ -275,6 +277,22 @@ def config_health_findings(
 
 def _config_command_line(server: ServerConfig) -> str:
     return " ".join(part for part in [server.command, *server.args] if part)
+
+
+def rejected_config_warnings(report: AuditReport) -> list[ScanWarning]:
+    """Files and entries that were rejected, for commands that do not show configuration findings."""
+    return [
+        ScanWarning(
+            code="config_not_audited",
+            message=f"Entry '{finding.server_name}': {finding.summary}"
+            if finding.server_name
+            else finding.summary,
+            check="config_health",
+            servers=[finding.server_name] if finding.server_name else [],
+        )
+        for finding in report.config_health_findings
+        if finding.finding_type in ("malformed_server_entry", "config_parse_failure", "duplicate_config_key")
+    ]
 
 
 def _missing_local_binary(server: ServerConfig, paths: dict[str, Path] | None = None) -> bool:

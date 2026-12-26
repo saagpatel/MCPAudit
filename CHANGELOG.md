@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The serve tools `check_server`, `list_discovered_servers`, `get_high_risk_servers` and `get_*_findings`
+  warn about config files and entries that were rejected (`config_not_audited`). A rejected entry is
+  named; repeated keys are only counted. `check_server` and `check --connect --server ID` no longer
+  fail because of a rejected entry of another server; a diagnostic for that server or for a whole
+  file still stops them.
+
+### Fixed
+
+- `check --redact` no longer fails, and no longer changes `client`, `transport` or `scope`, when a server is
+  named like one of those words, such as `claude_code` or `stdio`.
+
 ## [4.1.1] - 2026-12-25
 
 MCPAudit 4.1.1 is 4.1.0 plus a security fix. Report fields and `schema_version` do not change.

@@ -1013,7 +1013,7 @@ async def test_check_server_keeps_user_overrides(monkeypatch: pytest.MonkeyPatch
 async def test_list_discovered_servers_lists_configs(monkeypatch: pytest.MonkeyPatch) -> None:
     import mcp_audit.server as server_module
 
-    monkeypatch.setattr(server_module, "discover_all_configs", lambda clients: [make_server_config(name="a")])
+    monkeypatch.setattr(server_module, "discover_all_configs", lambda *_: [make_server_config(name="a")])
 
     app = _build_mcp_server()
     payload = _tool_json(await app.call_tool("list_discovered_servers", {}))
