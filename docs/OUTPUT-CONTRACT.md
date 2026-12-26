@@ -461,7 +461,8 @@ explicit-file checks unless selected; remembered preferences are not loaded.
 An explicit policy evaluates evidence without
 enabling extra checks. Single-server connections require
 `--connect --server CLIENT:SCOPE:NAME` and exactly one matching entry with no
-collected config diagnostics. Fleet connections require `--connect-all`, which
+collected config diagnostic for it or for a whole file. A rejected entry of another
+server does not block it. Fleet connections require `--connect-all`, which
 conflicts with `--connect` and `--server`. The fleet uses the same source selection
 as static review, retains skipped project audits and their warnings, and connects
 project servers only with `--connect-project-configs`. That opt-in requires either
@@ -529,6 +530,10 @@ the warning fields in `properties`. Coverage warnings, including
 `project_config_not_connected`, are returned by every successful `serve` tool
 response. `scan_mcp_servers`, `check_server`, and the `get_*_findings` tools
 include them in their JSON `warnings` key; `check_server` retains its audit fields.
+A `config_not_audited` warning names each config file or entry that was rejected, in
+`check_server`, `list_discovered_servers`, `get_high_risk_servers` and the `get_*_findings`
+tools (`scan_mcp_servers` lists these as `config_health_findings`). `check_server` fails only for a
+name that a rejected entry or an unreadable file may hide, not for other servers.
 `get_high_risk_servers` and `list_discovered_servers` retain their legacy JSON
 lists in the first text block and in `structuredContent.result` (a JSON string).
 Their MCP responses add `structuredContent.warnings`, containing the structured

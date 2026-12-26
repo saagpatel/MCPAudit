@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The serve tools `check_server`, `list_discovered_servers`, `get_high_risk_servers` and `get_*_findings`
+  warn about config files and entries that were rejected (`config_not_audited`). A rejected entry is
+  named; repeated keys are only counted. `check_server` and `check --connect --server ID` no longer
+  fail because of a rejected entry of another server; a diagnostic for that server or for a whole
+  file still stops them.
+
 ## [4.1.0] - 2026-12-25
 
 In MCPAudit 4.1.0 `pin`, `check` and `watch` say so when they cannot do what was asked, instead
