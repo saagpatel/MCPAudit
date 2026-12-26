@@ -119,7 +119,7 @@ async def observe_container(
         async def attest() -> None:
             observation.sandbox, observation.proof["isolation"] = await sandbox.attest()
             if sandbox.stopped_early:
-                raise SandboxError("The server was not in the closed network.")
+                raise SandboxError("The isolation of the server was not confirmed.")
 
         async def before_end() -> None:
             observation.proof["running"] = await sandbox.ended()
@@ -212,7 +212,7 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
     pin = build_pin(resolution, observation, tools) if sound else None
     drift = compare_pin(options.previous_pin, pin) if options.previous_pin and pin else []
     if options.previous_pin and pin and not drift:
-        same = "The tools are the same as in the pin passed with --pin."
+        same = "The tools are the same as in the pin passed with --pin, in every field that the server lists."
         resolution.checks.append(Check(id="pin.same", status="pass", summary=same))
     card = build_card(resolution, observation, drift, command)
     card.pin_surface_sha256 = pin.surface_sha256 if pin else None

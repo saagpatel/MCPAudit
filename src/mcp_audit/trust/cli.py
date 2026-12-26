@@ -165,7 +165,7 @@ def trust(
             previous = TrustPin.model_validate_json(pin_path.read_text(encoding="utf-8"))
         except (OSError, ValidationError, ValueError) as exc:
             raise click.BadParameter(
-                f"Not a trust pin of the current format ({type(exc).__name__}). "
+                f"Not a sound trust pin of the current format ({type(exc).__name__}). "
                 "Run once without --pin to make a new one.",
                 param_hint="--pin",
             ) from None

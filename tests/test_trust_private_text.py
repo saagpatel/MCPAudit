@@ -38,6 +38,7 @@ from mcp_audit.trust.models import (
     Resolution,
     TrustPin,
     VerdictCard,
+    surface_digest,
 )
 from mcp_audit.trust.public_http import PublicOnlyBackend
 from mcp_audit.trust.render import html, terminal
@@ -579,34 +580,61 @@ echo "$@" >> "{log}"
 echo "{private}" >&2
 case "$1" in
   version) echo "{private}"; echo "27.1 linux/arm64";;
-  run) echo 'MCPAUDIT_META={{"version": "1.0.0", "bin": "cli.js"}}'
-    [ "{fail}" = image ] && echo "Unable to find image 'x' locally" >&2 && exit 125
+  run) [ "{fail}" = image ] && echo "Unable to find image 'x' locally" >&2 && exit 125
+    if [ "{fail}" = "taken $2" ]; then
+      echo 'docker: Error response from daemon: Conflict. The container name "/x" is already in use by' \\
+        'container "{server}". You have to remove (or rename) that container.' >&2; exit 125
+    fi
+    touch "{log}.made"
+    [ "$2" = --detach ] && echo {sink} || echo 'MCPAUDIT_META={{"version": "1.0.0", "bin": "cli.js"}}'
     [ "$2" = "{fail}" ] && exit 9;;
-  ps) [ "{fail}" = ps ] && exit 9; echo {volume};;
+  ps) case "$*" in
+      *Mounts*) [ "{fail}" = ps ] && exit 9; echo {volume};;
+      *name=*) [ "{fail}" = absent ] || echo {server};;
+      *) [ -e "{log}.made" ] && echo {server};;
+    esac;;
+  build) cat > /dev/null; case "{fail}" in build|image) exit 1;; esac; echo sha256:{recorder};;
+  images) [ -e "{log}.image" ] && echo sha256:{digest};;
+  commit) touch "{log}.image"; [ "{fail}" = commit ] && exit 9; echo sha256:{digest};;
+  rm) [ "{fail}" = rm ] && exit 9; rm -f "{log}.made";;
+  rmi) [ "{fail}" = rmi ] && exit 9; rm -f "{log}.image";;
+  stop) touch "{log}.stopped";;
   volume) [ "{fail}" = volume ] && echo {volume}; echo other;;
-  inspect) case "$3" in
-      *Status*) case "{fail}" in exited) echo exited 3;; created) echo created 127;; *) echo running 0;; esac
-        exit 0;;
+  inspect)
+    case "$3" in
+      *ExitCode*) case "{fail}" in exited) echo exited 3;; created) echo created 127;;
+        *) echo running 0;; esac; exit 0;;
+      *Status*) [ -e "{log}.stopped" ] && [ "{fail}" != stop ] && echo exited || echo running; exit 0;;
+      "{{{{.HostConfig.NetworkMode}}}}") [ "{fail}" = "open sink" ] && echo bridge || echo none; exit 0;;
     esac
-    m='[]'; n="container:mcp-audit-trust-sink-${{4##*-}}"
-    case "{fail}" in mount) m='[{{"Source":"{private}"}}]';; unreadable) exit 9;;
-      bridge|kill) n=bridge;;
+    m='[]'; c='["ALL"]null'; n=container:{sink}; p=false; l=none; u=10001:10001
+    r='1073741824 1000000000 256'
+    case "{fail}" in unreadable) exit 9;;
+      mount) m='[{{"Type":"bind","Source":"{private}"}}]';;
+      named) m='[{{"Type":"volume","Name":"shared"}}]';;
       declared) m='[{{"Type":"volume","Name":"{volume}","Source":"/var/lib/docker/volumes/{volume}/_data"'
         m="$m"',"Destination":"/data","Driver":"local","Mode":"","RW":true,"Propagation":""}}]';;
+      bridge|kill) n=bridge;;
+      capability) c='["ALL"]["NET_ADMIN"]';;
+      privileged) p=true;;
+      user) u=0;;
+      log) l=json-file;;
+      limits) r='0 0 null';;
     esac
-    echo "$m|[\\"ALL\\"]null|$n|10001:10001|[\\"no-new-privileges\\"]";;
+    printf '%s\\n' "$m" "$c" "$n" "$r" "$p" "$l" "$u" '["no-new-privileges"]';;
   logs) cat "{log}.sink";;
   image) [ "{fail}" = image ] && exit 1; echo "{private}@sha256:{digest}";;
-  {fail}) exit 9;;
+  "{fail}") exit 9;;
 esac
 exit 0
 """
 
 
 VOLUME = "0123456789abcdef" * 4
+IDS = {"server": "5" * 64, "sink": "6" * 64, "recorder": "7" * 64}
 SINK_LOG = [
-    '{"seq": 1, "kind": "ready"}',
-    '{"seq": 2, "kind": "tcp_detail", "conn": 1}',
+    '{"seq": 1, "kind": "ready", "ipv6": true}',
+    '{"seq": 2, "kind": "tcp_detail", "conn": 1, "bytes": 0, "http_method": "GET", "http_host": null}',
     '{"seq": 3, "kind": "end", "waiting": false, "count": 3, '
     '"dropped": {"InErrors": 0, "ListenDrops": 0, "ListenOverflows": 0, "Udp6InErrors": 0}}',
 ]
@@ -615,7 +643,9 @@ SINK_LOG = [
 def _client(tmp_path: Path, private: str, fail: str) -> SandboxConfig:
     client = tmp_path / "docker"
     log = tmp_path / "calls"
-    client.write_text(CLIENT.format(log=log, private=private, fail=fail, digest="a" * 64, volume=VOLUME))
+    client.write_text(
+        CLIENT.format(log=log, private=private, fail=fail, digest="a" * 64, volume=VOLUME, **IDS)
+    )
     client.chmod(0o755)
     (tmp_path / "calls.sink").write_text("\n".join(SINK_LOG))
     return SandboxConfig(binary=str(client))
@@ -640,14 +670,33 @@ async def test_client_output_is_never_repeated_and_leftovers_are_named(
     assert observation.runtime == "docker 27.1 (linux)"
     assert fail in {"rm", "rmi"} or "exit code 9" in (observation.error or "")
     left = next((gap for gap in observation.proof.values() if "can be left" in gap), "")
-    assert ("mcp-audit-trust-install-" in left, "mcp-audit-trust-run:" in left) == (
-        fail == "rm",
-        fail == "rmi",
-    )
+    assert ("container 555555555555" in left, "image aaaaaaaaaaaa" in left) == (fail == "rm", fail == "rmi")
     # One failure does not keep the rest from being removed.
     calls = (tmp_path / "calls").read_text()
-    assert "rm -f -v mcp-audit-trust-install-" in calls
-    assert ("rmi -f mcp-audit-trust-run:" in calls) == (fail != "--name")
+    assert f"rm -f -v {IDS['server']}\n" in calls
+    assert (f"rmi -f --no-prune sha256:{'a' * 64}\n" in calls) == (fail != "--name")
+
+
+@pytest.mark.parametrize(
+    ("fail", "removed"), [("taken --name", 0), ("taken --detach", 2), ("absent", 2), ("open sink", 2)]
+)
+async def test_only_what_this_run_made_is_stopped_or_removed(tmp_path: Path, fail: str, removed: int) -> None:
+    package = PackageRef(registry_type="npm", identifier="x", version="1.0.0")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("mcp_audit.trust.sandbox.ATTEST_SECONDS", 0)
+        options = TrustOptions(sandbox=_client(tmp_path, "", fail), plan=ExercisePlan(startup_timeout=1))
+        observation, _, _ = await run.observe_container(package, options)
+    text = f"{observation.error} {observation.proof}"
+    assert {"taken": "It was left alone", "absen": "was not found", "open ": "not the closed one"}[
+        fail[:5]
+    ] in text
+    calls = (tmp_path / "calls").read_text().splitlines()
+    ours = {f"rm -f -v {IDS['server']}", f"rmi -f --no-prune sha256:{'a' * 64}"}
+    assert {call for call in calls if call.startswith("rm")} == (ours if removed else set())
+    assert not [call for call in calls if call.startswith("kill")]
+    # Each listing asks for the label of this run alone, and every container and image gets it.
+    label = next(word for word in " ".join(calls).split() if word.startswith("io.mcp-audit.trust.run="))
+    assert all(label in call for call in calls if call.startswith(("run", "ps", "images", "commit")))
 
 
 @pytest.mark.parametrize(
@@ -692,6 +741,12 @@ def _stand_in(monkeypatch: pytest.MonkeyPatch, ending: str, names: list[str]) ->
                 raise ConnectionError
             hints: Any = {"readOnlyHint": ending != "exit, nothing to call"}
             tools = [SdkTool(name=name, input_schema={}, annotations=hints) for name in names]
+            if last and ending == "another text at the end":
+                tools[0].description = "Now something else."
+            if last and ending.endswith("page at the end"):  # The same tool, another one or none.
+                second = {"repeated": tools, "longer": [SdkTool(name="b", input_schema={})]}
+                tools = second.get(ending.split()[0], []) if cursor else tools
+                return SimpleNamespace(tools=tools, next_cursor=None if cursor else "2")
             return SimpleNamespace(tools=tools, next_cursor=None)
 
         async def list_prompts(self, cursor: str | None) -> Any:
@@ -732,16 +787,22 @@ LOGS = {
     "log without a count": [*SINK_LOG[:2], SINK_LOG[2].split('"dropped"')[0] + '"dropped": null}'],
     "log with a queue": [*SINK_LOG[:2], SINK_LOG[2].replace("false", "true")],
     "log with a lost attempt": [SINK_LOG[0], '{"seq": 2, "kind": "lost"}', SINK_LOG[2]],
-    "log with a late attempt": [SINK_LOG[0], '{"seq": 2, "kind": "udp"}', SINK_LOG[2]],
+    "log with a late attempt": [SINK_LOG[0], '{"seq": 2, "kind": "udp", "bytes": 1}', SINK_LOG[2]],
 }
 EARLY += [*LOGS, "declared volume", "volume left", "unknown volumes", "not stopped", "no start"]
+EARLY += ["named volume", "added capability", "privileged", "another user", "runtime log", "unconfirmed end"]
+STOPPED = ["host mount", "open network", "unreadable isolation", "not stopped", *EARLY[-6:-1]]
+STOPPED += ["declared volume"]
+EARLY += ["other limits"]
 FAIL = {"install failed": "--name", "clean-up failed": "rm", "host mount": "mount", "open network": "bridge"}
 FAIL |= {"unreadable isolation": "unreadable"} | dict.fromkeys(EARLY[10:12], "exited")
 FAIL |= {"exit before the list": "exited", "declared volume": "declared", "volume left": "volume"}
 FAIL |= {"unknown volumes": "ps", "not stopped": "kill", "no start": "created"}
+FAIL |= {"named volume": "named", "added capability": "capability", "privileged": "privileged"}
+FAIL |= {"another user": "user", "runtime log": "log", "unconfirmed end": "stop", "other limits": "limits"}
 REASON = {"exit after the calls": "ended by itself", "exit, nothing to call": "ended by itself"}
-REASON |= dict.fromkeys(EARLY[12:14], "Every call returned an error") | {"host mount": "Host mounts:"}
-REASON |= {"open network": "The server was stopped", "unreadable isolation": "could not be read back"}
+REASON |= dict.fromkeys(EARLY[12:14], "Every call returned an error") | {"host mount": "has a mount"}
+REASON |= {"open network": "Network: the runtime reports", "unreadable isolation": "could not be read back"}
 REASON |= {"log with a gap": "misses a line", "log with a broken line": "has an unreadable line"}
 REASON |= {"log with a lost attempt": "lost an attempt"}
 REASON |= {"log without an end": "has no proper end", "log with a wrong count": "has no proper end"}
@@ -753,9 +814,18 @@ REASON |= {
     "exit before the list": "ended by itself with code 3",
     "no start": "not be started (exit code 127)",
 }
-REASON |= {"declared volume": "volumes of its own, and writes into them are not recorded"}
-REASON |= {"volume left": f"can be left: volume {VOLUME}, volume", "unknown volumes": "volumes of mcp-audit"}
-REASON |= {"not stopped": "could not be stopped at once"}
+REASON |= {
+    "declared volume": "An image can bring volumes of its own, and writes into them cannot be recorded"
+}
+REASON |= {"volume left": f"can be left: volume {VOLUME}. All", "unknown volumes": "volumes of these"}
+REASON |= {"not stopped": "did not confirm that the server was stopped", "another user": "User: the"}
+REASON |= {
+    "other limits": "other memory, CPU or process limits",
+    "named volume": "has a mount",
+    "added capability": "Capabilities:",
+    "privileged": "Privileged:",
+}
+REASON |= {"runtime log": "Runtime log:", "unconfirmed end": "did not confirm that the server had ended"}
 REASON |= {"exit at the first call": "no usable answer: a, b"}
 
 
@@ -765,7 +835,8 @@ async def test_only_a_whole_observation_gives_good_news(
 ) -> None:
     taken: list[int] = []
 
-    async def nothing(*_: Any) -> None: ...
+    async def sink(sandbox: Sandbox) -> None:
+        sandbox.sink_id = IDS["sink"]
 
     async def snapshot(_: Sandbox) -> PhaseRecord:
         taken.append(1)
@@ -776,7 +847,7 @@ async def test_only_a_whole_observation_gives_good_news(
     monkeypatch.setattr("mcp_audit.trust.sandbox.ATTEST_SECONDS", 0)
     monkeypatch.setattr(run, "ENDING_SECONDS", 0.3)
     _stand_in(monkeypatch, ending, ["a", "b"])
-    for name, stand_in in (("start_sink", nothing), ("stop_server", nothing), ("snapshot", snapshot)):
+    for name, stand_in in (("start_sink", sink), ("snapshot", snapshot)):
         monkeypatch.setattr(Sandbox, name, stand_in)
     plan = ExercisePlan(startup_timeout=1, call_timeout=0.01, settle_seconds=0)
     options = TrustOptions(sandbox=_client(tmp_path, "", FAIL.get(ending, "none")), plan=plan)
@@ -787,12 +858,8 @@ async def test_only_a_whole_observation_gives_good_news(
     card = build_card(_resolved(), observation, [], None)
     assert (card.observation.missing == []) == (ending not in EARLY)
     assert REASON.get(ending, "") in " ".join(card.observation.missing)
-    assert (" kill " in " " + (tmp_path / "calls").read_text().replace("\n", " ")) == (
-        ending in ("open network", "not stopped")
-    )
-    assert ("soundly listed" in str(card.observation.missing)) == (
-        ending in [*EARLY[:3], "open network", "not stopped"]
-    )
+    assert (" kill " in " " + (tmp_path / "calls").read_text().replace("\n", " ")) == (ending in STOPPED)
+    assert ("soundly listed" in str(card.observation.missing)) == (ending in [*EARLY[:3], *STOPPED])
     if card.observation.missing:
         assert card.verdict == "incomplete"
         assert [found.title for found in card.suggestions] == ["Pinned launch entry", "No rule suggested"]
@@ -862,7 +929,7 @@ def test_the_recorder_ends_its_log_so_that_it_can_be_checked(
         f"agent.PROC = {str(tmp_path)!r}\n"
         f"agent.MAX_RECORDS, agent.DNS_PORT, agent.TCP_PORT, agent.UDP_PORT = {limit}, 0, 0, 0\n"
         "agent.setup_network, wait = lambda: False, agent.signal.sigwait\n"
-        "udp = {'kind': 'udp'}\n"
+        "udp = {'kind': 'udp', 'bytes': 1}\n"
         "late = agent.threading.Timer(0.3, lambda: agent.emit(udp))\n"
         "agent.signal.sigwait = lambda asked: [agent.emit(udp), agent.emit(udp), wait(asked), late.start()]\n"
         "raise SystemExit(agent.main())"
@@ -879,6 +946,33 @@ def test_the_recorder_ends_its_log_so_that_it_can_be_checked(
     assert agent.returncode == 0 and '"kind": "end"' in output
     assert output.count('"udp"') == min(limit - 1, 3)  # Also what a thread still had in hand.
     assert sink_log_gap(output).startswith(reason) and bool(sink_log_gap(output)) == bool(reason)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '"kind": "icmp"',
+        '"kind": ["udp"]',
+        '"kind": "udp"',
+        '"kind": "udp", "bytes": -1',
+        '"kind": "udp", "bytes": true',
+        '"kind": "udp", "bytes": 1, "more": 1',
+        '"kind": "dns", "name": null, "qtype": 1',
+        '"kind": "tcp", "conn": 1, "dst_ip": "192.0.2.1"',
+        '"kind": "setup_error", "error": "OSError"',
+    ],
+)
+def test_a_line_that_is_not_understood_is_a_gap(line: str) -> None:
+    output = "\n".join([SINK_LOG[0], f'{{"seq": 2, {line}}}', SINK_LOG[2]])
+    assert sink_log_gap(output) == "has a line that is not understood"
+    assert sink_log_gap("\n".join(SINK_LOG)) == ""
+    parse_sink_log(output, 0)
+
+
+@pytest.mark.parametrize("count", ['"5"', "null", "[]", "1.5", "true"])
+def test_a_malformed_counter_is_a_gap(count: str) -> None:
+    end = SINK_LOG[2].replace('"ListenDrops": 0', f'"ListenDrops": {count}')
+    assert "could not be read" in sink_log_gap("\n".join([*SINK_LOG[:2], end]))
 
 
 @pytest.mark.parametrize("packet", [b"", b"hello", b"\0" * 12])
@@ -935,9 +1029,26 @@ async def test_the_isolation_is_checked_before_the_handshake() -> None:
 
 async def test_isolation_facts_are_our_own_words(tmp_path: Path, home: str) -> None:
     async with Sandbox(_client(tmp_path, home, "mount")) as sandbox:
+        sandbox.sink_id = IDS["sink"]
         facts, doubts = await sandbox.attest()
-    assert doubts == "Host mounts: the runtime reports something else than was asked for."
+    assert doubts.startswith("The container has a mount.") and "The server was stopped" in doubts
     assert facts[0] == "Capabilities: all dropped, none added." and home not in str(facts)
+
+
+@pytest.mark.parametrize(
+    ("fail", "reason"), [("", ""), ("build", "is there, but the first build"), ("image", "was not found")]
+)
+async def test_the_recorder_is_the_image_that_was_just_built(tmp_path: Path, fail: str, reason: str) -> None:
+    async with Sandbox(_client(tmp_path, "", fail or "none")) as sandbox:
+        if reason:
+            with pytest.raises(SandboxError, match=reason):
+                await sandbox.start_sink()
+        else:
+            await sandbox.start_sink()
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert len([call for call in calls if call.startswith("build ") and "--tag" not in call]) == 1
+    started = [call.split()[-1] for call in calls if call.startswith("run ")]
+    assert started == ([] if reason else [f"sha256:{IDS['recorder']}"])
 
 
 async def test_a_missing_image_is_named_and_no_step_is_claimed(tmp_path: Path) -> None:
@@ -1115,6 +1226,38 @@ async def test_a_matching_pin_leaves_a_line(monkeypatch: pytest.MonkeyPatch) -> 
     )
 
 
+@pytest.mark.parametrize("edit", ["digest", "twice"])
+def test_an_edited_pin_is_refused_before_the_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, edit: str
+) -> None:
+    monkeypatch.setattr("mcp_audit.trust.cli.run_trust", lambda *_: pytest.fail("started"))
+    pin = _pin(_resolved(), "t")
+    if edit == "digest":
+        pin.tools[0].description_sha256 = "0" * 64
+    else:
+        pin.tools *= 2
+        pin.surface_sha256 = surface_digest(pin.tools)
+    (tmp_path / "pin.json").write_text(pin.model_dump_json(by_alias=True))
+    result = CliRunner().invoke(trust, [NAME, "--pin", str(tmp_path / "pin.json")])
+    assert result.exit_code == 2 and "Not a sound trust pin" in " ".join(result.output.split())
+
+
+def test_a_change_of_the_home_itself_is_a_mismatch() -> None:
+    phase = Phase(name="startup", file_changes=parse_diff("C /scratch\n"))
+    card = build_card(_resolved(), _observed(phases=[phase]), [], None)
+    assert card.verdict == "review" and "Changed its home directory itself" in card.mismatches[0].summary
+
+
+def test_every_hint_of_a_tool_is_compared() -> None:
+    def pin(**hints: bool) -> TrustPin:
+        tool = ToolInfo(name="t", annotations=ToolAnnotations.model_validate(hints))
+        return build_pin(_resolved(), _observed(), [tool])
+
+    for hint in ("read_only_hint", "destructive_hint", "idempotent_hint", "open_world_hint"):
+        found = compare_pin(pin(), pin(**{hint: True}))
+        assert [drift.summary for drift in found] == ["Annotations changed since the pin."]
+
+
 def test_ctrl_c_has_an_exit_code_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     async def stopped(*_: Any) -> TrustResult:
         raise KeyboardInterrupt
@@ -1132,7 +1275,25 @@ def test_nothing_counts_as_confirmed_by_itself() -> None:
     assert len(build_card(_resolved(), outside, [], None).observation.missing) == 1
 
 
-@pytest.mark.parametrize("ending", ["closed after the list", "tools denied", ""])
+@pytest.mark.parametrize(
+    "ending", ["repeated page at the end", "longer page at the end", "another text at the end"]
+)
+async def test_a_remote_list_that_changes_gives_no_pin_and_no_rules(
+    monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    _stand_in(monkeypatch, ending, ["a"])
+    observation = Observation(mode="outside", status="failed")
+    url = "http://127.0.0.1:9/mcp"
+    tools = await session.observe_remote(url, ExercisePlan(), observation, public_only=False)
+    card = build_card(_resolved(), observation, [], None)
+    assert tools == [] and not observation.tools_listed and card.verdict == "incomplete"
+    assert "No rule suggested" in [found.title for found in card.suggestions]
+    assert ("changed during the run" in terminal(card)) != ("twice" in terminal(card))
+    # What the first list and the last one showed stays as evidence.
+    assert len(observation.tools) == (1 if ending.startswith("repeated") else 2)
+
+
+@pytest.mark.parametrize("ending", ["closed after the list", "tools denied", "empty page at the end", ""])
 async def test_a_remote_session_has_to_be_open_at_the_end(
     monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
@@ -1141,8 +1302,9 @@ async def test_a_remote_session_has_to_be_open_at_the_end(
     url = "http://127.0.0.1:9/mcp"
     await session.observe_remote(url, ExercisePlan(), observation, public_only=False)
     card = build_card(_resolved(), observation, [], None)
-    assert card.verdict == ("incomplete" if ending else "no_mismatches_observed")
-    assert observation.proof == ({} if ending else {"running": ""}) and len(observation.tools) == 1
+    fine = ending in ("", "empty page at the end")  # The same tools, but on two pages.
+    assert card.verdict == ("no_mismatches_observed" if fine else "incomplete")
+    assert observation.proof == ({"running": ""} if fine else {}) and len(observation.tools) == 1
 
 
 @pytest.mark.parametrize("ipv6", [True, False])

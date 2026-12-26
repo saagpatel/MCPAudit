@@ -3,7 +3,7 @@
 > **Not released yet.** The command `trust` is in the source, but no release offers it:
 > `mcp-audit trust` ends with "No such command". This guide describes the plan.
 >
-> **Experimental.** The command, its card format (`mcp-audit.trust-card/1`),
+> **Experimental.** The command, its card format (`mcp-audit.trust-card/2`),
 > its rules and its flags may change between releases. Known limits, all
 > detailed under [Limits](#limits):
 >
@@ -24,8 +24,8 @@
 
 `mcp-audit trust` checks an MCP server **before** you install it. Everything
 else in MCPAudit reviews servers you already have configured. This command
-starts from a name, looks up what the server claims to be, runs it in a
-throwaway container, and writes a verdict card comparing what it claims with
+starts from a name, looks up what the server claims to be, runs a package in a
+throwaway container or lists a remote server from outside, and writes a verdict card comparing what it claims with
 what it did.
 
 ```sh
@@ -60,12 +60,13 @@ the target you name, public registry metadata and, with `--pin`, an earlier pin.
    an entry of the same host that doesn't list it can't be read, the URL is still
    contacted, and only "is it listed" stays unknown.
 2. **Install.** The exact version is installed into a fresh container from a
-   stock `node:24-slim` or `python:3.13-slim` image. npm install scripts and
+   stock `node:24-slim` or `python:3.13-slim` image, unless you name another. npm install scripts and
    PyPI source builds are disabled unless you pass `--allow-install-scripts`.
    Installed metadata is read with the base interpreter in isolated mode, so a
    wheel's `.pth` startup hooks never run during install. The install
-   container has unrestricted network access, because it fetches the package.
-   With `--allow-install-scripts`, untrusted install code runs there with that access.
+   container has unrestricted network access, because it fetches the package; the
+   server's container has none. With `--allow-install-scripts`, untrusted install
+   code runs there with that access.
 3. **Run.** The server runs in a second container:
    - no host mounts, no credentials, no host environment, no proxy settings
    - all Linux capabilities dropped, `no-new-privileges`, and a non-root user
@@ -84,7 +85,9 @@ the target you name, public registry metadata and, with `--pin`, an earlier pin.
    synthetic inputs, and only required fields are filled. `--safe-tool NAME`
    waives only the `readOnlyHint` requirement for that tool; a destructive hint,
    the vetoes, an unsuitable input schema and the call budget still apply.
-   Results, the inputs and the server's error output are not stored.
+   MCPAudit keeps neither the results, the inputs nor the server's error output. The
+   containers of the install and the server run without a log of the container runtime
+   (`--log-driver none`); only the recorder has one.
 5. **Record.** After startup, after each call and after shutdown it records:
    - **File writes**, from `docker diff` against the freshly installed image.
    - **Network attempts**, from a sinkhole that owns the server's network
@@ -171,23 +174,29 @@ pin before you share it.
   `*` could stand for every tool, and a client can turn `a.b` into `a_b`. The card names it.
 - Good news needs a whole observation: the container runtime confirmed the isolation, the
   server listed its tools, answered every call and still ran at the end, and recording and
-  clean-up worked. For a remote server the session was still open at the end. Otherwise the
+  clean-up worked. For a remote server the session was still open at the end and its list of
+  tools was the same as at the start. Otherwise the
   card says what is missing, suggests no rules and never ends with `no_mismatches_observed`.
-- If the runtime reports another network than the closed one, the server is stopped at
-  once. This is read as soon as the container exists, before the MCP handshake, but the
-  server can have run for a moment.
+- The isolation is read back as soon as the server's container exists, before the MCP
+  handshake. If the network, mounts, user, capabilities or another setting are not as asked
+  for, or can't be read, no tool is called and the server is stopped; if the runtime doesn't
+  confirm that, the card says so. The server can have run for a moment. An image that brings volumes of its own is stopped too, because writes into them
+  can't be recorded. Other memory, CPU or process limits than asked for only make the run
+  incomplete. Of the recorder only the network is read back, and of the install container
+  nothing.
+- The end counts as observed only if the runtime confirms that the server has exited.
 - "Nothing else was recorded" means just that. What the recorder can't see is named under
   [Limits](#limits).
-- A text that leaves out hosts or paths says how many, and `card.json` has them. It keeps
+- A text that leaves out hosts or paths says so, and `card.json` has them. It keeps
   up to 200 file changes per phase, mismatches first, and says how many it leaves out. All
   of them are judged before that. With more than 20,000 in a phase the run is incomplete.
 - A server that declares no tools and has none can still be a whole observation.
-- If the tools match the pin passed with `--pin`, a line under the claims says so.
+- If the tools match the pin passed with `--pin` in every field, a line under the claims says so.
 - A call that returned an error was answered, but doesn't count as exercised. If every
   call returned an error, the observation is not whole.
 - If a list of prompts or resources fails, the observation is not whole.
-- If the server didn't list all its tools or lists a tool name twice, there is no pin. Tools
-  that were listed still count for mismatches.
+- If the server didn't list all its tools, lists a tool name twice, or a remote server's list
+  changes during the run, there is no pin. Tools that were listed still count for mismatches.
 - If an address turns out not to be public during the run, the card keeps what was seen
   until then, but suggests neither the address nor a rule, and there is no pin.
 - If one declared argument can't be shown, the suggested launch entry has
@@ -205,9 +214,9 @@ pin before you share it.
 | `no_mismatches_observed` | 0 | Nothing that was recorded contradicts what it claims, apart from notes (`info`), which the headline counts. This is evidence, not a guarantee. |
 | `review` | 1 | At least one medium mismatch, such as network use at startup or writes outside its home directory, or a low one in a whole observation. |
 | `do_not_install` | 1 | At least one high mismatch, such as a read-only tool writing files, an ownership check failing, or injection text. |
-| `incomplete` | 3 | The server could not be observed, or observation stopped early. |
+| `incomplete` | 3 | The server could not be observed, or something about the run was not confirmed. |
 
-After Ctrl-C the command ends with 130. A target, pin or output folder that is refused ends the command with 2.
+A target, pin or output folder that is refused ends the command with 2, and Ctrl-C with 130.
 
 If a card file can't be written, the verdict is still shown, and a run that would have ended
 with 0 ends with 3. It ends with 2 if a link or another folder has replaced the output folder.
@@ -227,8 +236,8 @@ with 0 ends with 3. It ends with 2 if a link or another folder has replaced the 
 | `TBC-TRANSIENT-WRITE` | low | A read-only tool created and removed temporary entries (such as lock files) in a directory during its call. |
 | `TBC-INSTALL-SCRIPTS` | low | npm install scripts are declared. They run only with `--allow-install-scripts`, and their effects are not recorded. |
 | `TBC-HOME-CONFIG-WRITE` | medium | In any phase it changed files in its home directory that other programs are known to read or run later, such as shell, SSH and Git files, autostart entries, folders on the `PATH`, and settings of editors and AI programs. The list isn't complete. |
-| `TBC-HOME-WRITE` | low | At startup or shutdown it kept or changed other files in its home directory. |
-| `TBC-STARTUP-WRITE` | info | A note, not a mismatch: at startup or shutdown it wrote only to the places named below. |
+| `TBC-HOME-WRITE` | low | At startup or shutdown it kept or changed other files in its home directory, or changed the directory itself. |
+| `TBC-STARTUP-WRITE` | info | A note, not a mismatch: at startup or shutdown it wrote to the places named below. |
 | `TBC-PIN-OTHER-SERVER` | low | The `--pin` file belongs to another target; drift was not compared. |
 
 A write to the home directory outside a call is a mismatch, except in these places, where it
@@ -243,14 +252,14 @@ the target without its version, so another version gets the same folder. The cli
 and the permissions on the card use the same `<name>-<hash>`. Use `--out DIR` to choose
 another directory.
 
-- `card.json`: the full card (`schema: mcp-audit.trust-card/1`). `--json`
+- `card.json`: the full card (`schema: mcp-audit.trust-card/2`). `--json`
   also prints it to stdout.
 - `card.html`: a small self-contained page with the main content. All
   server-provided text is escaped.
 - `pin.json`: the target, tool names and descriptions as a card shows them, annotation hints,
   and SHA-256 hashes of the target and of each tool's original name, description, input schema
   and other fields (`schema: mcp-audit.trust-pin/2`). Only the hashes and the hints are
-  compared. A pin of another format is refused; make a new one.
+  compared. A pin of another format, or one whose tools don't match its own hash, is refused.
 
 On macOS and Linux only you can read these files (mode `0600`); on Windows the folder's
 permissions decide. Two runs of one target at the same time can leave the card of one and the
@@ -303,23 +312,21 @@ the output says so.
   or modification time moves while the server runs, and reported as deleted
   when it disappears. A rewrite that keeps both size and time, or one during
   shutdown, is not seen. If not every changed path can be checked (more than
-  20,000, or the check fails), the run is partial and no tool gets `allow`.
+  20,000, or the check fails), the run is incomplete and no tool gets `allow`.
 - Recorded host names are reduced to letters, digits, `.`, `-` and `:`; any
   other character a server put in a name shows as `?`.
 - The network recorder numbers its lines and stops after 20,000. A missing or unreadable
-  line, an attempt it could not handle, a missing end or a reached limit makes the run
-  incomplete. So does any increase in the system's counters `InErrors` (UDP),
+  line, a line that is not understood, an attempt it could not handle, a missing end or a
+  reached limit makes the run incomplete. So does any increase in the system's counters `InErrors` (UDP),
   `Udp6InErrors`, `ListenOverflows` and `ListenDrops`; the card says how many packets that
   were. Other losses, such as in the network interface or connection tracking, are not seen.
 - Attempts over other protocols than TCP and UDP, such as ICMP, are not seen.
 - The recorder closes a connection after half a second of silence. If a client sends the
   TLS name or the HTTP host later, the card shows only the address.
-- If the base image has volumes of its own, writes into them are not recorded and the run
-  is incomplete.
 - If write or network recording fails, the run is reported as incomplete
   rather than clean.
 - One short session is observed. Delayed or conditional behaviour may not
-  trigger.
+  trigger. In a container the tools are listed once, at the start.
 - Non-DNS UDP is counted without its destination. If the runtime has no IPv6
   NAT support, IPv6 attempts are blocked but not recorded.
 - OCI packages and non-stdio package transports are not run in this
@@ -330,13 +337,18 @@ the output says so.
 Each run tries to remove its containers and its run image, also after Ctrl-C. If that
 fails, the card names what can be left; after Ctrl-C there is no card. A step that was cut
 off by a time limit can still finish in the runtime later.
+It removes only what carries the label of this one run, by the id that the runtime reports.
+If a container of the same name already exists, it is left alone and the run ends.
 Volumes that an image declares are removed with their container. They carry no label.
-The base images and the small sinkhole image stay cached. The
-containers and the run image carry the label `io.mcp-audit.trust=1`, so leftovers from
-a killed process can be found with:
+The base images and the small sinkhole image stay cached. The sinkhole image is built again
+in every run, mostly from the cache, and started by the id that the build returns. The first
+build needs a network connection. Only the base images are used by their names. The
+containers and images that the command creates carry the label `io.mcp-audit.trust=1`, so
+leftovers from a killed process can be found with:
 
 ```sh
 docker ps -a --filter label=io.mcp-audit.trust=1
+docker images -a --filter label=io.mcp-audit.trust=1
 ```
 
 ## Live test lane

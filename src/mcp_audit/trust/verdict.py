@@ -19,6 +19,7 @@ from mcp_audit.trust.models import (
     NetworkEvent,
     Observation,
     Phase,
+    PinnedHints,
     PinnedTool,
     Proof,
     Resolution,
@@ -28,6 +29,7 @@ from mcp_audit.trust.models import (
     TrustPin,
     Verdict,
     VerdictCard,
+    surface_digest,
 )
 from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE
 from mcp_audit.trust.sandbox import HARMLESS, HOME
@@ -141,16 +143,17 @@ _LASTING = {
 }
 
 
-def _kind(change: FileChange) -> Literal["outside", "lasting", "other", "harmless"]:
+def _kind(change: FileChange) -> Literal["outside", "lasting", "other", "home", "harmless"]:
     """What a write means. The runtime reports where a file really is, also behind a link."""
     if not change.in_home:
         return "outside"
+    if change.path == HOME:
+        return "home"  # Listed only if nothing below it explains it, as after a change of its rights.
     parts = tuple(change.path.removeprefix(HOME).strip("/").split("/"))
     starts = {parts[:length] for length in (1, 2, 3)}
     if starts & _LASTING:
         return "lasting"
-    # The home itself is listed alone when something in it came and went.
-    harmless = parts == ("",) or starts & _HARMLESS and not (parts in _HARMLESS and change.link)
+    harmless = starts & _HARMLESS and not (parts in _HARMLESS and change.link)
     return "harmless" if harmless else "other"
 
 
@@ -162,7 +165,8 @@ def _by_kind(changes: list[FileChange]) -> dict[str, list[FileChange]]:
         if change.change != "deleted"
         for parent in PurePosixPath(change.path).parents
     }
-    found: dict[str, list[FileChange]] = {"outside": [], "lasting": [], "other": [], "harmless": []}
+    kinds = ("outside", "lasting", "other", "home", "harmless")
+    found: dict[str, list[FileChange]] = {kind: [] for kind in kinds}
     for change in changes:
         if not change.in_home or change.path not in folders:
             found[_kind(change)].append(change)
@@ -250,6 +254,7 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
     rules: tuple[tuple[str, Severity, str, str], ...] = (
         ("lasting", "medium", "TBC-HOME-CONFIG-WRITE", "Changed files that other programs read or run later"),
         ("other", "low", "TBC-HOME-WRITE", "Keeps files in its home"),
+        ("home", "low", "TBC-HOME-WRITE", "Changed its home directory itself"),
         ("harmless", "info", "TBC-STARTUP-WRITE", "Wrote caches or temporary files"),
     )
     for kind, severity, rule, text in rules:
@@ -326,10 +331,7 @@ def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, st
             "no_mismatches_observed",
             f"{noted}, observed from outside; its server-side behaviour is unseen.",
         )
-    return (
-        "no_mismatches_observed",
-        f"{noted}, observed in the sandbox. That is evidence, not a guarantee.",
-    )
+    return ("no_mismatches_observed", f"{noted}, observed in the sandbox. That is evidence, not a guarantee.")
 
 
 _RULE_NAME = re.compile(r"[A-Za-z0-9_-]+")
@@ -384,7 +386,7 @@ def _launch(resolution: Resolution, key: str, command: list[str] | None) -> Sugg
             if not entry["env"]:
                 del entry["env"]
     elif resolution.remote is not None:
-        entry = {"type": "http", "url": resolution.remote.url}
+        entry = {"type": "sse" if resolution.remote.type == "sse" else "http", "url": resolution.remote.url}
     else:
         entry = {"note": "nothing runnable was resolved"}
     return Suggestion(
@@ -503,19 +505,16 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
             description_sha256=_digest(tool.description or ""),
             input_schema_sha256=_schema_hash(tool.input_schema or {}),
             other_sha256=_schema_hash([hints.title, tool.model_dump(mode="json", exclude=_PINNED_APART)]),
-            annotations={
-                "readOnlyHint": hints.read_only_hint,
-                "destructiveHint": hints.destructive_hint,
-                "idempotentHint": hints.idempotent_hint,
-                "openWorldHint": hints.open_world_hint,
-            },
+            annotations=PinnedHints(
+                readOnlyHint=hints.read_only_hint,
+                destructiveHint=hints.destructive_hint,
+                idempotentHint=hints.idempotent_hint,
+                openWorldHint=hints.open_world_hint,
+            ),
         )
         for tool in sorted(tools, key=lambda t: t.name)
         for hints in [tool.annotations or ToolAnnotations()]
     ]
-    surface = sha256(
-        json.dumps([t.model_dump(exclude={"name", "description"}) for t in pinned], sort_keys=True).encode()
-    ).hexdigest()
     package = resolution.package
     return TrustPin(
         created_at=utc_now(),
@@ -525,7 +524,7 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
         package=f"{package.registry_type}:{package.identifier}" if package else None,
         version=package.version if package else resolution.server_version,
         protocol_version=observation.protocol_version,
-        surface_sha256=surface,
+        surface_sha256=surface_digest(pinned),
         tools=pinned,
     )
 
@@ -544,8 +543,6 @@ def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
                 summary="The --pin file is for another target; drift was not compared.",
             )
         ]
-    if previous.surface_sha256 == current.surface_sha256:
-        return []
     before = {t.name_sha256: t for t in previous.tools}
     after = {t.name_sha256: t for t in current.tools}
     found: list[Mismatch] = []
@@ -582,10 +579,7 @@ def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
 
 
 def build_card(
-    resolution: Resolution,
-    observation: Observation,
-    drift: list[Mismatch],
-    command: list[str] | None,
+    resolution: Resolution, observation: Observation, drift: list[Mismatch], command: list[str] | None
 ) -> VerdictCard:
     # Every text below is derived from these copies. An earlier pin is a file, so it is cleaned too.
     published = resolution.package

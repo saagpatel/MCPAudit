@@ -7,6 +7,7 @@ synthetic inputs only; tool results are never resolved, stored, or forwarded.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -52,8 +53,8 @@ _COMBINATORS = ("$ref", "allOf", "anyOf", "oneOf", "not", "if")
 Snapshot = Callable[[], Awaitable["PhaseRecord"]]
 
 
-class DuplicateToolName(Exception):
-    """Two tools of one name: neither a call, a rule nor a pin could tell them apart."""
+class UnsoundList(Exception):
+    """A list of tools with one name twice, or one that changed: no call, rule or pin can rest on it."""
 
 
 class _Unsynthesizable(Exception):
@@ -219,24 +220,37 @@ async def _tools(client: Client, **asked: Any) -> ListToolsResult:
         raise
 
 
+def _whole(tool: ToolInfo) -> str:
+    """A definition as text, because Python takes true and 1 for the same."""
+    return json.dumps(tool.model_dump(mode="json"), sort_keys=True)
+
+
+async def _listed(
+    client: Client, observation: Observation, earlier: list[ToolInfo], **asked: Any
+) -> list[ToolInfo]:
+    """The whole list of tools. Evidence at once: calls, rules and pins wait until the list is sound."""
+    known = {_whole(tool) for tool in earlier}
+    listed: list[ToolInfo] = []
+
+    def arrived(page: list[Any]) -> None:
+        infos = [convert_tool(tool) for tool in page]
+        listed.extend(infos)
+        observation.tools.extend(summarize_tool(info) for info in infos if _whole(info) not in known)
+
+    await _list_all(partial(_tools, client, **asked), "tools", arrived)
+    if len({tool.name for tool in listed}) < len(listed):
+        observation.limits.append("The server lists a tool name twice, so no tool was called.")
+        raise UnsoundList
+    return listed
+
+
 async def _inspect(client: Client, observation: Observation, tools: list[ToolInfo]) -> None:
     """Fill the caller's list, so that a failure after the listing doesn't lose the tools."""
     session = observe_session(client)
     observation.protocol_version = session.negotiated_version
     observation.protocol_era = session.era
     observation.server_info = session.server_info
-    listed: list[ToolInfo] = []
-
-    def arrived(page: list[Any]) -> None:
-        # Evidence at once, whatever follows. Calls, rules and pins wait until the list is sound.
-        infos = [convert_tool(tool) for tool in page]
-        listed.extend(infos)
-        observation.tools.extend(summarize_tool(info) for info in infos)
-
-    await _list_all(partial(_tools, client), "tools", arrived)
-    if len({tool.name for tool in listed}) < len(listed):
-        observation.limits.append("The server lists a tool name twice, so no tool was called.")
-        raise DuplicateToolName
+    listed = await _listed(client, observation, [])
     tools.extend(listed)
     observation.tools_listed = True
     capabilities = client.server_capabilities
@@ -400,11 +414,17 @@ async def observe_remote(
                 ) as client,
             ):
                 await _inspect(client, observation, tools)
-                await _tools(client, cache_mode="bypass")
+                last = await _listed(client, observation, tools, cache_mode="bypass")
+                if set(map(_whole, last)) != set(map(_whole, tools)):
+                    observation.proof["running"] = "The list of tools changed during the run."
+                    raise UnsoundList
                 observation.proof["running"] = ""  # The session was still open at the end.
         observation.status = "partial" if observation.status == "partial" else "complete"
     except Exception as exc:  # noqa: BLE001 - recorded on the card
         leaves = _leaves(exc)
+        if any(isinstance(leaf, UnsoundList) for leaf in leaves):
+            observation.tools_listed = False
+            tools.clear()
         codes = sorted({str(code) for e in leaves if isinstance(code := _status_code(e), int)})
         observation.status = "partial" if observation.tools_listed else "failed"
         observation.error = (

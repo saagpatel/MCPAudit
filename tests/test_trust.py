@@ -32,11 +32,10 @@ from mcp_audit.trust.models import (
     Proof,
     Resolution,
     ToolSummary,
+    VerdictCard,
 )
 from mcp_audit.trust.render import html, terminal
-from mcp_audit.trust.resolve import (
-    Resolver,
-)
+from mcp_audit.trust.resolve import Resolver
 from mcp_audit.trust.run import TrustResult, synthetic_env
 from mcp_audit.trust.sandbox import (
     RuntimeUnavailable,
@@ -46,7 +45,6 @@ from mcp_audit.trust.sandbox import (
     choose_command,
     parse_diff,
     parse_sink_log,
-    sink_context,
 )
 from mcp_audit.trust.session import skip_reason, summarize_tool, synthesize_arguments
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin, hosts
@@ -175,31 +173,26 @@ def test_choose_command() -> None:
         choose_command(pypi, {"scripts": []})
 
 
-def test_sink_context_is_content_addressed() -> None:
-    first, tag = sink_context(b"print(1)", "python:3.13-alpine")
-    _, same = sink_context(b"print(1)", "python:3.13-alpine")
-    _, other = sink_context(b"print(2)", "python:3.13-alpine")
-    assert tag == same != other and first[:100]
-
-
 def test_missing_runtime_binary(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shutil, "which", lambda name: None)
     with pytest.raises(RuntimeUnavailable):
         Sandbox(SandboxConfig(binary="no-such-runtime"))
 
 
-def test_server_parameters_have_no_mounts_or_privileges(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_server_parameters_have_no_mounts_privileges_or_log(monkeypatch: pytest.MonkeyPatch) -> None:
     from mcp_audit.trust.sandbox import Prepared
 
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/local/bin/docker")
     sandbox = Sandbox(SandboxConfig())
+    sandbox.sink_id = "5" * 64
     prepared = Prepared(image="img", base_image="node", base_digest=None, command=["/srv/x"], version="1")
     args = sandbox.server_parameters(prepared, ["--root", "mcpaudit-synthetic"], {"TOKEN": "s"}).args
     joined = " ".join(args)
     assert (
         "--volume" not in args and "-v" not in args and "--mount" not in args and "--privileged" not in args
     )
-    assert f"--network container:{sandbox.sink}" in joined and "--cap-drop ALL" in joined
+    assert f"--network container:{sandbox.sink_id} " in joined and "--log-driver none" in joined
+    assert f"--label {sandbox.label} " in joined and "--cap-drop ALL" in joined
     assert "--user 10001:10001" in joined and "--env TOKEN=s" in joined
     assert args[-3:] == ["img", "--root", "mcpaudit-synthetic"]
 
@@ -428,7 +421,7 @@ def test_cli_writes_card_html_and_pin(monkeypatch: pytest.MonkeyPatch, tmp_path:
     out = tmp_path / "out"
     result = CliRunner().invoke(trust, [NAME, "--out", str(out), "--json"])
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["schema"] == "mcp-audit.trust-card/1"
+    assert json.loads(result.output)["schema"] == "mcp-audit.trust-card/2"
     assert sorted(p.name for p in out.iterdir()) == ["card.html", "card.json", "pin.json"]
     assert json.loads((out / "pin.json").read_text())["tools"][0]["name"] == "list_notes"
 
@@ -452,7 +445,7 @@ async def test_live_sinkhole_records_and_blocks_egress() -> None:
                 "run",
                 "--rm",
                 "--network",
-                f"container:{sandbox.sink}",
+                f"container:{sandbox.sink_id}",
                 "--cap-drop",
                 "ALL",
                 "--user",
@@ -468,7 +461,7 @@ async def test_live_sinkhole_records_and_blocks_egress() -> None:
             check=False,
         )
         assert result.returncode == 0, result.stderr
-        logs = await sandbox.docker("logs", sandbox.sink)
+        logs = await sandbox.docker("logs", sandbox.sink_id)
         events, _, _ = parse_sink_log(logs.stdout.decode(), 0)
         labels = {e.label() for e in events}
         assert "DNS lookup exfil.example.test" in labels
@@ -906,6 +899,38 @@ def test_missing_registry_status_is_unknown_not_fail() -> None:
     assert not any("status" in m.summary for m in card.mismatches)
 
 
+def test_an_attempt_without_a_name_is_shown() -> None:
+    log = '{"seq": 1, "kind": "dns", "name": "", "qtype": 2}'
+    phase = Phase(name="startup", network=parse_sink_log(log, 0)[0])
+    card = build_card(resolution(), observation([phase]), [], None)
+    assert card.verdict == "review" and "network: unknown (lookup)" in terminal(card)
+
+
+def test_a_late_name_completes_its_attempt() -> None:
+    connect = '{"seq": 1, "kind": "tcp", "conn": 1, "dst_ip": "192.0.2.1", "dst_port": 443}'
+    detail = '{"seq": 2, "kind": "tcp_detail", "conn": 1, "bytes": 9, "sni": "late.example.test"}'
+    opened: dict[int, NetworkEvent] = {}
+    first, last, _ = parse_sink_log(connect, 0, opened)
+    assert parse_sink_log(detail, last, opened)[0] == [] and hosts(first) == ["late.example.test:443"]
+
+
+async def test_a_list_of_changes_that_cannot_be_read_is_no_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    sandbox = fake_sandbox(monkeypatch, {"diff": [(0, "A /scratch/a\nb\n")]})
+    with pytest.raises(SandboxError, match="can't be read"):
+        await sandbox.snapshot()
+
+
+def test_a_card_of_another_format_is_refused() -> None:
+    card = build_card(resolution(), observation([Phase(name="startup")]), [], None)
+    text = card.model_dump_json(by_alias=True)
+    assert (
+        VerdictCard.model_validate_json(text) == card
+        and "arguments" not in card.observation.phases[0].model_dump()
+    )
+    with pytest.raises(ValueError, match="mcp-audit.trust-card/2"):
+        VerdictCard.model_validate_json(text.replace("trust-card/2", "trust-card/1"))
+
+
 def test_shutdown_egress_wording() -> None:
     events = [NetworkEvent(kind="tcp", host="t.example.test", port=443)]
     card = build_card(resolution(), observation([Phase(name="shutdown", network=events)]), [], None)
@@ -920,7 +945,7 @@ async def test_installer_inputs_never_reach_the_run_image_env(monkeypatch: pytes
     meta = 'MCPAUDIT_META={"version": "1.2.3", "bin": "cli.js"}'
     sandbox = fake_sandbox(
         monkeypatch,
-        {"run": [(0, meta)], "commit": [(0, "")], "rm": [(0, "")], "image": [(0, "")]},
+        {"run": [(0, meta)], "commit": [(0, "a" * 64)], "image": [(0, "")], "inspect": [(0, "b" * 64)]},
     )
     prepared = await sandbox.prepare(PackageRef(registry_type="npm", identifier="notes-mcp", version="1.2.3"))
     assert prepared.command == ["/srv/node_modules/.bin/notes-mcp"] and prepared.version == "1.2.3"
@@ -930,12 +955,17 @@ async def test_installer_inputs_never_reach_the_run_image_env(monkeypatch: pytes
     env = [value for flag, value in zip(install, install[1:], strict=False) if flag == "--env"]
     assert env and all(value.lower().endswith("_proxy=") for value in env)
     assert not any(arg.startswith("MCPAUDIT_") for arg in install)
+    joined = " ".join(install)  # The package's own output can be in it, so the runtime keeps no log.
+    assert "--log-driver none" in joined and f"--label {sandbox.label} " in joined
     assert install[-4:-2] == ("notes-mcp@1.2.3", "notes-mcp")
 
 
-async def test_unparsable_attestation_does_not_fail_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    sandbox = fake_sandbox(monkeypatch, {"inspect": [(0, "unexpected")]})
-    assert await sandbox.attest() == ([], "The isolation settings could not be parsed.")
+async def test_an_unreadable_isolation_stops_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = {"ps": [(0, "a" * 64)], "inspect": [(0, "unexpected")], "kill": [(0, "")]}
+    sandbox = fake_sandbox(monkeypatch, answers)
+    facts, doubts = await sandbox.attest()
+    assert facts == [] and doubts.startswith("The isolation settings could not be read back. The server was")
+    assert sandbox.stopped_early
 
 
 def test_pin_from_another_server_is_not_compared() -> None:
