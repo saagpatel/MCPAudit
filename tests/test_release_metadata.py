@@ -646,7 +646,8 @@ def test_publication_requires_a_separate_manual_dispatch() -> None:
     assert "publish-mcp-audits" not in workflow
     assert "validate-dispatch-ref:" in validation_job
     assert 'test "$DISPATCH_REF" = "refs/heads/main"' in validation_job
-    assert "needs: validate-dispatch-ref" in build_job
+    assert "release-tests:\n" in validation_job
+    assert "needs: [validate-dispatch-ref, release-tests]" in build_job
 
 
 def test_publish_gate_prepares_proof_before_action_test_image() -> None:
@@ -685,8 +686,8 @@ def test_oidc_authority_is_confined_to_post_build_publish_job() -> None:
     assert "inputs.resume && needs.resume.result == 'success'" in publish_job
     assert "environment: pypi" in publish_job
     assert workflow.count("actions: read") == 3
-    assert workflow.count("GH_TOKEN: ${{ github.token }}") == 4
-    assert workflow.count("Authorization: Bearer $GH_TOKEN") == 6
+    assert workflow.count("GH_TOKEN: ${{ github.token }}") == 5
+    assert workflow.count("Authorization: Bearer $GH_TOKEN") == 8
     assert "id-token: write" in publish_job
     assert "$RUNNER_TEMP/pypi-environment.json" in workflow
     assert "--publication-check environment" in publish_job
