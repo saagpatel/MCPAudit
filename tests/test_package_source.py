@@ -13,7 +13,9 @@ from mcp_audit.server import _build_mcp_server
 from tests.conftest import make_server_config
 
 VALUE = "made-up-value@1.2.3"
-UNKNOWN = ["--unknown", "--other-option", "-k", "-xk"]
+UNKNOWN = ["--unknown", "--other-option", "-k", "-xk", "-password", "-pat", "-client-secret", "-webhook"]
+# npm reads a word with one dash as one option, and these are switches.
+NPM_SWITCHES = ["-yes", "--yes", "-y", "--y", "-yq", "-quiet", "-dd", "-ws", "-no-color", "--no", "-force"]
 
 
 @pytest.mark.parametrize(
@@ -24,6 +26,14 @@ UNKNOWN = ["--unknown", "--other-option", "-k", "-xk"]
         *(("uvx", [flag, VALUE, "pkg"], None) for flag in UNKNOWN),
         *(("docker", ["run", "-it", flag, VALUE, "img"], None) for flag in UNKNOWN),
         ("docker", ["--unknown", VALUE, "run", "img"], None),
+        *(("npx", ["-y", "--registry", flag, VALUE, "pkg"], None) for flag in UNKNOWN),
+        *(("npx", [flag, VALUE, "pkg"], None) for flag in ("--pack", "--packag", "-cal", "--ye", "-n")),
+        *(("npx", [flag, "pkg@1.2.3"], "pkg@1.2.3") for flag in NPM_SWITCHES),
+        *(("npx", [flag, "pkg", "cmd"], "pkg") for flag in ("-package", "--package", "-p", "--p")),
+        *(("npx", [flag, VALUE, "pkg"], "pkg") for flag in ("-call", "-c", "-registry", "--w")),
+        ("npx", ["-package=pkg", "cmd"], "pkg"),
+        *(("docker", ["run", flag, "img"], "img") for flag in ("-it", "-ti", "-itd", "-eVALUE", "-p8080:80")),
+        *(("uvx", [flag, "pkg"], "pkg") for flag in ("-qn", "-p3.13", "-vv")),
         ("npx", ["-y", "pkg", "--token", VALUE], "pkg"),
         ("npx", ["--unknown=x", "--unknown", "-y", "--no-color", "pkg"], "pkg"),
         ("npx", ["--registry", "https://registry.example.test", "--package", "a@1.0.0", "cmd"], "a@1.0.0"),
@@ -49,6 +59,20 @@ def test_no_package_is_taken_from_the_word_after_an_unknown_option(command: str,
         assert resolve_package_refs(config) == []
 
 
+@pytest.mark.parametrize("flag", NPM_SWITCHES)
+@pytest.mark.parametrize("command,start", [("npx", []), ("npm", ["exec"])])
+def test_package_checks_keep_the_package_after_a_switch(command: str, start: list[str], flag: str) -> None:
+    config = make_server_config(command=command, args=[*start, flag, "pkg@1.2.3"])
+    assert [ref.key() for ref in resolve_package_refs(config)] == ["npm:pkg:1.2.3"]
+
+
+@pytest.mark.parametrize("flag", ["-call", "--call", "-c", "-registry"])
+@pytest.mark.parametrize("command,start", [("npx", []), ("npm", ["exec"])])
+def test_package_checks_pass_over_the_value_of_an_option(command: str, start: list[str], flag: str) -> None:
+    config = make_server_config(command=command, args=[*start, flag, VALUE, "pkg@1.2.3"])
+    assert [ref.key() for ref in resolve_package_refs(config)] == ["npm:pkg:1.2.3"]
+
+
 @pytest.mark.parametrize("redact", [[], ["--redact"]])
 @pytest.mark.parametrize("command,start", [("npx", []), ("uvx", []), ("docker", ["run"])])
 def test_outputs_name_no_doubtful_source(
@@ -58,7 +82,7 @@ def test_outputs_name_no_doubtful_source(
     monkeypatch.chdir(tmp_path)
     servers = {
         name: {"command": command, "args": [*start, flag, VALUE, "pkg"]}
-        for name, flag in (("a", "--token"), ("b", "--api-key"))
+        for name, flag in (("a", "--token"), ("b", "--api-key"), ("d", "-password"))
     }
     servers["c"] = {"url": "https://example.test/mcp?token=made-up-value"}
     (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
@@ -79,4 +103,4 @@ def test_outputs_name_no_doubtful_source(
     ]
     assert not any("made-up-value" in text for text in shown)
     kinds = [finding["finding_type"] for finding in json.loads(report)["config_health_findings"]]
-    assert kinds.count("package_runner_source_review") == 2
+    assert kinds.count("package_runner_source_review") == 3

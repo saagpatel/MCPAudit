@@ -110,7 +110,7 @@ _NPM_PACKAGE_FLAGS = {"--package", "-p"}
 _NPM_SWITCHES = set(
     "-y --yes -q --quiet -s --silent -d --verbose --offline --prefer-offline --prefer-online --force -f "
     "--ignore-existing --ignore-scripts --legacy-peer-deps --workspaces --include-workspace-root "
-    "--parseable --json -g --global".split()
+    "--parseable --json -g --global --no --dd --ddd --yq --qy --ws --iwr".split()
 )
 _UV_VALUE_FLAGS = {
     "--with",
@@ -343,7 +343,10 @@ def _may_take_next(args: list[str], i: int, value_flags: set[str], switches: set
         return False
     if arg.startswith("--"):
         return arg not in switches
-    return arg[:2] not in value_flags and any(f"-{letter}" not in switches for letter in arg[1:])
+    if arg[:2] in value_flags:
+        # "-p8080:80" holds its own value, but "-port" is more likely a long option with one dash.
+        return re.fullmatch(r"-\w[a-z][\w-]*", arg) is not None
+    return any(f"-{letter}" not in switches for letter in arg[1:])
 
 
 def parse_runner_args(args: list[str], value_flags: set[str], switches: set[str]) -> _ParsedArgs:
@@ -428,9 +431,28 @@ def _npm_spec_refs(specs: list[str]) -> list[PackageRef]:
     return [PackageRef("npm", *_split_npm_spec(spec)) for spec in specs if spec]
 
 
+def _npm_words(args: list[str]) -> list[str]:
+    """``args`` with each option as npm reads it: a whole word, with one dash or two.
+
+    ``-yes`` is ``--yes`` and ``--p`` is ``-p``. A word that starts with a dash is never the
+    value of the option before it, so that option gets an empty one.
+    """
+    words = list(args)
+    for i, arg in enumerate(args):
+        if arg == "--":
+            break
+        key = arg.lstrip("-")
+        if arg.startswith("-") and key:
+            words[i] = ("-" if len(key.split("=", 1)[0]) == 1 else "--") + key
+            before_option = i + 1 < len(args) and args[i + 1].startswith("-")
+            if before_option and words[i] in _NPM_VALUE_FLAGS | _NPM_PACKAGE_FLAGS:
+                words[i] += "="
+    return words
+
+
 def _npx_specs(args: list[str]) -> tuple[list[str], bool]:
-    parsed = parse_runner_args(args, _NPM_VALUE_FLAGS | _NPM_PACKAGE_FLAGS, _NPM_SWITCHES)
-    named = [value for flag in ("--package", "-p") for value in parsed.values.get(flag, [])]
+    parsed = parse_runner_args(_npm_words(args), _NPM_VALUE_FLAGS | _NPM_PACKAGE_FLAGS, _NPM_SWITCHES)
+    named = [value for flag in ("--package", "-p") for value in parsed.values.get(flag, []) if value]
     return named or [parsed.positional or ""], parsed.uncertain
 
 
@@ -446,6 +468,7 @@ def _npm_refs(args: list[str]) -> list[PackageRef]:
     ``--package``, or else the command."""
     packages: list[str] = []
     positionals: list[str] = []
+    args = _npm_words(args)
     i = 0
     while i < len(args):
         arg = args[i]
