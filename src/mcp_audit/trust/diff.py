@@ -117,7 +117,7 @@ class _Run:
 
 
 def _phase_group(phase: Phase) -> str:
-    return phase.name if phase.name in {"startup", "shutdown"} else f"tool:{phase.tool or phase.name}"
+    return f"tool:{phase.tool}" if phase.tool else phase.name
 
 
 def _effects(card: VerdictCard) -> _Run:
@@ -142,8 +142,8 @@ def _effects(card: VerdictCard) -> _Run:
         run.effects.add(("install_script", "install", f"{script}; what it does is not recorded"))
     for tool in card.observation.tools:
         run.tools[tool.name] = (
-            tool.description_sha256 or tool.description,
-            tool.input_schema_sha256,
+            tool.definition_sha256,
+            tool.description,
             tool.read_only_hint,
             tool.destructive_hint,
             tool.open_world_hint,
@@ -161,11 +161,12 @@ def _usable(card: VerdictCard) -> str | None:
     obs, name = card.observation, card.target.input
     if obs.mode != "container":
         return f"{name}: not run in a container ({obs.mode}); effects cannot be compared"
-    if obs.status != "complete" or not obs.phases:
-        return f"{name}: the run was {obs.status}{': ' + obs.error if obs.error else ''}"
-    # The server has stopped by the shutdown record, so no card can check rewrites there.
-    if any(p.file_changes_truncated or not (p.rewrites_checked or p.name == "shutdown") for p in obs.phases):
-        return f"{name}: the record of file writes is incomplete"
+    # What was not recorded could be the very thing that is new, so only a whole observation counts.
+    if obs.missing or obs.status != "complete" or not obs.phases:
+        return f"{name}: the run was not whole. " + " ".join(filter(None, [obs.error, *obs.missing]))
+    # A finished card can leave out changes that were judged; then they are not here to compare.
+    if any(phase.file_changes_truncated for phase in obs.phases):
+        return f"{name}: the card leaves out some of its file changes"
     return None
 
 

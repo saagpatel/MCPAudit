@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
+from hashlib import sha256
 from typing import Any, cast
 
 import anyio
@@ -33,8 +34,6 @@ from mcp_audit.trust.models import Observation, Phase, ToolSummary
 from mcp_audit.trust.public_http import PublicOnlyTransport
 from mcp_audit.trust.sandbox import PhaseRecord, SandboxError, Unrecorded
 from mcp_audit.trust.shown import shown, shown_name
-from mcp_audit.trust.verdict import _digest as text_digest
-from mcp_audit.trust.verdict import _schema_hash as schema_digest
 
 CLIENT_INFO = Implementation(name="mcp-audit-trust", version=__version__)
 SYNTHETIC_TEXT = "mcpaudit-synthetic"
@@ -96,8 +95,7 @@ def summarize_tool(tool: ToolInfo) -> ToolSummary:
         open_world_hint=hints.open_world_hint if hints else None,
         inferred=inferred,
         injection=injection,
-        description_sha256=text_digest(tool.description or ""),
-        input_schema_sha256=schema_digest(tool.input_schema or {}),
+        definition_sha256=sha256(_whole(tool).encode()).hexdigest(),
     )
 
 
