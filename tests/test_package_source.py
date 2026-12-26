@@ -60,6 +60,7 @@ def test_outputs_name_no_doubtful_source(
         name: {"command": command, "args": [*start, flag, VALUE, "pkg"]}
         for name, flag in (("a", "--token"), ("b", "--api-key"))
     }
+    servers["c"] = {"url": "https://example.test/mcp?token=made-up-value"}
     (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
     files = [f"--{kind}={kind}" for kind in ("output-json", "html", "sarif", "card")]
     options = ["--include-discovered", "--details", "--sarif-profile", "extended", *files, *redact]
@@ -67,8 +68,11 @@ def test_outputs_name_no_doubtful_source(
     assert result.exit_code == 0, result.output
     answer = asyncio.run(_build_mcp_server().call_tool("scan_mcp_servers", {})).content[0].text
     report = (tmp_path / "output-json").read_text()
+    table = CliRunner().invoke(main, ["discover", "--verbose"], env={"COLUMNS": "200"})
+    assert table.exit_code == 0 and "--api-key" in table.output and "example.test" in table.output
     shown = [
         result.output,
+        table.output,
         report,
         answer,
         *((tmp_path / kind).read_text() for kind in ("html", "sarif", "card")),
