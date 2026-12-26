@@ -1,7 +1,7 @@
 {
   "schema_version": "mcp-audit.release-state.v1",
-  "candidate_version": "4.1.0",
-  "published_version": "4.1.0",
-  "previous_version": "4.0.0",
+  "candidate_version": "4.1.1",
+  "published_version": "4.1.1",
+  "previous_version": "4.1.0",
   "status": "release"
 }

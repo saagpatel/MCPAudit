@@ -5,7 +5,7 @@ letting a local policy evaluate available configuration evidence.
 
 ```yaml
 - uses: actions/checkout@v6
-- uses: saagpatel/MCPAudit@v4.1.0
+- uses: saagpatel/MCPAudit@v4.1.1
   with:
     skip-connect: "true"
     sarif: mcp-audit.sarif
@@ -63,7 +63,7 @@ the 3.0.0 notes; the branch carries its own release state, checked by
 The Action installs the core `mcp-audits` distribution only, as
 `mcp-audits==VERSION` with no extras (or the local `wheel` you supply). The
 `version` input defaults to the version in the Action's own `pyproject.toml`,
-so `saagpatel/MCPAudit@v4.1.0` installs `mcp-audits==4.1.0`. Labs and Proof are
+so `saagpatel/MCPAudit@v4.1.1` installs `mcp-audits==4.1.1`. Labs and Proof are
 separate distributions: `lab` commands through `args` are not supported, and
 `proof-before-action` is not on the runner's PATH. Install
 `mcp-audits-proof` in your own step if a workflow needs it. A 3.x or 4.x install is
@@ -71,10 +71,10 @@ check-capable, so the Action runs `check` with the grammar described above,
 including `--include-discovered` by default, which reviews the selected
 project rather than `scan`'s every-project set.
 
-The 4.1.0 Action tag is exactly `v4.1.0`. Reference it as
-`saagpatel/MCPAudit@v4.1.0` or by its reviewed commit. There is no moving `v4`
+The 4.1.1 Action tag is exactly `v4.1.1`. Reference it as
+`saagpatel/MCPAudit@v4.1.1` or by its reviewed commit. There is no moving `v4`
 tag, and none will be created; every later release gets its own exact tag. The
-owner creates `v4.1.0` as a lightweight tag at the approved commit only after
+owner creates `v4.1.1` as a lightweight tag at the approved commit only after
 all six core, Labs and Proof wheels and sdists are published to PyPI and
 verified. Until then, no tag, GitHub Release, Registry entry or Action ref
 advances, and workflows pinned to an older tag keep running that release
