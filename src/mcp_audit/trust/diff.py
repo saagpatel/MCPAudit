@@ -38,7 +38,10 @@ Kind = Literal[
 
 _HOME = re.compile(r"^(?:/home/[^/]+|/Users/[^/]+|/root)(?=/|$)")
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-_ISO = re.compile(r"\d{8}T\d{6}Z?|\d{4}-\d{2}-\d{2}(?:[T_ -]\d{2}[:.-]?\d{2}(?:[:.-]?\d{2})?)?(?:Z)?")
+_ISO = re.compile(
+    r"\d{8}T\d{6}Z?"
+    r"|\d{4}-\d{2}-\d{2}(?:[T_ -]\d{2}[:._-]?\d{2}(?:[:._-]?\d{2}(?:[._-]\d{3,9})?)?)?Z?"
+)
 _HEX = re.compile(r"(?<![0-9A-Za-z])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{8,}(?![0-9A-Za-z])")
 _LONGNUM = re.compile(r"(?<!\d)\d{9,}(?!\d)")
 # Python's tempfile adds exactly eight characters; a longer name is a chosen one and stays visible.
@@ -136,7 +139,7 @@ def _effects(card: VerdictCard) -> _Run:
             )
             run.effects.add(("file", group, what))
         if phase.tool and (phase.error or phase.is_error):
-            run.effects.add(("call_failed", group, "the call returned an error or timed out"))
+            run.effects.add(("call_failed", group, "the call returned an error"))
             failed_tools.add(phase.tool)
     for script in card.target.package.install_scripts if card.target.package else []:
         run.effects.add(("install_script", "install", f"{script}; what it does is not recorded"))

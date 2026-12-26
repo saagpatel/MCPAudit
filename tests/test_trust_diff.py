@@ -101,6 +101,9 @@ def test_random_names_normalize() -> None:
     old = card("1", files=("/tmp/tmpab12cd34/x.db",), host="3f2a9c1d4e5b6a7f.cdn.example")
     new = card("2", files=("/tmp/tmpzz99yy88/x.db",), host="a1b2c3d4e5f60718.cdn.example")
     assert _changes(old, new) == []
+    # npm writes the time with underscores and three digits after the seconds.
+    logs = [f"/scratch/.npm/_logs/2026-12-{t}-debug-0.log" for t in ("25T17_01_02_345Z", "26T03_44_10_007Z")]
+    assert normalize_path(logs[0]) == normalize_path(logs[1])
 
 
 @pytest.mark.parametrize("name", ["/tmp/evil.sh", "/scratch/tmp_upload_all.sh"])
@@ -175,7 +178,7 @@ def test_failed_calls_are_counted_and_shown() -> None:
         obs.phases[1].is_error = True
 
     diff = diff_cards([card("1")], [card("2", edit=fail)])
-    assert [c.text for c in diff.changes] == ["call failed: the call returned an error or timed out"]
+    assert [c.text for c in diff.changes] == ["call failed: the call returned an error"]
     assert diff.new.tools_failed == 1 and diff.new.tools_run_max == 1
 
 
