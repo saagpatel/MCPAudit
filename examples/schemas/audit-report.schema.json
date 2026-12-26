@@ -575,7 +575,8 @@
         "cursor",
         "vscode",
         "windsurf",
-        "codex"
+        "codex",
+        "claude_extension"
       ],
       "title": "ClientType",
       "type": "string"

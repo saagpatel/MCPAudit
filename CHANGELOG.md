@@ -23,19 +23,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `inspect --json` servers gain `always_on`, `profile` and `enabled`. A name field such as
   `bearer_token_env_var` shows a name only when it looks like a variable name. `--redact` hides profile
   names. See `docs/SOURCES.md`.
-- `pin --stale` and `pin --clear-stale` also count the server names that Codex lists. They stop,
+- `inspect`, `check` and `checkup` also read Claude Desktop extensions from
+  `Claude Extensions/*/manifest.json`, with `platform_overrides` for this platform and the on/off
+  switch from `Claude Extensions Settings/<id>.json`. They count for policy like Codex servers.
+  MCPAudit never starts one, because only Claude Desktop can apply an extension's folder,
+  placeholders and saved settings. `discover` and `watch` refuse `--client claude_extension`.
+- `pin --stale` and `pin --clear-stale` also count the server names that Codex and extensions list. They stop,
   and change no pin, when a Codex file cannot be read in full or a file that Codex can use is not
   read here.
 
 ### Changed
 
-- **Policy results can change on upgrade.** If Codex is installed and you change nothing, `inspect`,
-  `check` and `checkup` now also list its servers, switched-off ones and profile entries included.
+- **Policy results can change on upgrade.** If Codex or Claude Desktop extensions are installed and you change nothing, `inspect`,
+  `check` and `checkup` now also list their servers, switched-off ones and profile entries included.
   They count for every rule that looks at each server: `allow_servers`, `require.pins`, `max_risk`,
   `deny.permissions` and every `fail_on` rule, `fail_on.config_health`, `fail_on.coverage` and the fleet
   rules `fail_on.trifecta` and `fail_on.shadowing` among them. So scores, findings and exit codes can
-  change, and a policy with `allow_servers` can newly fail. Nothing of Codex is started. `pin --stale`
-  and `--clear-stale` can newly stop with exit code 1 if a Codex file cannot be read. To keep the
+  change, and a policy with `allow_servers` can newly fail. Nothing of Codex or of an extension is started by default. `pin --stale`
+  and `--clear-stale` can newly stop with exit code 1 if a Codex or extension source cannot be read. To keep the
   earlier set, name the clients: `--client claude_code --client claude_desktop --client cursor
   --client vscode --client windsurf`.
 - `check --connect --server ID` is now blocked only by a diagnostic for that server or for a whole

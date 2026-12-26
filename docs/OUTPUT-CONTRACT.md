@@ -22,7 +22,7 @@ shell-quoted replacement command on stderr, labelled **not exact**, then exits
 2 without scanning or writing artifacts. For example, bare `scan` suggests
 `mcp-audit check --include-discovered --connect-all`, which tries to
 start or contact every workstation server of the clients that `scan` read, but no
-project server and no Codex server; the suggestion
+project, Codex or extension server; the suggestion
 requires manual review and is never executed automatically. Unsafe argument
 values are withheld from both lines.
 
@@ -463,8 +463,8 @@ An explicit policy evaluates evidence without
 enabling extra checks. Single-server connections require
 `--connect --server CLIENT:SCOPE:NAME` (with `@PROFILE` for a Codex profile entry)
 and exactly one matching entry with no collected config diagnostic for it or for a whole file. A rejected entry of another
-server does not block it. A Codex server that is switched off or sets `cwd`, or any while
-`codex_config_not_read` is given, is refused before connecting. Fleet connections require `--connect-all`, which
+server does not block it. A Codex server that is switched off or sets `cwd`, any Codex server while
+`codex_config_not_read` is given, and any extension is refused before connecting. Fleet connections require `--connect-all`, which
 conflicts with `--connect` and `--server`. The fleet uses the same source selection
 as static review, retains skipped project audits and their warnings, connects
 project servers only with `--connect-project-configs`, and connects Codex servers

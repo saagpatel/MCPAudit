@@ -33,6 +33,7 @@ class ClientType(StrEnum):
     VSCODE = "vscode"
     WINDSURF = "windsurf"
     CODEX = "codex"
+    CLAUDE_EXTENSION = "claude_extension"
 
 
 class ConnectionMode(StrEnum):
