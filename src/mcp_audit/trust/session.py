@@ -7,29 +7,30 @@ synthetic inputs only; tool results are never resolved, stored, or forwarded.
 
 from __future__ import annotations
 
-import tempfile
-from collections.abc import Awaitable, Callable
+import os
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, cast
 
 import anyio
-from mcp import Client
+from mcp import Client, MCPError
 from mcp.client.stdio import StdioServerParameters
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import Implementation
+from mcp.types import CONNECTION_CLOSED, Implementation
 from mcp.types import Tool as SdkTool
 
 from mcp_audit import __version__
 from mcp_audit.analyzer import PermissionAnalyzer
 from mcp_audit.http_transport import BoundedHttpClient, create_mcp_http_client
 from mcp_audit.injection import InjectionDetector
-from mcp_audit.models import PermissionCategory, ProtocolObservation, ToolAnnotations, ToolInfo
+from mcp_audit.models import PermissionCategory, ProtocolObservation, ToolInfo
 from mcp_audit.protocol import ProtocolCapture, observe_session, observe_transport
-from mcp_audit.redaction import redact_text
 from mcp_audit.stdio_transport import bounded_stdio_client
 from mcp_audit.trust.models import Observation, Phase, ToolSummary
 from mcp_audit.trust.public_http import PublicOnlyTransport
-from mcp_audit.trust.sandbox import PhaseRecord
+from mcp_audit.trust.sandbox import PhaseRecord, SandboxError
+from mcp_audit.trust.shown import shown, shown_name
 
 CLIENT_INFO = Implementation(name="mcp-audit-trust", version=__version__)
 SYNTHETIC_TEXT = "mcpaudit-synthetic"
@@ -41,9 +42,17 @@ _FORBIDDEN = {
     PermissionCategory.SHELL_EXEC,
     PermissionCategory.EXFILTRATION,
 }
+NOT_PUBLIC = (
+    "The registry-supplied remote host resolves to a non-public address; "
+    "not connecting. Pass the URL directly to connect anyway."
+)
 _COMBINATORS = ("$ref", "allOf", "anyOf", "oneOf", "not", "if")
 
 Snapshot = Callable[[], Awaitable["PhaseRecord"]]
+
+
+class DuplicateToolName(Exception):
+    """Two tools of one name: neither a call, a rule nor a pin could tell them apart."""
 
 
 class _Unsynthesizable(Exception):
@@ -59,33 +68,25 @@ class ExercisePlan:
     safe_tools: frozenset[str] = field(default_factory=frozenset)
 
 
+class ListedTool(ToolInfo):
+    execution: dict[str, object] | None = None
+
+
 def convert_tool(tool: SdkTool) -> ToolInfo:
-    annotations = None
-    if tool.annotations is not None:
-        annotations = ToolAnnotations(
-            title=tool.annotations.title,
-            read_only_hint=tool.annotations.read_only_hint,
-            destructive_hint=tool.annotations.destructive_hint,
-            idempotent_hint=tool.annotations.idempotent_hint,
-            open_world_hint=tool.annotations.open_world_hint,
-        )
-    return ToolInfo(
-        name=tool.name,
-        description=tool.description,
-        input_schema=dict(tool.input_schema),
-        annotations=annotations,
-        title=tool.title,
-    )
+    """With every field that the SDK reads, so that a pin can compare them all."""
+    return ListedTool.model_validate(tool.model_dump(mode="json"))
 
 
 def summarize_tool(tool: ToolInfo) -> ToolSummary:
     inferred = sorted({f.category.value for f in PermissionAnalyzer().analyze_tool_keywords(tool)})
     injection = sorted({f.pattern_name for f in InjectionDetector().scan_tool(tool)})
-    description = redact_text(tool.description or "")[:MAX_DESCRIPTION] or None
+    name = shown_name("tool", tool.name)
+    # A text beside a hidden name can repeat it in another form.
+    description = shown(tool.description or "")[:MAX_DESCRIPTION] if name == tool.name else ""
     hints = tool.annotations
     return ToolSummary(
-        name=tool.name,
-        description=description,
+        name=name,
+        description=description or None,
         read_only_hint=hints.read_only_hint if hints else None,
         destructive_hint=hints.destructive_hint if hints else None,
         open_world_hint=hints.open_world_hint if hints else None,
@@ -190,39 +191,55 @@ def _synth_string(schema: dict[str, object], name: str) -> str:
     return text
 
 
-async def _list_all(fetch: Callable[..., Awaitable[Any]], attr: str) -> list[Any]:
+async def _list_all(
+    fetch: Callable[..., Awaitable[Any]], attr: str, arrived: Callable[[list[Any]], None] = lambda _: None
+) -> list[Any]:
     items: list[Any] = []
     cursor: str | None = None
     for _ in range(MAX_PAGES):
         page = await fetch(cursor=cursor)
         items.extend(getattr(page, attr))
+        arrived(getattr(page, attr))
         cursor = page.next_cursor
         if not cursor:
             return items
     raise RuntimeError(f"{attr} listing exceeded {MAX_PAGES} pages")
 
 
-async def _inspect(client: Client, capture: ProtocolCapture, observation: Observation) -> list[ToolInfo]:
+async def _inspect(client: Client, observation: Observation, tools: list[ToolInfo]) -> None:
+    """Fill the caller's list, so that a failure after the listing doesn't lose the tools."""
     session = observe_session(client)
     observation.protocol_version = session.negotiated_version
     observation.protocol_era = session.era
     observation.server_info = session.server_info
-    tools = [convert_tool(t) for t in await _list_all(client.list_tools, "tools")]
+    listed: list[ToolInfo] = []
+
+    def arrived(page: list[Any]) -> None:
+        # Evidence at once, whatever follows. Calls, rules and pins wait until the list is sound.
+        infos = [convert_tool(tool) for tool in page]
+        listed.extend(infos)
+        observation.tools.extend(summarize_tool(info) for info in infos)
+
+    await _list_all(client.list_tools, "tools", arrived)
+    if len({tool.name for tool in listed}) < len(listed):
+        observation.limits.append("The server lists a tool name twice, so no tool was called.")
+        raise DuplicateToolName
+    tools.extend(listed)
     observation.tools_listed = True
     capabilities = client.server_capabilities
     if capabilities.prompts is not None:
         try:
             prompts = await _list_all(client.list_prompts, "prompts")
-            observation.prompts = sorted(redact_text(p.name) for p in prompts)
+            observation.prompts = sorted(shown_name("prompt", p.name) for p in prompts)
         except Exception as exc:  # noqa: BLE001 - a failed optional listing is recorded, not fatal
+            observation.status = "partial"
             observation.limits.append(f"Prompt listing failed ({type(exc).__name__}).")
     if capabilities.resources is not None:
         try:
             observation.resources = len(await _list_all(client.list_resources, "resources"))
         except Exception as exc:  # noqa: BLE001 - recorded as a coverage gap
+            observation.status = "partial"
             observation.limits.append(f"Resource listing failed ({type(exc).__name__}).")
-    observation.tools = [summarize_tool(t) for t in tools]
-    return tools
 
 
 async def _record(observation: Observation, phase: Phase, snapshot: Snapshot, settle: float) -> None:
@@ -233,54 +250,60 @@ async def _record(observation: Observation, phase: Phase, snapshot: Snapshot, se
     observation.phases.append(phase)
 
 
+@asynccontextmanager
+async def _checked(
+    transport: AbstractAsyncContextManager[Any], after_start: Callable[[], Awaitable[None]] | None
+) -> AsyncIterator[Any]:
+    """The started server's transport, once after_start is through; the handshake comes later."""
+    async with transport as streams:
+        if after_start is not None:
+            await after_start()
+        yield streams
+
+
 async def observe_stdio(
     params: StdioServerParameters,
     snapshot: Snapshot,
     plan: ExercisePlan,
     observation: Observation,
     after_start: Callable[[], Awaitable[None]] | None = None,
+    before_end: Callable[[], Awaitable[None]] | None = None,
 ) -> list[ToolInfo]:
     """Run one session: startup, listing, read-only-safe calls. Phases attribute effects in time."""
     capture = ProtocolCapture(ProtocolObservation())
     tools: list[ToolInfo] = []
-    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errlog:
+    # The server's own error output is never shown, so it isn't kept either.
+    with open(os.devnull, "w", encoding="utf-8") as errlog:
         budget = plan.startup_timeout + plan.max_calls * (plan.call_timeout + plan.settle_seconds + 5) + 30
         try:
             with anyio.fail_after(budget):
-                transport = bounded_stdio_client(params, errlog=errlog)
+                transport = _checked(bounded_stdio_client(params, errlog=errlog), after_start)
                 async with Client(observe_transport(transport, capture), client_info=CLIENT_INFO) as client:
-                    if after_start is not None:
-                        await after_start()
                     with anyio.fail_after(plan.startup_timeout):
-                        tools = await _inspect(client, capture, observation)
+                        await _inspect(client, observation, tools)
                     await _record(observation, Phase(name="startup"), snapshot, plan.settle_seconds)
                     await _exercise(client, tools, plan, observation, snapshot)
-            unchecked = [p.name for p in observation.phases if not p.rewrites_checked]
-            observation.status = "partial" if unchecked else "complete"
-            if unchecked:
-                observation.limits.append(
-                    "Rewrite checks were incomplete during "
-                    + ", ".join(unchecked)
-                    + "; effects may be missing."
-                )
+                    if before_end is not None:
+                        await before_end()
+            observation.status = "partial" if observation.status == "partial" else "complete"
         except Exception as exc:  # noqa: BLE001 - every failure becomes card evidence
             observation.status = "partial" if observation.tools_listed else "failed"
-            observation.error = _describe(exc, errlog)
+            observation.error = f"Session failed ({_kinds(exc)})."
             if not observation.phases:
                 try:
                     await _record(observation, Phase(name="startup", error=observation.error), snapshot, 0)
                 except Exception as record_error:  # noqa: BLE001 - the session error already explains it
-                    observation.limits.append(f"Startup effects could not be recorded ({record_error}).")
+                    known = isinstance(record_error, SandboxError)
+                    reason = str(record_error) if known else type(record_error).__name__
+                    observation.proof["recording"] = f"Startup effects could not be recorded ({reason})."
     return tools
 
 
 async def _exercise(
     client: Client, tools: list[ToolInfo], plan: ExercisePlan, observation: Observation, snapshot: Snapshot
 ) -> None:
-    by_name = {summary.name: summary for summary in observation.tools}
     calls = 0
-    for tool in tools:
-        summary = by_name[tool.name]
+    for tool, summary in zip(tools, observation.tools, strict=True):
         summary.skip_reason = skip_reason(tool, summary, tool.name in plan.safe_tools)
         if summary.skip_reason is not None:
             continue
@@ -289,16 +312,26 @@ async def _exercise(
             continue
         calls += 1
         arguments = synthesize_arguments(tool.input_schema)
-        phase = Phase(name=f"tool:{tool.name}", tool=tool.name, arguments=arguments)
+        phase = Phase(name=f"tool:{summary.name}", tool=summary.name)
         try:
             with anyio.fail_after(plan.call_timeout):
                 result = await client.call_tool(tool.name, arguments)
             phase.is_error = bool(result.is_error)
+            summary.exercised = not phase.is_error
         except TimeoutError:
             phase.error = f"no response within {plan.call_timeout:.0f}s"
+        except MCPError as exc:
+            # Servers use this code for errors of their own, too; the SDK always sends this text.
+            if exc.code == CONNECTION_CLOSED and exc.message == "Connection closed":
+                phase.error = "connection closed"
+            else:
+                phase.is_error = True  # An error is an answer, too.
         except Exception as exc:  # noqa: BLE001 - recorded on the phase
             phase.error = type(exc).__name__
-        summary.exercised = True
+        if not summary.exercised:
+            summary.skip_reason = (
+                f"called, but it {'returned an error' if phase.is_error else 'did not answer'}"
+            )
         await _record(observation, phase, snapshot, plan.settle_seconds)
 
 
@@ -313,13 +346,9 @@ def _status_code(exc: BaseException) -> object:
     return getattr(response, "status_code", None)
 
 
-def _describe(exc: BaseException, errlog: Any) -> str:
-    leaves = _leaves(exc)
-    names = ", ".join(dict.fromkeys(type(e).__name__ for e in leaves)) or type(exc).__name__
-    errlog.seek(0)
-    tail = [line.strip() for line in errlog.read()[-4000:].splitlines() if line.strip()][-3:]
-    stderr = redact_text(" | ".join(tail))[:400]
-    return f"Session failed ({names})." + (f" Server stderr: {stderr}" if stderr else "")
+def _kinds(exc: BaseException) -> str:
+    """The kinds of the errors, never their text: that can repeat what the server sent."""
+    return ", ".join(dict.fromkeys(type(e).__name__ for e in _leaves(exc)))
 
 
 async def observe_remote(
@@ -331,12 +360,14 @@ async def observe_remote(
     """
     capture = ProtocolCapture(ProtocolObservation())
     tools: list[ToolInfo] = []
+    transport: PublicOnlyTransport | None = None
     try:
+        transport = PublicOnlyTransport() if public_only else None
         with anyio.fail_after(plan.startup_timeout):
             async with (
                 (
-                    BoundedHttpClient(transport=PublicOnlyTransport())
-                    if public_only
+                    BoundedHttpClient(transport=transport)
+                    if transport is not None
                     else create_mcp_http_client()
                 ) as http_client,
                 Client(
@@ -344,23 +375,26 @@ async def observe_remote(
                     client_info=CLIENT_INFO,
                 ) as client,
             ):
-                tools = await _inspect(client, capture, observation)
-        for summary in observation.tools:
-            summary.skip_reason = "remote server: tools are not called from outside"
-        observation.status = "complete"
+                await _inspect(client, observation, tools)
+                await client.list_tools(cache_mode="bypass")
+                observation.proof["running"] = ""  # The session was still open at the end.
+        observation.status = "partial" if observation.status == "partial" else "complete"
     except Exception as exc:  # noqa: BLE001 - recorded on the card
         leaves = _leaves(exc)
         codes = sorted({str(code) for e in leaves if isinstance(code := _status_code(e), int)})
-        names = ", ".join(dict.fromkeys(type(e).__name__ for e in leaves))
-        observation.status = "failed"
+        observation.status = "partial" if observation.tools_listed else "failed"
         observation.error = (
             f"The remote answered HTTP {', '.join(codes)}; its surface could not be listed without "
             "credentials or payment."
             if codes and all(code in {"401", "402", "403"} for code in codes)
-            else f"Could not list the remote surface ({names}"
+            else f"Could not list the remote surface ({_kinds(exc)}"
             + (f", HTTP {', '.join(codes)}" if codes else "")
-            + ")"
-            + (f": {redact_text(str(leaves[0]))[:160]}" if str(leaves[0]) else "")
-            + "."
+            + ")."
         )
+    for summary in observation.tools:
+        summary.skip_reason = "remote server: tools are not called from outside"
+    if transport is not None and transport.backend.refused:
+        # Also when an earlier connection was allowed. The tools seen by then stay as evidence.
+        observation.status = "partial" if observation.tools_listed else "skipped"
+        observation.error, observation.refused = NOT_PUBLIC, True
     return tools
