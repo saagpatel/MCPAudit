@@ -509,6 +509,7 @@ mcp_audit/trust/resolve.py
 mcp_audit/trust/run.py
 mcp_audit/trust/sandbox.py
 mcp_audit/trust/session.py
+mcp_audit/trust/shown.py
 mcp_audit/trust/sinkhole_agent.py
 mcp_audit/trust/verdict.py
 mcp_audit/ux_summary.py

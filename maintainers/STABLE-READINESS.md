@@ -19,16 +19,17 @@ tests, and install path agree.
 - Known limitations are documented in release notes and beta/stable readiness
   docs.
 
-## Current 4.1.0 Release State
+## Current 4.1.1 Release State
 
-The 4.1.0 source state makes `pin` stop while a client config cannot be read in
-full, keeps `check` and `watch` reports away from client configs, and keeps logins
-in folder names out of every output. Upgrade notes and remaining limitations are
-recorded in the changelog and [release notes](../docs/4.1-RELEASE-NOTES.md); the
-3.0 breaks stay in the [migration guide](../docs/3.0-MIGRATION.md). The supported
+The 4.1.1 source state is 4.1.0 plus one fix. 4.1.0 made `pin` stop while a client
+config cannot be read in full, kept `check` and `watch` reports away from client
+configs, and kept logins in folder names out of every output. Upgrade notes and
+remaining limitations are recorded in the changelog and
+[release notes](../docs/4.1.1-RELEASE-NOTES.md); the 3.0 breaks stay in the
+[migration guide](../docs/3.0-MIGRATION.md). The supported
 MCP dependency remains `mcp>=2.2.0,<3.0`, and `schema_version` is unchanged.
 Package and lock metadata for all three distributions, `server.json`, Action
-examples, and pre-commit examples identify 4.1.0. That does not prove public
+examples, and pre-commit examples identify 4.1.1. That does not prove public
 availability: release evidence must query PyPI for all three projects, GitHub, and
 the official MCP Registry separately.
 
@@ -36,7 +37,7 @@ Release evidence must establish:
 
 - package, lock metadata for all three distributions, changelog release
   section, versioned release notes, `docs/release-state.json`, `server.json`,
-  and Action/pre-commit examples agree on 4.1.0; publication evidence must
+  and Action/pre-commit examples agree on 4.1.1; publication evidence must
   still report PyPI for all six files, the GitHub tag, the Action ref, and the
   official Registry entry separately;
 - wheel and sdist metadata require `mcp>=2.2.0,<3.0` and expose `mcp-audit`

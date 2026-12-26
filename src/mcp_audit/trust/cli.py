@@ -3,15 +3,28 @@
 from __future__ import annotations
 
 import json
+import os
+import secrets
+import warnings
 from pathlib import Path
 
 import anyio
 import click
 from pydantic import ValidationError
 
+from mcp_audit.artifact_paths import validate_artifact_paths
+from mcp_audit.redaction import one_line_path
 from mcp_audit.trust.models import TrustPin
 from mcp_audit.trust.render import html, terminal
-from mcp_audit.trust.resolve import DEFAULT_REGISTRY_URL, Resolver, TargetError, default_fetcher, parse_target
+from mcp_audit.trust.resolve import (
+    DEFAULT_REGISTRY_URL,
+    Resolver,
+    TargetError,
+    checked_url,
+    default_fetcher,
+    parse_target,
+    target_key,
+)
 from mcp_audit.trust.run import TrustOptions, run_trust
 from mcp_audit.trust.sandbox import (
     DEFAULT_NODE_IMAGE,
@@ -21,9 +34,49 @@ from mcp_audit.trust.sandbox import (
     SandboxConfig,
 )
 from mcp_audit.trust.session import ExercisePlan
-from mcp_audit.trust.verdict import server_key
+from mcp_audit.trust.shown import without_logs
 
 EXIT_CODES = {"no_mismatches_observed": 0, "review": 1, "do_not_install": 1, "incomplete": 3}
+
+
+def _outputs(folders: list[Path], pin: Path | None) -> tuple[Path, Path, Path]:
+    """The files this run writes, in the last folder. None may be the pin it reads, also not by a link.
+
+    Nor may a folder that this command makes be a link: it could lead to files of someone else.
+    """
+    for folder in folders:
+        if folder.is_symlink():
+            text = f"The folder {one_line_path(folder)} is a link, so nothing is written there."
+            raise click.BadParameter(text, param_hint="--out")
+    card_file, page_file, pin_file = (folders[-1] / name for name in ("card.json", "card.html", "pin.json"))
+    if pin is not None:
+        if pin_file.exists() and pin_file.samefile(pin):
+            # Never move the baseline: a drifted surface must not become the next anchor.
+            pin_file = folders[-1] / "pin.new.json"
+        validate_artifact_paths([("--out", path) for path in (card_file, page_file, pin_file)], [pin])
+    return card_file, page_file, pin_file
+
+
+def _place(folder: Path) -> tuple[int, int] | None:
+    """Which folder this is, whatever its name: device and file number, or None if there is none."""
+    try:
+        found = folder.stat()
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def _put(path: Path, text: str) -> None:
+    """Replace a file, or the link in its place, by a new file that only its owner can read."""
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(16)}")
+    opened = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with open(opened, "w", encoding="utf-8") as file:
+            file.write(text)
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 @click.command("trust")
@@ -94,18 +147,33 @@ def trust(
     drift checks.
 
     Exit codes: 0 no mismatches observed, 1 review or do not install,
-    3 incomplete, or no container runtime for a package (remote URLs need none).
+    2 an argument, the pin or the output folder is refused, 3 incomplete, or no container
+    runtime for a package (remote URLs need none).
     """
     try:
-        parse_target(target)
+        checked = parse_target(target)
     except TargetError as exc:
         raise click.BadParameter(str(exc), param_hint="TARGET") from None
+    try:
+        if not checked_url(registry_url).startswith("https://"):
+            raise TargetError("The registry address must use https://.")
+    except TargetError as exc:
+        raise click.BadParameter(str(exc), param_hint="--registry-url") from None
     previous = None
     if pin_path is not None:
         try:
             previous = TrustPin.model_validate_json(pin_path.read_text(encoding="utf-8"))
         except (OSError, ValidationError, ValueError) as exc:
-            raise click.BadParameter(f"Not a trust pin ({type(exc).__name__}).", param_hint="--pin") from None
+            raise click.BadParameter(
+                f"Not a trust pin of the current format ({type(exc).__name__}). "
+                "Run once without --pin to make a new one.",
+                param_hint="--pin",
+            ) from None
+    # The folder depends on the target alone, so the next run finds it again.
+    base = Path("mcp-audit-trust")
+    folders = [out_dir] if out_dir else [base, base / target_key(checked)]
+    _outputs(folders, pin_path)
+    before = _place(folders[-1])
     options = TrustOptions(
         sandbox=SandboxConfig(
             binary=runtime,
@@ -119,29 +187,54 @@ def trust(
     )
     resolver = Resolver(default_fetcher(registry_url), registry_url)
     try:
-        result = anyio.run(run_trust, target, resolver, options)
+        # Also while the event loop closes; warnings of libraries can hold what the server sent.
+        with without_logs(), warnings.catch_warnings(action="ignore"):
+            result = anyio.run(run_trust, target, resolver, options)
     except RuntimeUnavailable as exc:
         click.echo(f"Error: {exc}", err=True)
         click.echo("Nothing was installed or started. Start a container runtime and rerun.", err=True)
         raise SystemExit(3) from None
+    except Exception as exc:  # noqa: BLE001 - a traceback would repeat text from outside
+        click.echo(
+            f"Error: The check stopped unexpectedly ({type(exc).__name__}); no card was made.", err=True
+        )
+        raise SystemExit(3) from None
     card = result.card
-    directory = out_dir or Path("mcp-audit-trust") / server_key(card.target)
-    directory.mkdir(parents=True, exist_ok=True)
     payload = card.model_dump_json(by_alias=True, indent=2)
-    (directory / "card.json").write_text(payload + "\n", encoding="utf-8")
-    (directory / "card.html").write_text(html(card), encoding="utf-8")
-    written = [directory / "card.json", directory / "card.html"]
+    written: list[Path] = []
+    failure, refused = None, False
+    texts = [payload + "\n", html(card)]
     if result.pin is not None:
-        pin_file = directory / "pin.json"
-        if pin_path is not None and pin_file.resolve() == pin_path.resolve():
-            # Never move the baseline: a drifted surface must not become the next anchor.
-            pin_file = directory / "pin.new.json"
-        pin_file.write_text(result.pin.model_dump_json(by_alias=True, indent=2) + "\n", encoding="utf-8")
-        written.append(pin_file)
+        texts.append(result.pin.model_dump_json(by_alias=True, indent=2) + "\n")
+    try:
+        _outputs(folders, pin_path)
+        folders[-1].mkdir(parents=True, exist_ok=True)
+        before = before or _place(folders[-1])
+        for number, text in enumerate(texts):
+            # Again for each file, because the folder, or a link in it, can have changed.
+            path = _outputs(folders, pin_path)[number]
+            if _place(folders[-1]) != before:
+                raise click.BadParameter("The output folder was replaced. The new one gets no file.")
+            _put(path, text)
+            written.append(path)
+    except click.BadParameter as exc:
+        failure, refused = f"Error: {exc.message}", True
+    except OSError as exc:
+        failure = (
+            f"Error: Not every file could be written ({type(exc).__name__}). Choose a folder with --out."
+        )
     if as_json:
         click.echo(json.dumps(json.loads(payload), indent=2))
     else:
-        click.echo(terminal(card))
-        click.echo("")
-        click.echo("Written: " + ", ".join(str(path) for path in written))
-    raise SystemExit(EXIT_CODES[card.verdict])
+        paths = "not every file" if refused else ", ".join(map(one_line_path, written)) or "nothing"
+        # An output that is not UTF-8 gets "?" for what it cannot print, never an error.
+        encoding = click.get_text_stream("stdout").encoding or "utf-8"
+        text = f"{terminal(card)}\n\nWritten: {paths}"
+        click.echo(text.encode(encoding, "replace").decode(encoding))
+    if result.pin is None and (folders[-1] / "pin.json").exists():
+        click.echo("This run made no pin. The pin.json in the folder is from an earlier run.", err=as_json)
+    if failure:
+        click.echo(failure, err=True)
+    if refused:
+        raise SystemExit(2)
+    raise SystemExit(EXIT_CODES[card.verdict] or (3 if failure else 0))

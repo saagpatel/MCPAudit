@@ -4,19 +4,20 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Set
 from datetime import UTC, datetime
 from hashlib import sha256
 from urllib.parse import urlsplit
 
 from mcp_audit import __version__
-from mcp_audit.models import ToolInfo
-from mcp_audit.redaction import redact_text
+from mcp_audit.models import ToolAnnotations, ToolInfo
 from mcp_audit.trust.models import (
     Mismatch,
     NetworkEvent,
     Observation,
     Phase,
     PinnedTool,
+    Proof,
     Resolution,
     Severity,
     Suggestion,
@@ -25,13 +26,14 @@ from mcp_audit.trust.models import (
     Verdict,
     VerdictCard,
 )
+from mcp_audit.trust.resolve import LAUNCH_PLACEHOLDER, SYNTHETIC_VALUE
 from mcp_audit.trust.sandbox import HOME
+from mcp_audit.trust.shown import cleaned, shown, shown_arguments, shown_name
 
 _LOCAL_CLAIM = re.compile(
     r"\b(local(?:ly)?|offline|no network|on-device|never (?:sends|leaves)|private)\b", re.I
 )
 _NAMESPACE_CHECKS = {"namespace.repository", "namespace.remote_host", "namespace.package_ownership"}
-_KEY = re.compile(r"[^A-Za-z0-9_-]+")
 
 
 def utc_now() -> str:
@@ -50,9 +52,9 @@ def hosts(events: list[NetworkEvent]) -> list[str]:
             continue
         if event.kind == "dns" and event.host in connected:
             continue
-        host = event.sni or event.http_host or event.host or event.ip
-        if host:
-            seen[f"{host}:{event.port}" if event.kind == "tcp" and event.port else f"{host} (lookup)"] = None
+        # An attempt without a usable name is still an attempt.
+        host = event.sni or event.http_host or event.host or event.ip or "unknown"
+        seen[f"{host}:{event.port or 0}" if event.kind == "tcp" else f"{host} (lookup)"] = None
     return list(seen)
 
 
@@ -190,6 +192,47 @@ def _phase_mismatches(phase: Phase, tool: ToolSummary | None) -> list[Mismatch]:
     return found
 
 
+_NEEDED: dict[Proof, str] = {
+    "isolation": "The runtime did not confirm the isolation of the server.",
+    "running": "Nothing confirmed that the server still ran at the end.",
+    "recording": "Recording was not confirmed up to the end.",
+    "clean-up": "The clean-up was not confirmed.",
+}
+
+
+def settle(observation: Observation) -> None:
+    """Decide in one place whether the observation is whole; without that there is no good news.
+
+    Everything it reads starts out as not confirmed: status, tools_listed, proof, and in each
+    phase is_error and rewrites_checked.
+    """
+    # From outside there is no container to confirm, only the open session.
+    needed = _NEEDED if observation.mode == "container" else {"running": _NEEDED["running"]}
+    missing = observation.missing = []
+    if not observation.tools_listed:
+        missing.append("The server did not run, or its tools were not soundly listed.")
+    elif observation.status != "complete":
+        missing.append("The session ended before everything was observed, or a list could not be read.")
+    missing += filter(None, (observation.proof.get(key, text) for key, text in needed.items()))
+    calls = [phase for phase in observation.phases if phase.tool]
+    if silent := [phase.tool or "" for phase in calls if phase.is_error is None]:
+        missing.append(f"These calls got no usable answer: {', '.join(silent)}.")
+    elif calls and all(phase.is_error for phase in calls):
+        missing.append("Every call returned an error.")
+    elif not calls and observation.mode == "container" and observation.tools_listed:
+        observation.limits.append("No tool was called.")
+    # A rewrite during shutdown is never seen; the limits say so.
+    unchecked = [p.name for p in observation.phases if not p.rewrites_checked and p.name != "shutdown"]
+    if unchecked:
+        missing.append(f"Rewritten files could not all be checked during: {', '.join(unchecked)}.")
+    if missing:
+        observation.network_policy = None  # It promises that everything was captured.
+        observation.status = "partial" if observation.status == "complete" else observation.status
+        for tool in observation.tools:
+            if tool.exercised:
+                tool.exercised, tool.skip_reason = False, "answered, but the observation is not whole"
+
+
 def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, str]:
     severities = {m.severity for m in found}
     if "high" in severities:
@@ -201,8 +244,8 @@ def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, st
         return "incomplete", "Incomplete: the server could not be observed, so behaviour is unknown."
     if "medium" in severities:
         return "review", "Review before installing: what it did differs from what it claims."
-    if observation.status == "partial":
-        return "incomplete", "Incomplete: observation stopped early; review the gaps below."
+    if observation.missing:
+        return "incomplete", "Incomplete: something could not be observed; see what is missing below."
     if observation.mode == "outside":
         return (
             "no_mismatches_observed",
@@ -214,19 +257,35 @@ def decide(observation: Observation, found: list[Mismatch]) -> tuple[Verdict, st
     )
 
 
-def server_key(resolution: Resolution) -> str:
-    base = resolution.server_name or (resolution.package.identifier if resolution.package else "") or "server"
-    key = _KEY.sub("-", base.rsplit("/", 1)[-1]).strip("-")
-    return key or "server"
+_RULE_NAME = re.compile(r"[A-Za-z0-9_-]+")
+_NO_RULE = "No rule suggested"
 
 
 def suggestions(
     resolution: Resolution, observation: Observation, found: list[Mismatch], command: list[str] | None
 ) -> list[Suggestion]:
-    key = server_key(resolution)
+    key = resolution.client_key
+    if observation.refused:
+        # What this command refused to contact is not suggested either.
+        resolution = resolution.model_copy(update={"remote": None})
     result = [_launch(resolution, key, command)]
+    if observation.missing:
+        body = "A rule needs a whole observation. Missing:\n" + "\n".join(observation.missing)
+        return [*result, Suggestion(title=_NO_RULE, format="text", body=body)]
+    # Another name could be a pattern, as * is, stand for a second tool (a client can turn a.b into a_b),
+    # or match nothing, as a hidden one does.
+    plain: list[ToolSummary] = []
+    odd: list[str] = []
+    for tool in observation.tools:
+        if _RULE_NAME.fullmatch(tool.name):
+            plain.append(tool)
+        else:
+            odd.append(tool.name)
     if observation.tools:
-        result.append(_permissions(key, observation, found))
+        result.append(_permissions(key, observation, found, plain))
+    if odd:
+        body = "These tool names are not plain, so no permission covers them:\n" + "\n".join(odd)
+        result.append(Suggestion(title=_NO_RULE, format="text", body=body))
     result.append(_egress(resolution, observation))
     if observation.mode == "container":
         result.append(_filesystem(observation))
@@ -242,7 +301,7 @@ def _launch(resolution: Resolution, key: str, command: list[str] | None) -> Sugg
             entry = {"command": "npx", "args": ["-y", spec, *package.launch_arguments]}
         else:
             spec = f"{package.identifier}=={package.version}" if package.version else package.identifier
-            script = command[0].rsplit("/", 1)[-1] if command else None
+            script = shown_name("command", command[0].rsplit("/", 1)[-1]) if command else None
             args = ["--from", spec, script] if script else [spec]
             entry = {"command": "uvx", "args": [*args, *package.launch_arguments]}
         if package.env:
@@ -262,30 +321,23 @@ def _launch(resolution: Resolution, key: str, command: list[str] | None) -> Sugg
     )
 
 
-def _permissions(key: str, observation: Observation, found: list[Mismatch]) -> Suggestion:
+def _permissions(
+    key: str, observation: Observation, found: list[Mismatch], tools: list[ToolSummary]
+) -> Suggestion:
     flagged = {m.tool for m in found if m.tool and m.severity == "high"}
-    # allow needs a clean, completed, fully checked call; anything less stays under ask.
+    # allow needs a clean, successful call. That all of it was seen is settled before.
     clean = {
         phase.tool
         for phase in observation.phases
-        if phase.tool
-        and not (phase.file_changes or phase.network)
-        and phase.error is None
-        and phase.is_error is False
-        and phase.rewrites_checked
+        if phase.tool and not (phase.file_changes or phase.network) and phase.is_error is False
     }
     effects = {phase.tool for phase in observation.phases if phase.tool} - clean
     allow, ask, deny = [], [], []
-    for tool in observation.tools:
+    for tool in tools:
         rule = f"mcp__{key}__{tool.name}"
         if tool.name in flagged or tool.destructive_hint is True or tool.injection:
             deny.append(rule)
-        elif (
-            observation.status == "complete"
-            and tool.read_only_hint is True
-            and tool.name in clean
-            and tool.name not in effects
-        ):
+        elif tool.read_only_hint is True and tool.name in clean and tool.name not in effects:
             allow.append(rule)
         else:
             ask.append(rule)
@@ -304,8 +356,11 @@ def _egress(resolution: Resolution, observation: Observation) -> Suggestion:
     lines: list[str] = []
     if observation.mode == "outside" and resolution.remote is not None:
         parts = urlsplit(resolution.remote.url)
-        port = parts.port or (443 if parts.scheme == "https" else 80)
-        lines.append(f"allow {parts.hostname}:{port}  # the remote endpoint itself")
+        try:
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+            lines.append(f"allow {parts.hostname}:{port}  # the remote endpoint itself")
+        except ValueError:
+            lines.append("# The address of the remote endpoint is hidden.")
         lines.append("# Server-side egress cannot be seen from outside.")
     else:
         seen: dict[str, list[str]] = {}
@@ -355,31 +410,42 @@ def _schema_hash(schema: object) -> str:
     return sha256(json.dumps(schema, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
+def _digest(text: str) -> str:
+    return sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+_PINNED_APART = {"name", "description", "input_schema", "annotations"}
+
+
 def build_pin(resolution: Resolution, observation: Observation, tools: list[ToolInfo]) -> TrustPin:
+    resolution, observation = cleaned(resolution), cleaned(observation)
+    summaries = {tool.name: shown_name("tool", tool.name) for tool in tools}
     pinned = [
         PinnedTool(
-            name=tool.name,
-            description=redact_text(tool.description or "") or None,
-            description_sha256=sha256((tool.description or "").encode()).hexdigest(),
+            name=summaries[tool.name],
+            name_sha256=_digest(tool.name),
+            description=(shown(tool.description or "") if summaries[tool.name] == tool.name else "") or None,
+            description_sha256=_digest(tool.description or ""),
             input_schema_sha256=_schema_hash(tool.input_schema or {}),
+            other_sha256=_schema_hash([hints.title, tool.model_dump(mode="json", exclude=_PINNED_APART)]),
             annotations={
-                "readOnlyHint": tool.annotations.read_only_hint if tool.annotations else None,
-                "destructiveHint": tool.annotations.destructive_hint if tool.annotations else None,
-                "openWorldHint": tool.annotations.open_world_hint if tool.annotations else None,
+                "readOnlyHint": hints.read_only_hint,
+                "destructiveHint": hints.destructive_hint,
+                "idempotentHint": hints.idempotent_hint,
+                "openWorldHint": hints.open_world_hint,
             },
         )
         for tool in sorted(tools, key=lambda t: t.name)
+        for hints in [tool.annotations or ToolAnnotations()]
     ]
     surface = sha256(
-        json.dumps(
-            [[t.name, t.description_sha256, t.input_schema_sha256, t.annotations] for t in pinned],
-            sort_keys=True,
-        ).encode()
+        json.dumps([t.model_dump(exclude={"name", "description"}) for t in pinned], sort_keys=True).encode()
     ).hexdigest()
     package = resolution.package
     return TrustPin(
         created_at=utc_now(),
         target=resolution.input,
+        target_sha256=resolution.target_sha256,
         server_name=resolution.server_name,
         package=f"{package.registry_type}:{package.identifier}" if package else None,
         version=package.version if package else resolution.server_version,
@@ -389,40 +455,42 @@ def build_pin(resolution: Resolution, observation: Observation, tools: list[Tool
     )
 
 
+def _by_name(tools: dict[str, PinnedTool], digests: Set[str]) -> list[PinnedTool]:
+    return sorted((tools[digest] for digest in digests), key=lambda tool: tool.name)
+
+
 def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
     """Drift between an earlier pin and this run's surface."""
-    before_id = previous.server_name or previous.package
-    after_id = current.server_name or current.package
-    if before_id != after_id:
+    if previous.target_sha256 != current.target_sha256:
         return [
             Mismatch(
                 severity="info",
                 rule="TBC-PIN-OTHER-SERVER",
-                summary=f"The --pin file is for {before_id or 'an unnamed server'}, "
-                f"not {after_id or 'this one'}; drift was not compared.",
+                summary="The --pin file is for another target; drift was not compared.",
             )
         ]
     if previous.surface_sha256 == current.surface_sha256:
         return []
-    before = {t.name: t for t in previous.tools}
-    after = {t.name: t for t in current.tools}
+    before = {t.name_sha256: t for t in previous.tools}
+    after = {t.name_sha256: t for t in current.tools}
     found: list[Mismatch] = []
-    for name in sorted(after.keys() - before.keys()):
+    for tool in _by_name(after, after.keys() - before.keys()):
         found.append(
-            Mismatch(severity="medium", rule="TBC-DRIFT", tool=name, summary="Tool added since the pin.")
+            Mismatch(severity="medium", rule="TBC-DRIFT", tool=tool.name, summary="Tool added since the pin.")
         )
-    for name in sorted(before.keys() - after.keys()):
+    for tool in _by_name(before, before.keys() - after.keys()):
         found.append(
-            Mismatch(severity="low", rule="TBC-DRIFT", tool=name, summary="Tool removed since the pin.")
+            Mismatch(severity="low", rule="TBC-DRIFT", tool=tool.name, summary="Tool removed since the pin.")
         )
-    for name in sorted(before.keys() & after.keys()):
-        old, new = before[name], after[name]
+    for new in _by_name(after, before.keys() & after.keys()):
+        old = before[new.name_sha256]
         changed = [
             label
             for label, differs in (
                 ("description", old.description_sha256 != new.description_sha256),
                 ("input schema", old.input_schema_sha256 != new.input_schema_sha256),
                 ("annotations", old.annotations != new.annotations),
+                ("title, output schema or other fields", old.other_sha256 != new.other_sha256),
             )
             if differs
         ]
@@ -431,7 +499,7 @@ def compare_pin(previous: TrustPin, current: TrustPin) -> list[Mismatch]:
                 Mismatch(
                     severity="medium",
                     rule="TBC-DRIFT",
-                    tool=name,
+                    tool=new.name,
                     summary=f"{', '.join(changed).capitalize()} changed since the pin.",
                 )
             )
@@ -444,8 +512,18 @@ def build_card(
     drift: list[Mismatch],
     command: list[str] | None,
 ) -> VerdictCard:
-    found = mismatches(resolution, observation, drift)
+    # Every text below is derived from these copies. An earlier pin is a file, so it is cleaned too.
+    published = resolution.package
+    resolution, observation = cleaned(resolution), cleaned(observation)
+    if published is not None and (package := resolution.package) is not None:
+        # A list is judged as a whole: a flag can say that the next argument is private.
+        package.arguments = shown_arguments(published.arguments, SYNTHETIC_VALUE)
+        package.launch_arguments = shown_arguments(published.launch_arguments, LAUNCH_PLACEHOLDER)
+    settle(observation)
+    found = mismatches(resolution, observation, [cleaned(entry) for entry in drift])
     verdict, headline = decide(observation, found)
+    if verdict == "incomplete" and any(check.id == "metadata.unusable" for check in resolution.checks):
+        headline = "Incomplete: a registry lookup gave nothing usable, so nothing was installed or contacted."
     return VerdictCard(
         generated_at=utc_now(),
         mcp_audit_version=__version__,
