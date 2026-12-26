@@ -597,7 +597,9 @@ def test_workflow_contract_and_ordered_upload_failure_gates() -> None:
     assert inputs["commit"]["required"] and inputs["version"]["required"]
     assert inputs["dry_run"]["default"] is True
     jobs = workflow["jobs"]
-    assert jobs["build"]["if"] == jobs["consumer-smoke"]["if"] == "${{ !inputs.resume }}"
+    fresh_only = {jobs[name]["if"] for name in ("authorize-release", "release-tests", "consumer-smoke")}
+    assert fresh_only == {"${{ !inputs.resume }}"}
+    assert jobs["build"]["if"] == "${{ !inputs.resume && needs.release-tests.result == 'success' }}"
     assert jobs["resume"]["if"] == "${{ inputs.resume }}"
     assert "id-token" not in jobs["resume"].get("permissions", {})
     resume_steps = jobs["resume"]["steps"]

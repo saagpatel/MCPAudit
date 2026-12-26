@@ -259,10 +259,13 @@ end without publication authority.
 2. From the `main` branch, manually dispatch `Publish to PyPI` with the exact
    `commit` and `version`, leaving the default `dry_run: true`. A feature-branch
    dispatch, a 2.x version, or recovery inputs without `resume` fail before the
-   build. A typed confirmation is not authorization. The build job reads back
-   the live environment protections and rechecks the commit/main binding,
-   absent tag, release-state gate, distribution contract, advisories, lockfile,
-   tests, style, types and clean build provenance, then builds all workspace
+   build. A typed confirmation is not authorization. The first job reads back
+   the live environment protections and checks the commit/main binding, absent
+   tag, release-state gate and distribution contract. Then four read-only jobs
+   run the whole test suite of the approved commit, each one part of it. The
+   build job starts only when all four passed. It repeats the first check and
+   fails unless every test ran exactly once. Then it checks advisories,
+   lockfile, style, types and clean build provenance, and builds all workspace
    packages.
 3. Review the build job's `release-manifest.json` and the `manifest SHA-256`
    it logs. The manifest binds exactly six version-derived filenames (a wheel

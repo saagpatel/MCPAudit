@@ -3,6 +3,9 @@
 
 select PART PARTS          print the test files of one part
 verify PARTS RESULTS_DIR   compare the parts' JUnit files with what pytest collects now
+
+Both take --release for the set that a plain `pytest` runs, which the publish workflow uses: it has no
+PostgreSQL test, and the connector tests belong to the first part's session.
 """
 
 from __future__ import annotations
@@ -68,9 +71,14 @@ def unit_files(root: Path) -> list[str]:
     return sorted({path.relative_to(root).as_posix() for path in found} - {CONNECTOR})
 
 
-def collected() -> Counter[Case]:
+def first_part_extra(release: bool) -> str:
+    return CONNECTOR if release else POSTGRES
+
+
+def collected(release: bool = False) -> Counter[Case]:
     """Every test case that pytest finds now."""
-    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "tests/", POSTGRES]
+    paths = [] if release else ["tests/", POSTGRES]
+    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", *paths]
     output = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True).stdout
     # The list of node IDs ends at the first empty line; a warning or the total follows it.
     return Counter(junit_case(line) for line in output.partition("\n\n")[0].splitlines())
@@ -103,8 +111,8 @@ def problems(expected: Counter[Case], reports: dict[int, Counter[Case]], parts: 
     return found if expected else [*found, "pytest collected no tests"]
 
 
-def verify(parts: int, results: Path) -> int:
-    expected = collected()
+def verify(parts: int, results: Path, release: bool = False) -> int:
+    expected = collected(release)
     reports: dict[int, Counter[Case]] = {}
     for report in results.glob("*/part-*-*.xml"):
         reports.setdefault(int(report.name.split("-")[1]), Counter()).update(executed(report))
@@ -116,13 +124,14 @@ def verify(parts: int, results: Path) -> int:
 
 
 def main(arguments: list[str]) -> int:
-    match arguments:
+    release = arguments[-1:] == ["--release"]
+    match arguments[:-1] if release else arguments:
         case ["select", part, parts] if 1 <= int(part) <= int(parts):
             chosen = split(unit_files(ROOT), int(parts))[int(part) - 1]
-            print("\n".join([*chosen, POSTGRES] if part == "1" else chosen))
+            print("\n".join([*chosen, first_part_extra(release)] if part == "1" else chosen))
             return 0
         case ["verify", parts, results]:
-            return verify(int(parts), Path(results))
+            return verify(int(parts), Path(results), release)
     print(__doc__, file=sys.stderr)
     return 2
 
