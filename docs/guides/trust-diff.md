@@ -17,8 +17,9 @@
 > - File reads are not recorded. Delayed or conditional behaviour may not show up
 >   in one short session.
 > - A server that needs an account or real keys is not run. It gets a grey row
->   with the reason. Whether a server needs keys is known only when its registry
->   entry declares them.
+>   with the reason. Whether it needs them is known only from the settings that its
+>   registry entry declares, and their names. A secret that is passed as an argument is
+>   not noticed; such a server runs with a made-up value.
 > - Remote servers are out of scope. A registry entry that is only a remote server is
 >   not contacted; it gets a grey row.
 > - Prompts, resources and tool results are not compared.
@@ -62,7 +63,8 @@ under **Needs review**. They are not a verdict. Look at them yourself.
 
 Files written to `--out` (default `./mcp-audit-trust-diff`): `diff.json`,
 `diff.html` and every run card, such as `01-NAME-old-1.json`. An earlier `diff.json` and
-`diff.html` in that folder are removed when a run starts; other earlier cards stay.
+`diff.html` in that folder are removed when a run starts; other earlier cards stay,
+unless a new one has the same name.
 
 A run in which something could not be observed is never compared: the page says "Not
 compared" with the reasons that `trust` gives. That includes a call without a usable
@@ -73,4 +75,6 @@ Exit codes: 0 nothing new and everything compared, 1 changes or needs-review lin
 3 no change was seen but something was not compared (a run that was not whole, no working tool
 call, a server that was not run, or no container app). A list that mixes a clean
 server with a server that was not run exits 3, so a clean exit never hides a gap.
-130 means stopped with Ctrl-C.
+It is also 3
+when a file could not be written. 2 means that an argument or the output folder was
+refused, 130 that it was stopped with Ctrl-C.

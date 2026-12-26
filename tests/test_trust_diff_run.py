@@ -81,11 +81,18 @@ async def _same(raw: str, resolver: object, options: object) -> TrustResult:
 
 
 def test_needs_account_by_flag_or_name() -> None:
-    names = ["API_TOKEN", "DATABASE_URL", "SLACK_WEBHOOK_URL", "GITHUB_PAT", "DATA_DIR"]
+    names = ["API_TOKEN", "DATABASE_URL", "SLACK_WEBHOOK_URL", "GITHUB_PAT", "DB_PASS", "DATA_DIR"]
     env = [EnvVar(name=name, required=True) for name in names]
     env += [EnvVar(name="OPTIONAL_KEY"), EnvVar(name="PLAIN", required=True, secret=True)]
     package = PackageRef(registry_type="npm", identifier="x", env=env)
-    assert needs_account(package) == ["API_TOKEN", "DATABASE_URL", "GITHUB_PAT", "PLAIN", "SLACK_WEBHOOK_URL"]
+    assert needs_account(package) == [
+        "API_TOKEN",
+        "DATABASE_URL",
+        "DB_PASS",
+        "GITHUB_PAT",
+        "PLAIN",
+        "SLACK_WEBHOOK_URL",
+    ]
 
 
 @pytest.mark.parametrize(("changed", "code"), [(True, 1), (False, 3)])
