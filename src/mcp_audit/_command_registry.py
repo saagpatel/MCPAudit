@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping
 from copy import copy
 from dataclasses import dataclass
+from functools import partial
 from importlib import import_module
 from types import ModuleType
 from typing import Any
@@ -22,6 +24,26 @@ PROOF_INSTALL_NOTICE = (
     "For proof-before-action on PATH, install Proof directly with: "
     "uv tool install mcp-audits-proof (a uv tool extra does not expose its scripts)."
 )
+
+
+# They read configs of the home and the working directory and may write a report over a file.
+# trust isn't offered yet; it hides the home's path and writes below the working directory.
+_NEED_BOTH_PLACES = {"check", "checkup", "inspect", "scan", "trust", "watch"}
+
+
+def _lost_place() -> str | None:
+    """What to say if the home or the working directory cannot be worked out."""
+    if os.environ.get("HOME") == "" or not os.path.isabs(os.path.expanduser("~")):  # "" becomes "/"
+        return "The home directory cannot be worked out. Set HOME to your home directory and run this again."
+    try:
+        os.getcwd()
+    except OSError:
+        return "The working directory cannot be read or is gone. Change to another one and run this again."
+    return None
+
+
+def _refuse(message: str, **_: object) -> None:
+    raise click.ClickException(message)
 
 
 def _import_command_module(module: str) -> ModuleType:
@@ -83,18 +105,26 @@ class LazyGroup(click.Group):
         spec = self.registry.get(cmd_name)
         if spec is None:
             return None
+        lost = _lost_place() if self.registry is COMMANDS and cmd_name in _NEED_BOTH_PLACES else None
         if isinstance(spec, NamespaceSpec):
             if spec.implementation is None:
                 return LazyGroup(name=cmd_name, help=spec.help, registry=spec.children)
             command = spec.implementation
         else:
-            command = getattr(_import_command_module(spec.module), spec.attribute)
+            try:
+                command = getattr(_import_command_module(spec.module), spec.attribute)
+            except RuntimeError as exc:
+                if message := _lost_place():  # the import already asks for the home
+                    raise click.ClickException(message) from exc
+                raise
         if not isinstance(command, click.Command):
             raise TypeError(f"registry entry {cmd_name!r} is not a Click command")
         # Aliases must not mutate the canonical implementation's metadata.
         command = copy(command)
         command.name = cmd_name
         command.hidden = spec.hidden
+        if lost:  # its help still works
+            command.callback = partial(_refuse, lost)
         return command
 
     def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:

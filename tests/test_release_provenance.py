@@ -48,6 +48,14 @@ def test_predicate_records_source_and_controls_separately() -> None:
     assert run["byproducts"] == [{"name": "release-manifest.json", "digest": {"sha256": "a" * 64}}]
 
 
+def test_a_first_run_names_itself_as_the_build() -> None:
+    predicate = provenance.build_predicate({**ENV, "RESUME": "false", "BUILD_RUN_ID": ENV["GITHUB_RUN_ID"]})
+    definition = predicate["buildDefinition"]
+    assert isinstance(definition, dict)
+    assert definition["externalParameters"]["inputs"]["resume"] is False
+    assert definition["internalParameters"]["build_run"].endswith("/actions/runs/200")
+
+
 @pytest.mark.parametrize("controls", [CONTROLS, SIGNING], ids=["resume", "first-run"])
 def test_the_signing_run_comes_first_as_the_attestation_api_requires(controls: str) -> None:
     """GitHub compares the first dependency with the certificate: the run's own ref and commit."""
