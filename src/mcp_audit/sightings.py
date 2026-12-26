@@ -1,4 +1,4 @@
-"""Sightings: servers seen in the process table.
+"""Sightings: servers seen by `claude mcp list` or in the process table.
 
 A sighting is a fact to list, never a launch config. It holds a name, where it
 was seen and, for a process, whether a known client started it. Command lines
@@ -25,6 +25,8 @@ from pydantic import BaseModel, ConfigDict
 
 from mcp_audit.redaction import redact_text
 
+Transport = Literal["stdio", "http", "sse", "ws", "unknown"]
+
 MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 MAX_SIGHTINGS = 500
 MAX_NAME_CHARS = 200
@@ -32,18 +34,21 @@ _TIMEOUT_SECONDS = 30.0
 
 
 class Sighting(BaseModel):
-    """One server seen at runtime. List only."""
+    """One server seen at runtime or in Claude Code's own list. List only."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str
-    origin: Literal["process"]
+    origin: Literal["claude_cli", "process"]
+    transport: Transport = "unknown"
     host_managed: Literal[True] | None = None  # a known MCP client started it; None if that is not known
+    enabled: Literal[False] | None = None  # Claude Code lists it as disabled
 
 
 @dataclass
 class SightingResult:
     sightings: list[Sighting] = field(default_factory=list)
+    claude_ran: bool = False
     unnamed_processes: int = 0  # they mention MCP in their command line and could not be identified
     folded_processes: int = 0  # part of a listed launcher, but with another name
     errors: list[str] = field(default_factory=list)
@@ -55,6 +60,7 @@ class ProgramOutput:
     text: str
     timed_out: bool = False
     cut: bool = False  # it printed more than the limit
+    started: bool = True
 
 
 Runner = Callable[[], ProgramOutput]
@@ -78,7 +84,7 @@ def _stop_group(proc: subprocess.Popen[bytes]) -> None:
 def run_program(argv: list[str], cwd: str | None = None) -> ProgramOutput:
     """Run a program for at most the time limit and read at most the size limit."""
     if os.name != "posix":
-        return ProgramOutput(1, "")
+        return ProgramOutput(1, "", started=False)
     # Colors would stand between the text and its marks.
     env = {key: value for key, value in os.environ.items() if key != "FORCE_COLOR"} | {"NO_COLOR": "1"}
     try:
@@ -92,7 +98,7 @@ def run_program(argv: list[str], cwd: str | None = None) -> ProgramOutput:
             start_new_session=True,
         )
     except OSError as exc:
-        return ProgramOutput(127 if isinstance(exc, FileNotFoundError) else 1, "")
+        return ProgramOutput(127 if isinstance(exc, FileNotFoundError) else 1, "", started=False)
     assert proc.stdout is not None
     data = bytearray()
     deadline = time.monotonic() + _TIMEOUT_SECONDS
@@ -338,11 +344,14 @@ def _run_ps() -> ProgramOutput:
 
 def collect_sightings(
     *,
+    from_claude_cli: bool = False,
     running: bool = False,
+    claude_runner: Runner | None = None,
     ps_runner: Runner | None = None,
 ) -> SightingResult:
     """Run only the sources asked for. Errors are fixed text and counts, never program output."""
     result = SightingResult()
+    # The process table comes first, so servers that `claude mcp list` starts are not in it.
     if running:
         output = (ps_runner or _run_ps)()
         try:
@@ -352,6 +361,17 @@ def collect_sightings(
         else:
             result.unnamed_processes, result.folded_processes = seen.unnamed, seen.folded
             _record(result, "process listing", output, seen.named, seen.unread)
+    if from_claude_cli:
+        from mcp_audit.claude_list import parse_claude_mcp_list, run_claude_mcp_list
+
+        output = (claude_runner or run_claude_mcp_list)()
+        result.claude_ran = output.started
+        try:
+            found, unread = parse_claude_mcp_list(output.text)
+        except ValueError:
+            _record(result, "claude mcp list", output, [], None)
+        else:
+            _record(result, "claude mcp list", output, found, unread)
     return result
 
 
@@ -367,6 +387,8 @@ def _record(
         )
     elif output.cut:
         notes.append(f"printed more than {MAX_OUTPUT_BYTES} bytes and was stopped; the rest was not read")
+    elif output.code == 127:
+        notes.append("program not found; nothing was listed")
     elif output.code != 0:
         notes.append(f"failed (exit status {output.code}); its list may be missing or incomplete")
     elif unread is None:

@@ -115,6 +115,12 @@ def _source_options(command: Callable[P, T]) -> Callable[P, T]:
             help="Limit discovery to this client; repeat to select more than one.",
         ),
         click.option(
+            "--from-claude-cli",
+            is_flag=True,
+            help="Also list servers from `claude mcp list`. Runs that program, which may start and "
+            "contact servers of Claude Code. What it finds is listed only.",
+        ),
+        click.option(
             "--running",
             is_flag=True,
             help="Also list running processes that mention MCP (runs ps). Prints a name or a count, never "
@@ -222,10 +228,11 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
     return command
 
 
-def _seen(result: SightingResult, running: bool) -> SeenServers | None:
-    if not running:
+def _seen(result: SightingResult, from_claude_cli: bool, running: bool) -> SeenServers | None:
+    if not (from_claude_cli or running):
         return None
     return SeenServers(
+        from_claude_cli=result.claude_ran,
         running=running,
         named_servers=len(result.sightings),
         unnamed_processes=result.unnamed_processes,
@@ -239,7 +246,8 @@ def _print_sightings(out: Console, result: SightingResult, seen: SeenServers | N
     for item, count in Counter(result.sightings).items():
         notes = f" | {count} times" if count > 1 else ""
         notes += " | started by a known client" if item.host_managed else ""
-        out.print(terminal_safe(f"seen ({item.origin}): {item.name}{notes}"))
+        notes += " | disabled" if item.enabled is False else ""
+        out.print(terminal_safe(f"seen ({item.origin}): {item.name} | {item.transport}{notes}"))
     for note in seen.notes if seen else ():
         out.print(terminal_safe(note))
 
@@ -315,6 +323,7 @@ def check(
     include_discovered: bool,
     project: Path | None,
     clients: tuple[ClientType, ...],
+    from_claude_cli: bool,
     running: bool,
     details: bool,
     connect: bool,
@@ -377,6 +386,11 @@ def check(
         raise click.UsageError("--connect-project-configs requires --connect or --connect-all.")
     if connect_sources and not connecting:
         raise click.UsageError("--connect-sources requires --connect or --connect-all.")
+    if connect and (from_claude_cli or running):
+        raise click.UsageError(
+            "--connect reviews one server; --from-claude-cli and --running list every server. Run "
+            "mcp-audit inspect with them instead."
+        )
     if skip_connect and connecting:
         raise click.UsageError("--skip-connect cannot be combined with --connect or --connect-all.")
     if scan_compatible_sources and (
@@ -464,7 +478,7 @@ def check(
         sources = review_sources(
             config, include_discovered, project, clients, scan_compatible=scan_compatible_sources
         )
-        sightings = collect_sightings(running=running)
+        sightings = collect_sightings(from_claude_cli=from_claude_cli, running=running)
         previous_report = load_previous(previous)
         policy_config = None
         if policy:
@@ -522,7 +536,7 @@ def check(
             inputs.append(previous)
         _validate_destinations(outputs, inputs, scanned=False)
         servers = sources.servers
-        seen = _seen(sightings, running)
+        seen = _seen(sightings, from_claude_cli, running)
         _print_sightings(out, sightings, seen)
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
@@ -730,6 +744,7 @@ def checkup(
     include_discovered: bool,
     project: Path | None,
     clients: tuple[ClientType, ...],
+    from_claude_cli: bool,
     running: bool,
     details: bool,
     card: Path,
@@ -748,6 +763,7 @@ def checkup(
         include_discovered=include_discovered,
         project=project,
         clients=clients,
+        from_claude_cli=from_claude_cli,
         running=running,
         details=details,
         card=card,
@@ -772,6 +788,7 @@ def inspect(
     include_discovered: bool,
     project: Path | None,
     clients: tuple[ClientType, ...],
+    from_claude_cli: bool,
     running: bool,
     details: bool,
     json_stdout: bool,
@@ -780,7 +797,7 @@ def inspect(
     """List server identities, sources and discovery coverage without connecting."""
     try:
         sources = review_sources(config, include_discovered, project, clients)
-        sightings = collect_sightings(running=running)
+        sightings = collect_sightings(from_claude_cli=from_claude_cli, running=running)
     except (OSError, ValueError) as exc:
         raise _recovery_error(
             one_line_error(exc, config),
@@ -811,7 +828,7 @@ def inspect(
                     "folded_processes": sightings.folded_processes,
                     "sighting_errors": sightings.errors,
                 }
-                if running
+                if from_claude_cli or running
                 else {}
             ),
         },
@@ -867,7 +884,7 @@ def inspect(
                     f"{', '.join(server.env_keys + server.headers_keys) or 'none'}"
                 )
             )
-    _print_sightings(out, sightings, _seen(sightings, running))
+    _print_sightings(out, sightings, _seen(sightings, from_claude_cli, running))
     _print_sources(out, sources.paths)
 
 
