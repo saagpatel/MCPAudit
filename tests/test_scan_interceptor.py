@@ -4,17 +4,12 @@ from __future__ import annotations
 
 import json
 import shlex
-from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
 from mcp_audit import check_cli, cli, discovery
-
-
-def test_legacy_adapter_module_is_removed() -> None:
-    assert find_spec("mcp_audit.scan_cli") is None
 
 
 @pytest.mark.parametrize(

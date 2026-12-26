@@ -18,6 +18,7 @@ from rich.console import Console
 from mcp_audit.discovery import ConfigParseError, discover_all_configs
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import AuditReport, ScanWarning, ServerConfig
+from mcp_audit.redaction import one_line_error, report_path
 from mcp_audit.report import error_console as _error_console
 from mcp_audit.terminal_text import TerminalSafeLogFilter, terminal_safe
 
@@ -42,24 +43,27 @@ _MCP_AUDIT_SERVER_ENTRY: dict[str, Any] = {
 
 def _install_to_config(config_path: Path, server_name: str = "mcp-audit") -> bool:
     """Add mcp-audit server entry to a JSON config file. Returns True on success."""
+    shown = report_path(config_path)
     if not config_path.exists():
-        _console.print(terminal_safe(f"Config file not found: {config_path}"), style="yellow")
+        _console.print(terminal_safe(f"Config file not found: {shown}"), style="yellow")
         return False
 
     try:
         target_path = config_path.resolve(strict=True)
         raw: Any = json.loads(target_path.read_text())
     except (json.JSONDecodeError, OSError) as exc:
-        _error_console.print(terminal_safe(f"Could not read {config_path}: {exc}"), style="red")
+        _error_console.print(
+            terminal_safe(f"Could not read {shown}: {one_line_error(exc, config_path)}"), style="red"
+        )
         return False
 
     if not isinstance(raw, dict):
-        _error_console.print(terminal_safe(f"Unexpected config format in {config_path}"), style="red")
+        _error_console.print(terminal_safe(f"Unexpected config format in {shown}"), style="red")
         return False
 
     mcp_servers: dict[str, Any] = raw.setdefault("mcpServers", {})
     if server_name in mcp_servers:
-        _console.print(terminal_safe(f"{server_name} already registered in {config_path}"), style="yellow")
+        _console.print(terminal_safe(f"{server_name} already registered in {shown}"), style="yellow")
         return True
 
     mcp_servers[server_name] = _MCP_AUDIT_SERVER_ENTRY
@@ -74,10 +78,12 @@ def _install_to_config(config_path: Path, server_name: str = "mcp-audit") -> boo
             os.fsync(handle.fileno())
         temporary_path.chmod(mode)
         os.replace(temporary_path, target_path)
-        _console.print(terminal_safe(f"Registered {server_name} in {config_path}"), style="green")
+        _console.print(terminal_safe(f"Registered {server_name} in {shown}"), style="green")
         return True
     except OSError as exc:
-        _error_console.print(terminal_safe(f"Could not write {config_path}: {exc}"), style="red")
+        _error_console.print(
+            terminal_safe(f"Could not write {shown}: {one_line_error(exc, config_path)}"), style="red"
+        )
         return False
     finally:
         if temporary_path is not None:

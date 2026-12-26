@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-25
+
+In MCPAudit 4.1.0 `pin`, `check` and `watch` say so when they cannot do what was asked, instead
+of going on with less. Some commands that ended with 0 on 4.0.0 can therefore end with 1 or 2 now. Report fields
+and `schema_version` do not change.
+
+### Upgrade notes
+
+- **`pin` exits 1 while a client config cannot be read in full**, connects to no server and
+  changes no pin. This covers `pin`, `--server`, `--refresh`, `--stale` and `--clear-stale`,
+  with and without `--apply`. In 4.0.0 they went on with the configs they could read. The
+  message names each config and what is wrong: broken JSON, an empty file,
+  a key repeated in or on the way to a server map, a locked folder or a file in its place, a dead link.
+  `--clear`, `--status` and the key commands still work.
+- **`check` can newly exit 2 under `fail_on.config_health`**: a config behind a link that
+  leads nowhere is now a finding, and so are, with `--scan-compatible-sources`, two
+  different entries of one name in one VS Code file. `pin` and `check_server` refuse it.
+- **`pin --clear NAME` exits 1 if no pin matches**; it printed "Removed" and exited 0.
+- `pin --stale` and `--clear-stale` print each name complete, in quotes and on a line of its
+  own instead of in a table, with the command that clears it, unless the name cannot be shown
+  on one line. `--json` keeps its fields. A login in the path of the pin file is not shown.
+- `pin` with an empty `--config`, `--server`, `--clear` or `--refresh`, such as from an unset
+  shell variable, exits 2; it counted as not given.
+
 ### Changed
 
 - `watch` and `check` refuse more report destinations, with exit code 2: a place where a
@@ -21,20 +45,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Once it runs, `watch` no longer ends when a config, a report file or a report destination
   cannot be used. It says so in one line, leaves that report out and tries again at the next
   config change. A script that waits for `watch` to exit needs another signal.
+- `check`, `checkup`, `inspect` and `watch` say in one sentence what is missing if the home
+  or the working directory cannot be worked out, and exit 1. With an empty `HOME`, which
+  meant `/`, a report could be written over a client config, and `pin --clear-stale --apply`
+  took every pin for stale; `pin` stops as well unless `--config-only` is given. `check`
+  needs the home even with `--config-only`, to protect the client configs in it. If no home
+  can be found at all, `pin` cannot start either, `--config-only` included.
 
 ### Fixed
 
+- The known limit of 4.0.0 is gone: `pin --clear-stale --apply` deletes nothing while a
+  config cannot be read, one behind a link to a disk that isn't connected included. It
+  also keeps the baseline of a rejected entry. A missing config still cannot be noticed.
+- Discovery and `check` report a config that cannot be read once and in the same words,
+  such as `unreadable config file: PermissionError`. Plain `check` said `unreadable config`.
+- In a discovered config, a server map that is `null`, a Cursor or VS Code file with only
+  comments and an empty VS Code `settings.json` count as no servers.
+- `pin --clear-stale --apply` leaves a pin that changes while that command runs. It makes its
+  own list: an earlier run without `--apply` is not compared. This needs file locking, which
+  is not there on Windows.
+- `check --project` run from the home directory reads `~/.vscode/mcp.json` too.
 - `watch` notices configs that are replaced, removed, added or restored while it runs.
 - `watch` writes the JSON and the SARIF report independently and names each one that failed.
 - An unusable override file, a server command such as `~unknown-user/x` and a server name with
   half a character give a message or a finding instead of a traceback.
-- Error and written-file messages of `check`, `inspect` and `watch` no longer show a login in a
-  `--config` or report path that names no existing file. Neither do the change lines of `watch`
-  or config pointers into a Claude Code project. An existing config can still appear by its full
-  name.
+- A login in a folder name, such as `user:password@host`, is no longer shown when a config or
+  project below it is named: not in messages, `inspect`, any report format, `watch` or the
+  answers of `serve`. Reports shorten only that folder name, to `<redacted>@host`, unless the
+  path holds another secret as well; then only the folders before it are shown. Messages about
+  a `--config` or report path can hide more of it. Paths without a login stay as they were in
+  reports. The SARIF fingerprint of a config-health result changes once for such a config.
 - `check --html` and `--card` leave an existing report intact if the new one cannot be encoded.
 - Servers of the same name in one config keep separate review actions and `watch` change lines.
-- A client folder that is a link to itself or to a place below a file no longer stops reports.
+- A client folder that is a link to itself or to a place below a file no longer stops `check` and
+  `watch` from writing reports.
+
+### Release boundary details
+
+Release status: approved
+Publication decision: GO
+
+Release metadata for all three distributions, the Registry descriptor, Action
+examples, pre-commit example, and `docs/release-state.json` identify 4.1.0.
+Until publication completes, those source references are proposed release
+identities rather than proof that any public artifact or Registry entry exists.
+To go back to 4.0.0, install `mcp-audits==4.0.0` and check the installed command
+with `mcp-audit --version`. If labs is in the same environment, install
+`mcp-audits[labs]==4.0.0` instead: each version of labs needs the core of its own
+version. `mcp-audits-proof` does not depend on the core. Leave it as it is, or
+install `mcp-audits-proof==4.0.0` where you installed it.
 
 ## [4.0.0] - 2026-12-25
 
@@ -3161,7 +3220,8 @@ real workstations; API surface may still shift before the `1.0.0` stable cut.
 - Risk score output with pass/warn/fail thresholds
 - `mcp-audit` CLI entry point
 
-[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v4.0.0...HEAD
+[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v4.1.0...HEAD
+[4.1.0]: https://github.com/saagpatel/MCPAudit/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/saagpatel/MCPAudit/compare/v3.0.0...v4.0.0
 [3.0.0]: https://github.com/saagpatel/MCPAudit/compare/v2.12.0...v3.0.0
 [2.12.0]: https://github.com/saagpatel/MCPAudit/compare/v2.11.0...v2.12.0
