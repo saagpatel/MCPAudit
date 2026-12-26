@@ -85,6 +85,13 @@ async def observe_container(
         "with install scripts and source builds "
         + ("enabled." if options.sandbox.allow_install_scripts else "disabled.")
     )
+    if package.registry_type == "local":
+        source = "with source builds enabled" if options.sandbox.allow_install_scripts else "from wheels only"
+        install = (
+            "Local folder: its dependencies were installed in a separate container with unrestricted network "
+            f"access, {source}. The filtered copy of the project goes in only after that and is never "
+            "mounted. The project itself is not built, and its lock file is not used."
+        )
     async with Sandbox(options.sandbox, partial(observation.proof.__setitem__, "clean-up")) as sandbox:
         observation.runtime = sandbox.runtime
         try:
@@ -136,7 +143,7 @@ async def observe_container(
         tools = await observe_stdio(
             params, sandbox.snapshot, options.plan, observation, attest, before_end, on_failure
         )
-        observation.limits[:0] = [install, *CONTAINER_LIMITS]
+        observation.limits[:0] = [install, *prepared.notes, *CONTAINER_LIMITS]
         # Each step on its own: what one can't read must not drop what the others see.
         trouble = [observation.proof.get("recording", "")]
         # If the session broke off or the server ended before it, nobody can say what the shutdown did.
@@ -194,7 +201,7 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
     command: list[str] | None = None
     if (
         package is not None
-        and package.registry_type in {"npm", "pypi"}
+        and package.registry_type in {"npm", "pypi", "local"}
         and package.transport in {None, "stdio"}
     ):
         observation, tools, command = await observe_container(package, options, resolution.checks)

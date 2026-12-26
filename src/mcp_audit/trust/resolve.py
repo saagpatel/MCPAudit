@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import re
 import urllib.error
 import urllib.request
@@ -82,7 +83,7 @@ class Target:
 
 
 def parse_target(raw: str) -> Target:
-    """Parse `registry:NAME[@V]`, `npm:PKG[@V]`, `pypi:PKG[==V]`, or an https:// URL.
+    """Parse `registry:NAME[@V]`, `npm:PKG[@V]`, `pypi:PKG[==V]`, `local:PATH`, or an https:// URL.
 
     Unprefixed values are accepted when unambiguous: URLs, `@scope/pkg` (npm),
     and reverse-DNS `namespace/name` (registry).
@@ -97,6 +98,10 @@ def parse_target(raw: str) -> Target:
     prefix, sep, rest = value.partition(":")
     if value.startswith(("https://", "http://")):
         return Target("url", checked_url(value))
+    if sep and prefix == "local":
+        if not rest.strip():
+            raise TargetError("local: needs a folder path, for example local:./my-server.")
+        return Target("local", rest.strip())
     if sep and prefix in {"registry", "npm", "pypi"}:
         kind, value = cast(TargetKind, prefix), rest
     elif value.startswith("@"):
@@ -106,7 +111,7 @@ def parse_target(raw: str) -> Target:
     else:
         raise TargetError(
             "Cannot tell what the target is. "
-            "Use registry:NAME, npm:PACKAGE, pypi:PACKAGE, or an https:// URL."
+            "Use registry:NAME, npm:PACKAGE, pypi:PACKAGE, local:PATH, or an https:// URL."
         )
     if kind == "registry":
         name, at, version = value.partition("@")
@@ -140,6 +145,8 @@ def canonical_name(target: Target) -> str:
     """One spelling per target. The version is left out: another one is what drift is about."""
     if target.kind == "url":
         return _normal_url(target.name) or target.name
+    if target.kind == "local":  # However it was typed, and from whichever folder.
+        return os.path.realpath(os.path.expanduser(target.name))
     return re.sub(r"[-_.]+", "-", target.name).lower() if target.kind == "pypi" else target.name
 
 
@@ -441,9 +448,38 @@ class Resolver:
                 self._check_package(resolution)
         elif target.kind in {"npm", "pypi"}:
             self._from_package(resolution, target)
+        elif target.kind == "local":
+            self._from_local(resolution, target.name)
         else:
             resolution.remote = RemoteRef(type="streamable-http", url=target.name)
             self._from_url(resolution, target.name)
+
+    # Local folder --------------------------------------------------------------
+
+    def _from_local(self, resolution: Resolution, raw: str) -> None:
+        from mcp_audit.trust.local import read_project, resolve_folder
+
+        folder = resolve_folder(raw)
+        project = read_project(folder)
+        resolution.input = f"local:{folder.name}"
+        resolution.server_name = project.name
+        resolution.server_version = project.version
+        resolution.description = _prose(project.description)
+        resolution.package = PackageRef(
+            registry_type="local",
+            identifier=project.name,
+            version=project.version,
+            transport="stdio",
+            local_path=str(folder),
+        )
+        resolution.checks.append(
+            Check(
+                id="local.copy",
+                status="info",
+                summary="Local folder: copied, never mounted. Secret-looking files, .git and .venv are "
+                "left out, and no registry or publisher claim is checked.",
+            )
+        )
 
     # Registry ------------------------------------------------------------------
 

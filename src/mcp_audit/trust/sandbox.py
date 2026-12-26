@@ -82,6 +82,16 @@ chown -R 10001:10001 /scratch
 chmod -R a+rX /srv
 node -e "$4" "$2"
 """
+# Only the dependency list is in the container while this runs, at /srv/requirements.txt.
+# The project copy goes in afterwards; the project itself is never built or installed.
+_LOCAL_INSTALL = r"""set -eu
+mkdir -p /scratch
+python -m venv /srv/venv
+/srv/venv/bin/pip install --disable-pip-version-check --no-input --quiet \
+  $1 -r /srv/requirements.txt >&2
+chown -R 10001:10001 /scratch
+chmod -R a+rX /srv
+"""
 _PYPI_INSTALL = r"""set -eu
 mkdir -p /scratch
 python -m venv /srv/venv
@@ -133,6 +143,7 @@ class Prepared:
     base_digest: str | None
     command: list[str]
     version: str | None
+    notes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -555,32 +566,21 @@ class Sandbox:
             return [f"any {kind} of this run"]
         return [f"{kind} {found.removeprefix('sha256:')[:12]}" for found in left]
 
-    def _refused(self, result: subprocess.CompletedProcess[bytes], name: str) -> None:
+    def _refused(self, result: subprocess.CompletedProcess[bytes], name: str, code: int = 125) -> None:
         """Say so if a name was taken. The client's sentence is only looked for, not shown."""
-        if result.returncode == 125 and b"is already in use by container" in result.stderr:
+        if result.returncode == code and b"is already in use by container" in result.stderr:
             raise SandboxError(f"There already is a container {name}, not of this run. It was left alone.")
 
-    async def prepare(self, package: PackageRef) -> Prepared:
-        """Install the package into a fresh container and commit it as the run image."""
-        from mcp_audit.trust.resolve import TargetError, is_exact_version, validate_package
+    async def _not_started(self, base: str, code: int) -> SandboxError:
+        found = await self.docker("image", "inspect", base, check=False)
+        return SandboxError(
+            f"The install container could not be started (exit code {code})."
+            if found.returncode == 0
+            else f"The base image {base} was not found and could not be pulled; nothing was installed."
+        )
 
-        try:
-            validate_package(package)
-        except TargetError as exc:
-            raise SandboxError(str(exc)) from None
-        if package.registry_type == "npm":
-            base, script, meta_program = self.config.node_image, _NPM_INSTALL, _NPM_META
-            spec = f"{package.identifier}@{package.version}" if package.version else package.identifier
-            blocker = "" if self.config.allow_install_scripts else "--ignore-scripts"
-        elif package.registry_type == "pypi":
-            base, script, meta_program = self.config.python_image, _PYPI_INSTALL, _PYPI_META
-            spec = f"{package.identifier}=={package.version}" if package.version else package.identifier
-            blocker = "" if self.config.allow_install_scripts else "--only-binary=:all:"
-        else:
-            raise SandboxError(f"{package.registry_type} packages are not supported in this milestone.")
-        self._started = True
-        result = await self.docker(
-            "run",
+    def _installer_flags(self) -> list[str]:
+        return [
             "--name",
             self.installer,
             *self.labels,
@@ -602,6 +602,32 @@ class Sandbox:
             "--cpus",
             "2",
             *_NO_PROXY_ENV,
+        ]
+
+    async def prepare(self, package: PackageRef) -> Prepared:
+        """Install the package into a fresh container and commit it as the run image."""
+        from mcp_audit.trust.resolve import TargetError, is_exact_version, validate_package
+
+        if package.registry_type == "local":
+            return await self._prepare_local(package)
+        try:
+            validate_package(package)
+        except TargetError as exc:
+            raise SandboxError(str(exc)) from None
+        if package.registry_type == "npm":
+            base, script, meta_program = self.config.node_image, _NPM_INSTALL, _NPM_META
+            spec = f"{package.identifier}@{package.version}" if package.version else package.identifier
+            blocker = "" if self.config.allow_install_scripts else "--ignore-scripts"
+        elif package.registry_type == "pypi":
+            base, script, meta_program = self.config.python_image, _PYPI_INSTALL, _PYPI_META
+            spec = f"{package.identifier}=={package.version}" if package.version else package.identifier
+            blocker = "" if self.config.allow_install_scripts else "--only-binary=:all:"
+        else:
+            raise SandboxError(f"{package.registry_type} packages are not supported in this milestone.")
+        self._started = True
+        result = await self.docker(
+            "run",
+            *self._installer_flags(),
             # Inputs travel as positional arguments, not environment variables:
             # docker commit would carry env into the run image, telling the
             # server under review that it is being audited.
@@ -620,12 +646,7 @@ class Sandbox:
         )
         self._refused(result, self.installer)
         if result.returncode == 125:  # The client's own code: the container did not start.
-            found = await self.docker("image", "inspect", base, check=False)
-            raise SandboxError(
-                "The install container could not be started (exit code 125)."
-                if found.returncode == 0
-                else f"The base image {base} was not found and could not be pulled; nothing was installed."
-            )
+            raise await self._not_started(base, 125)
         self.install_ran = True
         if result.returncode != 0:
             # pip's sentence is only looked for, not shown. npm skips blocked scripts without failing.
@@ -644,6 +665,76 @@ class Sandbox:
             version = version.partition("+")[0]  # npm leaves build metadata out of its versions.
         if not isinstance(version, str) or not is_exact_version(package.registry_type, version):
             raise SandboxError("The installed package reports no exact version.")
+        return await self._finish(base, command, version)
+
+    async def _prepare_local(self, package: PackageRef) -> Prepared:
+        """Copy a filtered tar of a local Python project into the container, never a mount.
+
+        Only the dependency list is there while the install runs with network access. The copy of
+        the project goes in afterwards, so no install step can read it.
+        """
+        from mcp_audit.trust.local import (
+            LocalError,
+            build_archive,
+            read_project,
+            resolve_folder,
+            start_command,
+        )
+
+        if not package.local_path:
+            raise SandboxError("The local folder is unknown.")
+        try:
+            folder = resolve_folder(package.local_path)
+            project = read_project(folder)
+            archive = build_archive(folder, project)
+            command = start_command(project)
+        except LocalError as exc:
+            raise SandboxError(str(exc)) from None
+        base = self.config.python_image
+        blocker = "" if self.config.allow_install_scripts else "--only-binary=:all:"
+        self._started = True
+        created = await self.docker(
+            "create",
+            *self._installer_flags(),
+            "--entrypoint",
+            "sh",
+            base,
+            "-c",
+            _LOCAL_INSTALL,
+            "mcp-audit-install",
+            blocker,
+            timeout=self.config.install_timeout,  # It may have to fetch the base image.
+            check=False,
+        )
+        # `create` has its own code for this: 1 with docker, 125 with podman.
+        self._refused(created, self.installer, created.returncode or 125)
+        if created.returncode != 0:
+            raise await self._not_started(base, created.returncode)
+        await self.docker("cp", "-", f"{self.installer}:/", input=archive.requirements_tar, timeout=120)
+        self.install_ran = True
+        result = await self.docker(
+            "start", "--attach", self.installer, timeout=self.config.install_timeout, check=False
+        )
+        if result.returncode != 0:
+            hint = (
+                ""
+                if self.config.allow_install_scripts
+                else " Source builds are disabled; --allow-install-scripts enables them."
+            )
+            raise SandboxError(f"Dependency install failed (exit code {result.returncode}).{hint}")
+        await self.docker("cp", "-", f"{self.installer}:/", input=archive.tar, timeout=120)
+        prepared = await self._finish(base, command, project.version)
+        if archive.skipped:
+            extra = len(archive.skipped) - 20
+            prepared.notes = [
+                f"Left out of the copy ({len(archive.skipped)}): "
+                + ", ".join(archive.skipped[:20])
+                + (f" and {extra} more" if extra > 0 else "")
+            ]
+        return prepared
+
+    async def _finish(self, base: str, command: list[str], version: str | None) -> Prepared:
+        """Commit the install container as the run image."""
         # Without a name, so that it takes none away. The label is what the clean-up looks for.
         changes = (f"USER {SERVER_USER}", f"WORKDIR {HOME}", f"ENV HOME={HOME}", f"LABEL {self.label}")
         options = [option for change in changes for option in ("--change", change)]
