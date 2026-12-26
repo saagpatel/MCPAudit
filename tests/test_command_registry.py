@@ -488,9 +488,11 @@ mcp_audit/scorer.py
 mcp_audit/server.py
 mcp_audit/shadowing.py
 mcp_audit/shadow_cli.py
+mcp_audit/sightings.py
 mcp_audit/skillscan.py
 mcp_audit/skillscan_cli.py
 mcp_audit/skillscan_models.py
+mcp_audit/source_models.py
 mcp_audit/ssrf.py
 mcp_audit/stdio_transport.py
 mcp_audit/surface_limits.py

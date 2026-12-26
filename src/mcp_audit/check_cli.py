@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+from collections import Counter
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -24,6 +25,8 @@ from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS,
 from mcp_audit.redaction import one_line_error, one_line_path, report_path
 from mcp_audit.report import ReportGenerator
 from mcp_audit.review_discovery import review_sources, server_identity
+from mcp_audit.sightings import SightingResult, collect_sightings
+from mcp_audit.source_models import SeenServers
 from mcp_audit.terminal_summary import summary_console
 from mcp_audit.terminal_text import strip_controls, terminal_safe
 
@@ -110,6 +113,12 @@ def _source_options(command: Callable[P, T]) -> Callable[P, T]:
             type=click.Choice(_CLIENT_CHOICES),
             callback=_parse_client_options,
             help="Limit discovery to this client; repeat to select more than one.",
+        ),
+        click.option(
+            "--running",
+            is_flag=True,
+            help="Also list running processes that mention MCP (runs ps). Prints a name or a count, never "
+            "a command line. List only: never connected.",
         ),
         click.option("--details", is_flag=True, help="Show full findings and source coverage."),
     ):
@@ -213,6 +222,28 @@ def _analysis_options(command: Callable[P, T]) -> Callable[P, T]:
     return command
 
 
+def _seen(result: SightingResult, running: bool) -> SeenServers | None:
+    if not running:
+        return None
+    return SeenServers(
+        running=running,
+        named_servers=len(result.sightings),
+        unnamed_processes=result.unnamed_processes,
+        folded_processes=result.folded_processes,
+        errors=result.errors,
+    )
+
+
+def _print_sightings(out: Console, result: SightingResult, seen: SeenServers | None) -> None:
+    """List sightings. They are never passed to a scan, so they are never connected."""
+    for item, count in Counter(result.sightings).items():
+        notes = f" | {count} times" if count > 1 else ""
+        notes += " | started by a known client" if item.host_managed else ""
+        out.print(terminal_safe(f"seen ({item.origin}): {item.name}{notes}"))
+    for note in seen.notes if seen else ():
+        out.print(terminal_safe(note))
+
+
 def _print_sources(out: Console, paths: list[tuple[str, str]]) -> None:
     for path, status in paths:
         out.print(terminal_safe(f"{status}: {report_path(path)}"))
@@ -284,6 +315,7 @@ def check(
     include_discovered: bool,
     project: Path | None,
     clients: tuple[ClientType, ...],
+    running: bool,
     details: bool,
     connect: bool,
     connect_all: bool,
@@ -432,6 +464,7 @@ def check(
         sources = review_sources(
             config, include_discovered, project, clients, scan_compatible=scan_compatible_sources
         )
+        sightings = collect_sightings(running=running)
         previous_report = load_previous(previous)
         policy_config = None
         if policy:
@@ -489,6 +522,8 @@ def check(
             inputs.append(previous)
         _validate_destinations(outputs, inputs, scanned=False)
         servers = sources.servers
+        seen = _seen(sightings, running)
+        _print_sightings(out, sightings, seen)
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
             # Another client's broken file, or another server's rejected entry, does not concern this one.
@@ -574,6 +609,7 @@ def check(
         config_health = report.coverage.get("config_health")
         if sources.warnings and config_health and config_health.state == "complete":
             config_health.state, config_health.reason = "partial", "a config file was not read"
+        report.seen_servers = seen
         if not any(status.startswith("checked:") for _, status in sources.paths):
             report.warnings.append(
                 ScanWarning(
@@ -694,6 +730,7 @@ def checkup(
     include_discovered: bool,
     project: Path | None,
     clients: tuple[ClientType, ...],
+    running: bool,
     details: bool,
     card: Path,
     names: bool,
@@ -711,6 +748,7 @@ def checkup(
         include_discovered=include_discovered,
         project=project,
         clients=clients,
+        running=running,
         details=details,
         card=card,
         names=names,
@@ -734,6 +772,7 @@ def inspect(
     include_discovered: bool,
     project: Path | None,
     clients: tuple[ClientType, ...],
+    running: bool,
     details: bool,
     json_stdout: bool,
     output_json: Path | None,
@@ -741,6 +780,7 @@ def inspect(
     """List server identities, sources and discovery coverage without connecting."""
     try:
         sources = review_sources(config, include_discovered, project, clients)
+        sightings = collect_sightings(running=running)
     except (OSError, ValueError) as exc:
         raise _recovery_error(
             one_line_error(exc, config),
@@ -764,6 +804,16 @@ def inspect(
             ],
             "sources": [{"path": report_path(path), "status": status} for path, status in sources.paths],
             "diagnostics": len(sources.errors),
+            **(
+                {
+                    "sightings": [item.model_dump(mode="json") for item in sightings.sightings],
+                    "unnamed_processes": sightings.unnamed_processes,
+                    "folded_processes": sightings.folded_processes,
+                    "sighting_errors": sightings.errors,
+                }
+                if running
+                else {}
+            ),
         },
         indent=2,
     )
@@ -817,6 +867,7 @@ def inspect(
                     f"{', '.join(server.env_keys + server.headers_keys) or 'none'}"
                 )
             )
+    _print_sightings(out, sightings, _seen(sightings, running))
     _print_sources(out, sources.paths)
 
 

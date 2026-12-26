@@ -355,6 +355,11 @@ async def run_scan(
 
     start = time.monotonic()
 
+    # Only launchable configs may be scanned. A sighting is a fact to list and
+    # is refused here, so no caller can connect to one by accident.
+    if servers is not None and any(not isinstance(server, ServerConfig) for server in servers):
+        raise TypeError("run_scan accepts ServerConfig entries only")
+
     # 1. Discover servers (unless the caller supplied a pre-parsed list).
     parse_errors = list(parse_errors) if parse_errors is not None else []
     if servers is None:
