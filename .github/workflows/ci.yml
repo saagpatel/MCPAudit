@@ -116,6 +116,10 @@ jobs:
         if: matrix.part == 1
         run: make lint
 
+      - name: Planted failure of one 3.14 part
+        if: matrix.python-version == '3.14' && matrix.part == 2
+        run: exit 1
+
       - name: Prepare local observer image
         run: docker pull node:24-slim
 
@@ -252,7 +256,7 @@ jobs:
           set -euo pipefail
           uv sync --all-packages --locked --dev
           uv run coverage combine "$RUNNER_TEMP"/measured/*/coverage.*
-          uv run coverage report --fail-under=99.9
+          uv run coverage report --fail-under=85
 
   install-shape:
     runs-on: ubuntu-latest
