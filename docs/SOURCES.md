@@ -61,8 +61,48 @@ server that is also in a config file still follows the rules above.
 
 `seen_servers` in the report JSON holds counts and problems, not names: how many named servers were
 seen, the unnamed and folded processes, and errors. HTML and the terminal show the same. The
-names themselves are in the terminal and in `inspect --json`. Nothing of it is a finding
+names are in the list below. Nothing of it is a finding
 or changes a grade. SARIF does not hold it.
 
 `pin` does not know names that only `--running` or `--from-claude-cli` saw: `pin --stale` and `--clear-stale` look at configured
 sources only, so a pin of a server that runs but is in no config file still counts as stale.
+`check --connect` reviews one server, so it cannot be combined with these two flags.
+
+## Servers by source
+
+`inspect` and `check` print one line per server name, with every source that has that name. With
+`--config FILE` alone there is one source, so the list is left out.
+
+- Names are compared exactly. `a-b` and `a_b` are two lines.
+- **The same name can mean two servers.** The line shows every source, so check the files when it matters.
+- A running process is named after its package or program, so it often differs from the name in a file. If a configured entry starts a program of that name, the line says "may be `NAME`", and adds "which is switched off" when that entry is. The two lines stay separate, because another copy of the same program looks the same.
+- Otherwise a running process whose name no source has is marked. If every source this run was asked to read was read, the mark is "no source has this name". If some were not read, or were left out, it is "in no source that was read", and one line says that some sources were not read. That is so with `--client`, with `--config` without `--include-discovered`, when a config file was skipped or could not be read, when `~/.claude.json` holds other project scopes (empty ones too), and when `claude mcp list` was asked for and failed or was cut.
+- If only switched-off entries have the name, the mark is "switched off in every read source that has this name".
+- With `--connect --server ID` the list holds the selected server only.
+
+The report JSON and the terminal hold this list. HTML and SARIF do not. It gives no warning and
+no finding, and changes no grade.
+
+## Report fields
+
+Reports from before this change load unchanged. A report of `--config FILE` alone has none of the new fields. A report that reads the default sources has `source_inventory` whenever it lists a server.
+
+- `source_inventory` (left out when empty): a list of `{name, sources, configured, running, may_be, note}`. Each source is `{kind, location, profile, enabled, host_managed, count}`; `kind` is a client value, `claude_cli` or `process`. Each `may_be` item is `{name, switched_off}`. `note` is `no_source`, `sources_incomplete`, `switched_off` or `null`.
+- `seen_servers` (left out unless a flag was used): `{from_claude_cli, running, named_servers, unnamed_processes, folded_processes, errors}`.
+- `ServerConfig.profile`, `ServerConfig.enabled` and `ServerConfig.launch_blocker` (left out when unset).
+- `ClientType` gains `codex` and `claude_extension`.
+- `inspect --json` gains `merged`, and `sightings`, `unnamed_processes`, `folded_processes` and `sighting_errors` when one of the two flags is used. Each server gains `always_on`, `profile` and `enabled`.
+
+## Moving from shadow-mcp
+
+| shadow-mcp | MCPAudit |
+|---|---|
+| `shadow-mcp discover` | `mcp-audit inspect --from-claude-cli --running` |
+| `shadow-mcp scan` | `mcp-audit check --from-claude-cli --running` |
+| `shadow-mcp scan --connect`, `deep-scan` | `mcp-audit check --connect-all --connect-sources`, or `--connect --server ID` for one |
+| `shadow-mcp sources` | `mcp-audit inspect --details` |
+| `--no-processes`, `--no-cli` | leave out `--running`, `--from-claude-cli` |
+| `--json PATH` | `--output-json PATH` |
+| `--home PATH` | set `HOME` for the run |
+| `mcp-serve` | `mcp-audit serve` |
+| `grade-missing` | no equivalent; MCPAudit grades by capability, not by an mcp-trust registry |

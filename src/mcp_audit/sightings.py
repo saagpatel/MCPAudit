@@ -10,6 +10,7 @@ text, never the output that failed.
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import selectors
@@ -208,6 +209,21 @@ def process_name(command: str) -> str | None:
     return name if name and len(name) <= MAX_NAME_CHARS else None
 
 
+def launch_names(argv: list[str]) -> set[str]:
+    """The names a configured command can show in the process table."""
+    if argv and argv[0].rsplit("/", 1)[-1] == "env":
+        argv = list(itertools.dropwhile(lambda word: "=" in word, argv[1:]))
+    forms = [argv]
+    for index, word in enumerate(argv[:16]):
+        if word in ("--directory", "--project"):  # uv: the program comes after it
+            forms.append(argv[:index] + argv[index + 2 :])
+        elif word == "--from":  # uvx --from PACKAGE PROGRAM: either can show
+            forms.append(argv[index + 2 :])
+    # Joined as ps joins them, so both sides follow the same rules.
+    names = {process_name(" ".join(form)) for form in forms}
+    return {redact_text(name) for name in names if name}
+
+
 def _name_in(words: list[str]) -> str | None:
     for _ in range(4):  # a shell can start a runner that starts a script
         if not words or not _WORD.fullmatch(words[0]):
@@ -226,7 +242,7 @@ def _name_in(words: list[str]) -> str | None:
             words = rest[1:]
         elif base == "uv" and rest[:1] == ["--directory"] and rest[2:3] == ["run"]:
             words = rest[3:]
-        elif base in _SHELLS and rest[:1] == ["-c"]:
+        elif base in _SHELLS and rest[:1] in (["-c"], ["-lc"]):
             words = rest[1:]
         elif _PYTHON.fullmatch(base) and (rest := _after_flags(rest, _PYTHON_FLAGS))[:1] == ["-m"]:
             module = rest[1] if len(rest) > 1 else ""

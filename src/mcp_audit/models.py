@@ -16,7 +16,7 @@ from pydantic import (
 )
 from pydantic_core import to_jsonable_python
 
-from mcp_audit.source_models import SeenServers
+from mcp_audit.source_models import MergedServer, SeenServers
 
 if TYPE_CHECKING:
     from mcp_audit.taxonomy import FindingMetadata
@@ -1569,6 +1569,7 @@ class AuditReport(BaseModel):
     coverage: dict[str, CheckCoverage] = Field(default_factory=dict)
     review_summary: ReviewSummary | None = None
     suppressed: list[SuppressedFinding] = Field(default_factory=list)
+    source_inventory: list[MergedServer] = Field(default_factory=list)  # one entry per server name
     seen_servers: SeenServers | None = None  # set when `claude mcp list` or `ps` was asked for
 
     def ensure_review_summary(self) -> ReviewSummary:
@@ -1583,8 +1584,9 @@ class AuditReport(BaseModel):
     def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         self.ensure_review_summary()
         result: dict[str, Any] = handler(self)
-        if result.get("seen_servers") is None:
-            result.pop("seen_servers", None)  # other reports stay byte-identical
+        for key in ("source_inventory", "seen_servers"):
+            if not result.get(key):
+                result.pop(key, None)  # other reports stay byte-identical
         return result
 
     @computed_field(repr=False)  # type: ignore[prop-decorator]
@@ -1613,19 +1615,29 @@ class AuditReport(BaseModel):
         """
         from mcp_audit.redaction import redact_identifiers
 
-        if data.get("seen_servers") is None:
-            data.pop("seen_servers", None)  # unset stays unset, as in serialized reports
+        for key in ("source_inventory", "seen_servers"):
+            if not data.get(key):
+                data.pop(key, None)  # unset stays unset, as in serialized reports
         if identifiers:
             names = {audit.server.name for audit in self.audits if audit.server.name}
             names.update(f.server_name for f in self.config_health_findings if f.server_name)
+            names.update(entry.name for entry in self.source_inventory)
             width = max(2, len(str(len(names))))  # Keep alias ordering stable across repeated redaction.
             aliases = {name: f"server-{index:0{width}d}" for index, name in enumerate(sorted(names), start=1)}
-            profiles = sorted({audit.server.profile for audit in self.audits if audit.server.profile})
             data = redact_identifiers(data, hostname=self.hostname, name_aliases=aliases)
             _restore_fixed_words(self, data)
-            for audit, copied in zip(self.audits, cast(list[Any], data["audits"]), strict=True):
-                if audit.server.profile:  # only here: a profile can be named like a word of the report
-                    copied["server"]["profile"] = f"profile-{profiles.index(audit.server.profile) + 1:02d}"
+            # Profile names change only in their own fields: one can be named like a word of the report.
+            holders: list[tuple[str | None, Any]] = [
+                (audit.server.profile, copied["server"])
+                for audit, copied in zip(self.audits, cast(list[Any], data["audits"]), strict=True)
+            ]
+            inventory = cast(list[Any], data.get("source_inventory", []))
+            for entry, listed in zip(self.source_inventory, inventory, strict=True):
+                holders += [(r.profile, c) for r, c in zip(entry.sources, listed["sources"], strict=True)]
+            profiles = sorted({profile for profile, _ in holders if profile})
+            for profile, holder in holders:
+                if profile:
+                    holder["profile"] = f"profile-{profiles.index(profile) + 1:02d}"
         # Redaction may change only display text within the saved summary.
         summary = self.ensure_review_summary()
         saved = data["review_summary"]

@@ -1,6 +1,8 @@
-"""Report models for servers that were seen, not configured."""
+"""Report models for seen servers and for the list of servers by source."""
 
 from __future__ import annotations
+
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -37,3 +39,32 @@ class SeenServers(BaseModel):
                 "as part of it."
             )
         return notes + [f"Incomplete: {error}." for error in self.errors]
+
+
+class SourceRef(BaseModel):
+    """One place a server name was seen."""
+
+    kind: str  # a client value, "claude_cli" or "process"
+    location: str | None = None  # config file for a configured server; None for a seen one
+    profile: str | None = None
+    enabled: bool | None = None
+    host_managed: bool | None = None
+    count: int = 1  # processes, or lines of `claude mcp list`, that this stands for
+
+
+class MayBe(BaseModel):
+    """A configured entry that starts a program of the running server's name."""
+
+    name: str
+    switched_off: bool = False
+
+
+class MergedServer(BaseModel):
+    """A server name and every source that has it. Two servers can share one name."""
+
+    name: str
+    sources: list[SourceRef] = Field(default_factory=list)
+    configured: bool = False  # a settings file or Claude Code's own list has it, not switched off
+    running: bool = False
+    may_be: list[MayBe] = Field(default_factory=list)
+    note: Literal["no_source", "sources_incomplete", "switched_off"] | None = None

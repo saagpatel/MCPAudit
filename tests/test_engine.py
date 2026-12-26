@@ -843,6 +843,7 @@ def test_schema_version_pins_top_level_field_set() -> None:
         "review_summary",
         "suppressed",
         "seen_servers",
+        "source_inventory",
     }
 
 

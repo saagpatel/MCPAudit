@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
-from collections import Counter
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -24,9 +23,10 @@ from mcp_audit.models import ClientType, ScanWarning
 from mcp_audit.observe import OBSERVE_SECONDS_PER_CALL, OBSERVE_STARTUP_SECONDS, observation_supported
 from mcp_audit.redaction import one_line_error, one_line_path, report_path
 from mcp_audit.report import ReportGenerator
-from mcp_audit.review_discovery import review_sources, server_identity
+from mcp_audit.review_discovery import ReviewSources, review_sources, server_identity
 from mcp_audit.sightings import SightingResult, collect_sightings
-from mcp_audit.source_models import SeenServers
+from mcp_audit.source_merge import describe, merge_sources
+from mcp_audit.source_models import MergedServer, SeenServers
 from mcp_audit.terminal_summary import summary_console
 from mcp_audit.terminal_text import strip_controls, terminal_safe
 
@@ -241,13 +241,22 @@ def _seen(result: SightingResult, from_claude_cli: bool, running: bool) -> SeenS
     )
 
 
-def _print_sightings(out: Console, result: SightingResult, seen: SeenServers | None) -> None:
-    """List sightings. They are never passed to a scan, so they are never connected."""
-    for item, count in Counter(result.sightings).items():
-        notes = f" | {count} times" if count > 1 else ""
-        notes += " | started by a known client" if item.host_managed else ""
-        notes += " | disabled" if item.enabled is False else ""
-        out.print(terminal_safe(f"seen ({item.origin}): {item.name} | {item.transport}{notes}"))
+def _all_sources_read(
+    sources: ReviewSources, sightings: SightingResult, whole: bool, clients: tuple[ClientType, ...]
+) -> bool:
+    """False when a server could be in a source that was left out, skipped, broken or cut."""
+    skipped = any(status.startswith(("skipped", "not read")) for _, status in sources.paths)
+    listed = not any(error.startswith("claude mcp list") for error in sightings.errors)
+    return whole and listed and not (clients or skipped or sources.errors or sources.warnings)
+
+
+def _print_merged(out: Console, merged: list[MergedServer], seen: SeenServers | None, all_read: bool) -> None:
+    if merged:
+        out.print("Servers by source (one line per name; one name can be two servers):")
+    for entry in merged:
+        out.print(terminal_safe(f"  {describe(entry)}"))
+    if not all_read and any(entry.running and not entry.configured for entry in merged):
+        out.print("Some sources were not read, so a running server can be configured there.")
     for note in seen.notes if seen else ():
         out.print(terminal_safe(note))
 
@@ -386,6 +395,8 @@ def check(
         raise click.UsageError("--connect-project-configs requires --connect or --connect-all.")
     if connect_sources and not connecting:
         raise click.UsageError("--connect-sources requires --connect or --connect-all.")
+    if scan_compatible_sources and (from_claude_cli or running):
+        raise click.UsageError("--scan-compatible-sources cannot list seen servers.")
     if connect and (from_claude_cli or running):
         raise click.UsageError(
             "--connect reviews one server; --from-claude-cli and --running list every server. Run "
@@ -537,7 +548,6 @@ def check(
         _validate_destinations(outputs, inputs, scanned=False)
         servers = sources.servers
         seen = _seen(sightings, from_claude_cli, running)
-        _print_sightings(out, sightings, seen)
         if connect:
             selected = [server for server in servers if server_identity(server) == server_id]
             # Another client's broken file, or another server's rejected entry, does not concern this one.
@@ -564,6 +574,11 @@ def check(
                 "Configured code may execute and access the network. "
                 "Auditor read-only intent is not a sandbox."
             )
+        # After --connect this holds the selected server only.
+        whole = config is None or include_discovered
+        all_read = _all_sources_read(sources, sightings, whole, clients)
+        listed = not scan_compatible_sources and (whole or seen is not None)  # one file is one source
+        merged = merge_sources(servers, sightings.sightings, complete=all_read) if listed else []
         scan_options = ScanOptions(
             skip_connect=not connecting,
             timeout=timeout,
@@ -624,6 +639,7 @@ def check(
         if sources.warnings and config_health and config_health.state == "complete":
             config_health.state, config_health.reason = "partial", "a config file was not read"
         report.seen_servers = seen
+        report.source_inventory = merged
         if not any(status.startswith("checked:") for _, status in sources.paths):
             report.warnings.append(
                 ScanWarning(
@@ -662,6 +678,7 @@ def check(
         if not json_stdout:
             stage = "terminal rendering"
             # safe_report is this report's redaction; never redact the fleet twice.
+            _print_merged(out, safe_report.source_inventory, safe_report.seen_servers, all_read)
             renderer._render_redacted_terminal(
                 safe_report,
                 verbose=verbose or details,
@@ -798,6 +815,11 @@ def inspect(
     try:
         sources = review_sources(config, include_discovered, project, clients)
         sightings = collect_sightings(from_claude_cli=from_claude_cli, running=running)
+        seen = _seen(sightings, from_claude_cli, running)
+        whole = config is None or include_discovered
+        all_read = _all_sources_read(sources, sightings, whole, clients)
+        listed = whole or seen is not None  # one file is one source
+        merged = merge_sources(sources.servers, sightings.sightings, complete=all_read) if listed else []
     except (OSError, ValueError) as exc:
         raise _recovery_error(
             one_line_error(exc, config),
@@ -831,6 +853,7 @@ def inspect(
                 if from_claude_cli or running
                 else {}
             ),
+            "merged": [entry.model_dump(mode="json") for entry in merged],
         },
         indent=2,
     )
@@ -862,7 +885,8 @@ def inspect(
         click.echo(payload)
         return
     if not sources.servers:
-        out.print("No MCP servers found. Try mcp-audit demo or mcp-audit check --config ./mcp.json.")
+        what = "configured MCP servers" if merged else "MCP servers"
+        out.print(f"No {what} found. Try mcp-audit demo or mcp-audit check --config ./mcp.json.")
     if sources.errors:
         out.print("PARTIAL: config diagnostics or skipped sources reduce coverage.")
     for server in sources.servers:
@@ -884,7 +908,7 @@ def inspect(
                     f"{', '.join(server.env_keys + server.headers_keys) or 'none'}"
                 )
             )
-    _print_sightings(out, sightings, _seen(sightings, from_claude_cli, running))
+    _print_merged(out, merged, seen, all_read)
     _print_sources(out, sources.paths)
 
 

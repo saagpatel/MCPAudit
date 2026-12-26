@@ -1235,6 +1235,80 @@
       "title": "LLMAnalysisSummary",
       "type": "object"
     },
+    "MayBe": {
+      "description": "A configured entry that starts a program of the running server's name.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "switched_off": {
+          "default": false,
+          "title": "Switched Off",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "MayBe",
+      "type": "object"
+    },
+    "MergedServer": {
+      "description": "A server name and every source that has it. Two servers can share one name.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/SourceRef"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "configured": {
+          "default": false,
+          "title": "Configured",
+          "type": "boolean"
+        },
+        "running": {
+          "default": false,
+          "title": "Running",
+          "type": "boolean"
+        },
+        "may_be": {
+          "items": {
+            "$ref": "#/$defs/MayBe"
+          },
+          "title": "May Be",
+          "type": "array"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "enum": [
+                "no_source",
+                "sources_incomplete",
+                "switched_off"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "MergedServer",
+      "type": "object"
+    },
     "NonToolRisk": {
       "description": "Additive prompt/resource risk indicator for non-tool MCP capabilities.",
       "properties": {
@@ -2961,6 +3035,73 @@
       "title": "ShadowingSeverity",
       "type": "string"
     },
+    "SourceRef": {
+      "description": "One place a server name was seen.",
+      "properties": {
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location"
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Profile"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enabled"
+        },
+        "host_managed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Host Managed"
+        },
+        "count": {
+          "default": 1,
+          "title": "Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "SourceRef",
+      "type": "object"
+    },
     "SsrfFinding": {
       "description": "A server-side request forgery (SSRF) capability detected in a tool or resource.\n\nFlags interfaces where the server may perform a fetch to a caller-influenceable\nnetwork target (URL/host/endpoint). Static, schema-derived signal only \u2014 no\nrequest is ever made and no credential value is read.",
       "properties": {
@@ -3489,6 +3630,13 @@
         "$ref": "#/$defs/SuppressedFinding"
       },
       "title": "Suppressed",
+      "type": "array"
+    },
+    "source_inventory": {
+      "items": {
+        "$ref": "#/$defs/MergedServer"
+      },
+      "title": "Source Inventory",
       "type": "array"
     },
     "seen_servers": {

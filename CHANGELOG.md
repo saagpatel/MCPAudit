@@ -37,6 +37,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `seen_servers`, a new report field that is left out unless a flag was used, and change no grade.
   Seen servers are never passed to the scanner; `run_scan` refuses anything that is not a
   `ServerConfig`.
+- `inspect`, `check` and `checkup` print "Servers by source": one line per server name with every
+  source that has it. Names are compared exactly, so one name can stand for two servers, and one
+  server under two names gets two lines. A running process says which
+  configured entry it may be when that entry starts a program of the same name. Otherwise it says
+  "no source has this name", or "in no source that was read" when some sources were not read
+  (`note`: `no_source`, `sources_incomplete` or `switched_off`). None of it is a warning or finding. Reports gain `source_inventory`, left out when empty. `--connect` cannot be
+  combined with `--from-claude-cli` or `--running`. `docs/SOURCES.md` also maps shadow-mcp commands.
+- `check --redact` now also replaces server names that start or end with a sign, such as
+  `@scope/package`, and no longer fails when a server is named like a word of the
+  report, such as `cursor` or `network`.
 - `pin --stale` and `pin --clear-stale` also count the server names that Codex and extensions list. They stop,
   and change no pin, when a Codex file cannot be read in full or a file that Codex can use is not
   read here.

@@ -2708,6 +2708,32 @@ The Python parser, Node parser, and dashboard summary examples are contract
 tested against compatibility and field-report fixtures so output-consumer
 friction can be turned into small regressions before the beta label.
 
+## Seen servers and the server list
+
+Both keys are left out when there is nothing to say, and neither changes a finding,
+warning, grade or estimate. See [Sources](SOURCES.md).
+
+`source_inventory` is a list with one entry per exact server name:
+
+- `name`, and `sources`: each `{kind, location, profile, enabled, host_managed, count}`.
+- `configured`: a settings file or `claude mcp list` has the name, not switched off.
+- `running`: a process has the name.
+- `may_be`: `{name, switched_off}` for each configured entry that starts a program of this name.
+- `note`: a fixed word for a running name, or `null`. `no_source`: every source
+  this run was asked to read was read, and none has it. `sources_incomplete`: no source
+  that was read has it, but some were not read, or were left out with `--client` or
+  `--config`. `switched_off`: only switched-off entries have it.
+
+`seen_servers` is present only when `--running` or `--from-claude-cli` was used. It holds
+counts and problems, never a name or a command line:
+
+- `from_claude_cli`: `claude mcp list` was started, so servers may have been too.
+- `running`: `ps` was asked for.
+- `named_servers`: how many named servers were listed.
+- `unnamed_processes`: processes that mention MCP and could not be identified.
+- `folded_processes`: processes under a listed launcher that have another name.
+- `errors`: fixed sentences about a failure, a limit or lines that were not understood.
+
 ## CI Examples
 
 Write SARIF for GitHub code scanning:
