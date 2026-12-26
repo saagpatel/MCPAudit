@@ -198,7 +198,10 @@ def test_project_text_is_cleaned_before_it_reaches_an_error(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize(
-    "name", ["prod.env", "app.env.local", ".mcp.json", "token.json", ".htpasswd", "terraform.tfstate"]
+    "name",
+    "prod.env app.env.local .mcp.json token.json .htpasswd terraform.tfstate .secrets.toml token.pickle "
+    "gcp-oauth.keys.json google_credentials.json .credentials.json my-service-account.json api_key.txt "
+    "clientSecret.json .token credentials.json.bak".split(),
 )
 def test_other_common_secret_files_are_left_out(tmp_path: Path, name: str) -> None:
     project = make_project(tmp_path)
@@ -214,10 +217,12 @@ def test_other_common_secret_files_are_left_out(tmp_path: Path, name: str) -> No
     [
         '\n[tool.uv.sources]\nHTTPX = { path = "../httpx" }\n',
         '\n[[tool.uv.index]]\nurl = "https://index.example.test/simple"\n',
+        '\n[tool.uv]\nextra-index-url = ["https://index.example.test/simple"]\n',
+        '\n[[tool.poetry.source]]\nname = "x"\nurl = "https://index.example.test/simple"\n',
     ],
 )
 def test_a_dependency_from_another_source_is_not_swapped_for_a_public_one(tmp_path: Path, extra: str) -> None:
-    with pytest.raises(LocalError, match="another source"):
+    with pytest.raises(LocalError, match="another (package )?source"):
         read_project(_pyproject(tmp_path, extra))
 
 
@@ -237,3 +242,42 @@ def test_a_folder_that_cannot_be_read_is_never_called_unchanged(tmp_path: Path) 
             tree_digest(tmp_path / "demo")
     finally:
         locked.chmod(0o755)
+
+
+def test_code_about_secrets_is_copied_but_not_what_lies_beside_it(tmp_path: Path) -> None:
+    project = make_project(tmp_path)
+    package = project / "src/secret_manager"
+    package.mkdir()
+    for name in ("__init__.py", "token_store.py", "tokenizer.json"):
+        (package / name).write_text("x = 1\n")
+    (package / "secrets.yaml").write_text(SENTINEL)
+    (project / ".secrets").mkdir()
+    (project / ".secrets/__init__.py").write_text(SENTINEL)
+    archive = build_archive(project.resolve(), read_project(project))
+    assert SENTINEL.encode() not in archive.tar
+    assert {".secrets/", "src/secret_manager/secrets.yaml"} <= set(archive.skipped)
+    kept = {
+        f"srv/app/src/secret_manager/{name}" for name in ("__init__.py", "token_store.py", "tokenizer.json")
+    }
+    assert kept <= set(names(archive.tar))
+
+
+def test_dependencies_as_poetry_writes_them(tmp_path: Path) -> None:
+    lines = ["httpx (>=0.27,<0.29)", "mcp[cli] (>=1.2.0,<2.0.0) ; python_version > '3.10'"]
+    _pyproject(tmp_path, dependency=", ".join(f'"{line}"' for line in lines))
+    assert read_project(tmp_path).dependencies[1:] == [
+        "httpx>=0.27,<0.29",
+        "mcp[cli]>=1.2.0,<2.0.0 ; python_version > '3.10'",
+    ]
+    for hidden in ("\\r", "\\u2028"):
+        _pyproject(tmp_path, dependency=f"\"httpx; python_version>'3'{hidden}--index-url https://x.example\"")
+        with pytest.raises(LocalError, match="Dependency"):
+            read_project(tmp_path)
+
+
+def test_the_script_that_starts_the_server_is_chosen(tmp_path: Path) -> None:
+    text = PYPROJECT.replace(
+        'demo-server = "demo_server.app:main"', 'dev = "a.dev:run"\nmy-mcp = "a.app:main"'
+    )
+    (tmp_path / "pyproject.toml").write_text(text)
+    assert "'a.app'" in start_command(read_project(tmp_path))[2]

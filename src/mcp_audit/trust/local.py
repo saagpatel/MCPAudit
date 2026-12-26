@@ -44,19 +44,29 @@ _SECRET_NAME = re.compile(
       \.env.*|.+\.env(\..*)?|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|\.git|
       \.mcp\.json|\.htpasswd|.*\.tfstate(\..*)?|tokens?\.(json|ya?ml|toml|txt)|
       .*\.(pem|key|p12|pfx|jks|keystore|ppk|gpg|asc|kdbx|p8)|
-      id_(rsa|dsa|ecdsa|ed25519).*|
-      (credentials?|secrets?|client[-_]?secrets?|service[-_]?accounts?)([-_.].*)?
+      id_(rsa|dsa|ecdsa|ed25519).*
     )$""",
     re.IGNORECASE | re.VERBOSE,
 )
-_DIR_PREFIXES = (".venv", ".env", "credential", "secret")
-_PYTHON_MODULE = re.compile(r".*\.pyi?$", re.IGNORECASE)
+# As a whole word anywhere in a name: .secrets.toml, google_token.json, gcp-oauth.keys.json.
+_SECRET_WORD = re.compile(
+    r"(?<![a-z])(credentials?|secrets?|tokens?|passwords?|passwd|service[-_.]?accounts?"
+    r"|(api|private|access)[-_.]?keys?|oauth.*[-_.]keys?)(?![a-z])",
+    re.IGNORECASE,
+)
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+# Code, texts and pictures with such a word in their name are about secrets; they don't keep them.
+_ABOUT = (
+    ".py .pyi .md .rst .html .css .scss .js .mjs .cjs .ts .tsx .jsx .svg .png .jpg .j2 .jinja .jinja2 .sql"
+).split()
+_DIR_PREFIXES = (".venv", ".env")
 _REQUIREMENT = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9._,\s-]{1,80}\])?\s*"
     r"(?:(?:~=|==|!=|<=|>=|<|>|===)\s*[A-Za-z0-9.*+!_-]{1,40}"
     r"(?:\s*,\s*(?:~=|==|!=|<=|>=|<|>|===)\s*[A-Za-z0-9.*+!_-]{1,40})*)?"
     r"(?:\s*;[^@#\n]{0,200})?$"
 )
+_PARENTHESES = re.compile(r"^([^();]*?)\s*\(([^();]*)\)(?=\s*(?:;|$))")
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?")
 _PLAIN_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+_!-]{0,60}")
 _ENTRY = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_.]*$")
@@ -89,17 +99,25 @@ class LocalArchive:
 def is_secret_name(name: str, is_dir: bool = False) -> bool:
     """True for names that are never copied and never opened."""
     lower = name.lower()
-    if is_dir:
-        return (
-            lower in _SECRET_DIRS
-            or lower in _NOISE_DIRS
-            or lower.startswith(_DIR_PREFIXES)
-            or bool(_SECRET_NAME.match(name))
-        )
-    if _PYTHON_MODULE.match(name) and not name.lower().startswith((".env", "id_")):
-        # secrets.py and credentials.py are ordinary modules; their text is not a secret file.
+    if _SECRET_NAME.match(name) and not (lower.endswith((".py", ".pyi")) and not lower.startswith(".env")):
+        return True
+    if is_dir and (lower in _SECRET_DIRS or lower in _NOISE_DIRS or lower.startswith(_DIR_PREFIXES)):
+        return True
+    return _has_secret_word(name) and (is_dir or not lower.endswith(tuple(_ABOUT)))
+
+
+def _has_secret_word(name: str) -> bool:
+    return bool(_SECRET_WORD.search(_CAMEL.sub("_", name)))
+
+
+def _is_package(name: str, dir_fd: int) -> bool:
+    """Whether a folder such as secret_manager/ is Python code. What it holds is still looked at."""
+    if not name.isidentifier() or not _has_secret_word(name):
         return False
-    return bool(_SECRET_NAME.match(name))
+    try:
+        return stat.S_ISREG(os.stat(f"{name}/__init__.py", dir_fd=dir_fd, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
 
 
 def resolve_folder(raw: str) -> Path:
@@ -137,8 +155,15 @@ def read_project(folder: Path) -> LocalProject:
         raise LocalError("[project] dependencies must be a list of strings.")
     dependencies: list[str] = []
     for dep in raw_deps:
-        text = dep.strip()
-        if "@" in text.split(";", 1)[0] or text.startswith("-") or not _REQUIREMENT.fullmatch(text):
+        # Poetry writes the limits in parentheses: httpx (>=0.27,<0.29).
+        text = _PARENTHESES.sub(r"\1\2", dep.strip())
+        # A line break of any kind would start a new line, which could be an option.
+        if (
+            not text.isprintable()
+            or "@" in text.split(";", 1)[0]
+            or text.startswith("-")
+            or not _REQUIREMENT.fullmatch(text)
+        ):
             raise LocalError(
                 f"Dependency {shown(dep)!r} is not a plain name with version limits; not installing."
             )
@@ -166,13 +191,20 @@ def read_project(folder: Path) -> LocalProject:
 def _refuse_other_sources(data: dict[str, object], dependencies: list[str]) -> None:
     """pip would fetch a package of the same name from PyPI: other code than the project uses."""
     tool = data.get("tool")
-    uv = tool.get("uv") if isinstance(tool, dict) else None
+    tool = tool if isinstance(tool, dict) else {}
+    for name in ("poetry", "pdm"):
+        if isinstance(table := tool.get(name), dict) and table.get("source"):
+            raise LocalError(
+                f"[tool.{name}] names another package source. This check installs from PyPI only, so it "
+                "would look at other code; not installing."
+            )
+    uv = tool.get("uv")
     if not isinstance(uv, dict):
         return
     raw = uv.get("sources")
     sources = {_canonical(str(name)) for name in raw} if isinstance(raw, dict) else set()
     taken = sources & {_canonical(re.split(r"[^A-Za-z0-9._-]", dep, maxsplit=1)[0]) for dep in dependencies}
-    if taken or uv.get("index"):
+    if taken or any(uv.get(key) for key in ("index", "index-url", "extra-index-url", "find-links")):
         raise LocalError(
             "[tool.uv] takes dependencies from another source or index. This check installs from PyPI "
             "only, so it would look at other code; not installing."
@@ -196,8 +228,17 @@ def start_command(project: LocalProject) -> list[str]:
             "No way to start the server: add a [project.scripts] entry, or a server.py that defines `mcp`."
         )
     short = project.name.lower().replace("_", "-")
-    pick = next((n for n in sorted(project.scripts) if n.lower().replace("_", "-") == short), None)
-    entry = project.scripts[pick or sorted(project.scripts)[0]]
+    # Named like the project, else by what it starts, so that a script such as "dev" comes last.
+    pick = min(
+        project.scripts,
+        key=lambda n: (
+            n.lower().replace("_", "-") != short,
+            "mcp" not in n.lower(),
+            "server" not in n.lower(),
+            n,
+        ),
+    )
+    entry = project.scripts[pick]
     module, _, attr = entry.partition(":")
     program = (
         "import sys;from importlib import import_module as i;"
@@ -239,7 +280,7 @@ def _scan(dir_fd: int, rel: str, real_dir: str, walk: _Walk) -> None:
                 )
             walk.skipped.append(f"{path} (symlink, not copied)")
         elif stat.S_ISDIR(mode):
-            if is_secret_name(name, is_dir=True):
+            if is_secret_name(name, is_dir=True) and not _is_package(name, dir_fd):
                 walk.skipped.append(f"{path}/")
                 continue
             child = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
