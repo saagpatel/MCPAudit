@@ -2832,6 +2832,22 @@
           ],
           "default": null,
           "title": "Profile"
+        },
+        "launch_blocker": {
+          "anyOf": [
+            {
+              "enum": [
+                "cwd",
+                "unread_file"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Launch Blocker"
         }
       },
       "required": [

@@ -17,6 +17,7 @@ from mcp_audit.pinning import PinStore
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setattr("mcp_audit.discovery.codex.SYSTEM_FOLDER", tmp_path / "etc")
     monkeypatch.chdir(tmp_path)
     for name in ("kept", "only-in-codex", "gone"):
         PinStore(path=tmp_path / "pins.yaml").pin_server(name, [ToolInfo(name="t")])
@@ -37,9 +38,22 @@ def test_a_name_that_only_codex_lists_is_not_stale(home: Path) -> None:
     assert sorted(PinStore(path=home / "pins.yaml").pinned_servers()) == ["kept", "only-in-codex"]
 
 
-def test_nothing_is_deleted_while_codex_cannot_be_read_in_full(home: Path) -> None:
-    (home / "codex" / "config.toml").write_text("[broken")
+@pytest.mark.parametrize("how", ["broken file", "project file"])
+def test_nothing_is_deleted_while_codex_cannot_be_read_in_full(home: Path, how: str) -> None:
+    if how == "broken file":
+        (home / "codex" / "config.toml").write_text("[broken")
+    else:
+        (home / ".codex").mkdir()
+        (home / ".codex" / "config.toml").write_text("[mcp_servers.x]\ncommand = 'x'\n")
+        (home / ".git").mkdir()
     for action in ("--stale", "--clear-stale"):
         code, out = _pin(home, action, *(("--apply",) if action == "--clear-stale" else ()))
         assert code == 1 and "No pins were changed" in out
+        assert how == "broken file" or "from another folder" in out
     assert len(PinStore(path=home / "pins.yaml").pinned_servers()) == 3
+
+
+def test_root_markers_are_not_cured_by_another_folder(home: Path) -> None:
+    (home / "codex" / "config.toml").write_text('project_root_markers = [".hg"]\n')
+    code, out = _pin(home, "--stale")
+    assert code == 1 and "remove that setting" in out and "another folder" not in out
