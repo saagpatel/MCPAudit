@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A value in a start command could be shown as the package source, or looked up in a package
+  registry by `pin --verify-artifacts` and `--download-artifacts`, even if it was a secret. So
+  could the login in a package URL. `discover` showed secrets in server URLs and arguments.
+  Fixed for 2.x here (seen in 2.0.0 and 2.12.0); 4.1.1 is the current version and has the fix too.
+  Update, replace the secret if you shared such output, and create saved reports again.
+  The `args` field of reports and pin files, and `discover --verbose`, can still show the value
+  of an option MCPAudit does not know as secret: look before you share.
 - Release builds pin `uv_build==0.12.24` exactly in `pyproject.toml` and in a new
   `build-constraints.txt`. The publish workflow build and the release verifier's
   reference build both pass `--build-constraints build-constraints.txt`, and the

@@ -20,13 +20,13 @@ from mcp_audit.models import (
     ServerConfig,
     TransportType,
 )
+from mcp_audit.pkgverify import runner_source
 from mcp_audit.redaction import redact_text, redact_url
 
 _CREDENTIAL_HEAVY_THRESHOLD = 3
 _REMOTE_URL = re.compile(r"https?://", re.IGNORECASE)
 _SHELL_WRAPPERS = {"bash", "sh", "zsh", "fish", "pwsh", "powershell", "cmd", "cmd.exe"}
 _PACKAGE_RUNNERS = {"npx", "uvx", "docker"}
-_DOCKER_SUBCOMMANDS = {"container", "image", "pull", "run"}
 
 
 def duplicate_server_config_counts(servers: list[ServerConfig]) -> dict[str, int]:
@@ -296,46 +296,10 @@ def _package_runner_source(server: ServerConfig) -> str | None:
     command_name = _command_name(server.command)
     if command_name not in _PACKAGE_RUNNERS:
         return None
-    if command_name == "docker":
-        return _docker_image_source(server.args)
-    return _first_package_source_arg(server.args)
-
-
-def _first_package_source_arg(args: list[str]) -> str | None:
-    skip_next = False
-    for arg in args:
-        if skip_next:
-            return arg
-        if arg in {"--package", "--from", "-p"}:
-            skip_next = True
-            continue
-        if arg.startswith("-"):
-            continue
-        return arg
-    return None
-
-
-def _docker_image_source(args: list[str]) -> str | None:
-    if not args:
-        return None
-    index = 0
-    if args[0] in _DOCKER_SUBCOMMANDS:
-        index = 1
-    if len(args) > 1 and args[0] == "container" and args[1] == "run":
-        index = 2
-    while index < len(args):
-        arg = args[index]
-        if arg in {"--env", "-e", "--name", "--network", "--platform", "--volume", "-v", "--workdir", "-w"}:
-            index += 2
-            continue
-        if arg.startswith("--") and "=" not in arg:
-            index += 1
-            continue
-        if arg.startswith("-") and "=" not in arg:
-            index += 1
-            continue
-        return arg
-    return None
+    source, uncertain = runner_source(command_name, server.args)
+    if source is None and uncertain:
+        return "not shown, because an unknown option comes before it"
+    return source
 
 
 def _server_definition_summary(server: ServerConfig) -> str:

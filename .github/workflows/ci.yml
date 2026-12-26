@@ -57,6 +57,8 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    env:
+      PROOFOS_POSTGRES_BIN: /usr/lib/postgresql/16/bin
     strategy:
       fail-fast: false
       matrix:
@@ -73,7 +75,7 @@ jobs:
         run: uv sync --dev --locked
 
       - name: Install PostgreSQL 16 server binaries
-        run: sudo apt-get install -y postgresql-16
+        run: sudo apt-get update && sudo apt-get install -y postgresql-common && sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && sudo apt-get install -y postgresql-16
 
       - name: Lint (ruff check)
         run: uv run ruff check src/ tests/

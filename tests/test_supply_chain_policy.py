@@ -28,8 +28,8 @@ REVIEWED_ACTION_RELEASES = {
     "ossf/scorecard-action": ("2d1146689b8cda280b9bc96326124645441f03bc", "v2.4.4"),
     "pypa/gh-action-pypi-publish": ("dc37677b2e1c63e2034f94d8a5b11f265b73ba33", "v1.14.2"),
     "saagpatel/agent-permission-diff-bot": (
-        "20bc07d1f8052765d3a65378222a08869a7dd027",
-        "v0.5.0",
+        "e57514fe4e12f1adf8a104a4d506fdc677a997fa",
+        "v0.5.1",
     ),
 }
 

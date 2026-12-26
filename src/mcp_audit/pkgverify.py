@@ -92,9 +92,60 @@ _ALLOWED_DOWNLOAD_HOSTS = frozenset({"registry.npmjs.org", "files.pythonhosted.o
 _NPM_RUNNERS = {"npx", "npm"}
 _PYPI_RUNNERS = {"uvx", "pipx", "uv"}
 
-# npx/npm/pipx/uv flags that consume the NEXT token as a value (so it isn't the
-# package spec). "--package"/"-p"/"--from" point AT the package, handled separately.
-_VALUE_FLAGS = {"-c", "--call", "-w", "--workspace"}
+# Options per runner, taken from their help: those whose NEXT word is a value, and those
+# without one. After any other option it is not certain what the next word is, so it is
+# never taken for a package. The value of --with or --spec is a package, so they are listed as switches.
+_NPM_VALUES = frozenset(
+    "-c --cache --call --loglevel --node-options --prefix --registry --script-shell --userconfig -w "
+    "--workspace".split()
+)
+_NPM_PACKAGE = frozenset({"--package", "-p"})
+_NPM_SWITCHES = frozenset(
+    "-d --dd --ddd -f --force -g --global --ignore-existing --ignore-scripts --include-workspace-root "
+    "--iwr --json --legacy-peer-deps --no --offline --parseable --prefer-offline --prefer-online -q "
+    "--quiet --qy -s --silent --verbose --workspaces --ws -y --yes --yq".split()
+)
+_UV_VALUES = frozenset(
+    "--allow-insecure-host -b --build-constraints -C -c --cache-dir --color --config-file "
+    "--config-setting --config-settings-package --constraints --default-index --directory --env-file "
+    "--exclude-newer --exclude-newer-package --extra --extra-index-url -f --find-links --fork-strategy "
+    "--group -i --index --index-strategy --index-url --keyring-provider --link-mode --no-binary-package "
+    "--no-build-isolation-package --no-build-package --no-editable-package --no-extra --no-group "
+    "--no-sources-package --only-group --overrides -P -p --package --prerelease --prerelease-package "
+    "--project --python --python-platform --refresh-package --reinstall-package --resolution "
+    "--upgrade-group --upgrade-package -w --with-editable --with-requirements".split()
+)
+_UV_SWITCHES = frozenset(
+    "--active --all-extras --all-groups --all-packages --compile-bytecode --exact --frozen --gui-script "
+    "--isolated --locked -m --managed-python --module -n --native-tls --offline --only-dev -q --quiet "
+    "--refresh --reinstall --require-build-hashes -s --script --system-certs -U --upgrade -v --verbose "
+    "--with".split()
+)
+_PIPX_VALUES = frozenset(
+    "--backend --cooldown --fetch-python -i --index-url --pip-args --python --python-args".split()
+)
+_PIPX_SWITCHES = frozenset(
+    "-e --editable --fetch-missing-python --global --path --pypackages -q --quiet --refresh "
+    "--skip-maintenance --spec --system-site-packages -v --verbose --with".split()
+)
+_DOCKER_VALUES = frozenset(
+    "-c --config --context -H --host -l --log-level --tlscacert --tlscert --tlskey".split()
+)
+_DOCKER_RUN_VALUES = frozenset(
+    "-a --add-host --annotation --attach -c --cap-add --cap-drop --cgroupns --cidfile --cpu-shares --cpus "
+    "--cpuset-cpus --device --dns --dns-option --dns-search --domainname -e --entrypoint --env --env-file "
+    "--expose --gpus --group-add -h --health-cmd --health-interval --health-retries --health-timeout "
+    "--hostname --ip --ip6 --ipc --isolation -l --label --label-file --link --log-driver --log-opt -m "
+    "--mac-address --memory --memory-reservation --memory-swap --mount --name --net --network "
+    "--network-alias -p --pid --pids-limit --platform --publish --pull --restart --runtime --security-opt "
+    "--shm-size --stop-signal --stop-timeout --storage-opt --sysctl --tmpfs -u --ulimit --user --userns "
+    "--uts -v --volume --volume-driver --volumes-from -w --workdir".split()
+)
+_DOCKER_SWITCHES = frozenset(
+    "-a --all-tags -D -d --debug --detach --disable-content-trust -i --init --interactive "
+    "--oom-kill-disable -P --privileged --publish-all -q --quiet --read-only --rm --sig-proxy -t --tls "
+    "--tlsverify --tty --use-api-socket".split()
+)
 
 
 @dataclass(frozen=True)
@@ -138,28 +189,90 @@ def _split_pypi_spec(spec: str) -> tuple[str, str | None]:
     return spec.strip(), None
 
 
-def _first_package_token(args: list[str], from_flags: set[str]) -> str | None:
-    """Return the launch arg that names the package, or None.
+def _may_take_next(args: list[str], i: int, values: frozenset[str], switches: frozenset[str]) -> bool:
+    """Whether the word after ``args[i]``, an option that is not in ``values``, can be its value."""
+    arg = args[i]
+    if i + 1 >= len(args) or args[i + 1].startswith("-") or "=" in arg or arg.startswith("--no-"):
+        return False
+    if arg.startswith("--"):
+        return arg not in switches
+    if arg[:2] in values:
+        # "-p8080:80" holds its own value, but "-port" is more likely a long option with one dash.
+        return re.fullmatch(r"-\w[a-z][\w-]*", arg) is not None
+    return any(f"-{letter}" not in switches for letter in arg[1:])
 
-    Honours ``--from``/``--package``/``-p`` (next token is the package); otherwise
-    the first non-flag, non-subcommand token.
+
+def _npm_words(args: list[str]) -> list[str]:
+    """``args`` with each option as npm reads it: a whole word, with one dash or two.
+
+    ``-yes`` is ``--yes`` and ``--p`` is ``-p``. A word that starts with a dash is never the
+    value of the option before it, so that option gets an empty one.
     """
-    skip_subcommands = {"exec", "run", "tool", "x", "--"}
+    words = list(args)
+    for i, arg in enumerate(args):
+        if arg == "--":
+            break
+        key = arg.lstrip("-")
+        if arg.startswith("-") and key:
+            words[i] = ("-" if len(key.split("=", 1)[0]) == 1 else "--") + key
+            before_option = i + 1 < len(args) and args[i + 1].startswith("-")
+            if before_option and words[i] in _NPM_VALUES | _NPM_PACKAGE:
+                words[i] += "="
+    return words
+
+
+def _first_package_token(
+    args: list[str],
+    from_flags: frozenset[str],
+    values: frozenset[str],
+    switches: frozenset[str],
+    skip: frozenset[str] = frozenset(),
+) -> tuple[str | None, list[str], bool]:
+    """The launch arg that names the package, the args after it, and whether it is uncertain.
+
+    Honours ``from_flags`` (next token is the package); otherwise the first token that is
+    no option, no value of one and not in ``skip``.
+    """
     i = 0
     while i < len(args):
         arg = args[i]
         if arg in from_flags:
-            return args[i + 1] if i + 1 < len(args) else None
-        if arg.startswith("--") and "=" in arg and arg.split("=", 1)[0] in from_flags:
-            return arg.split("=", 1)[1] or None
-        if arg in _VALUE_FLAGS:
+            return args[i + 1] if i + 1 < len(args) else None, args[i + 2 :], False
+        flag, _, value = arg.partition("=")
+        if flag in from_flags and value:
+            return value, args[i + 1 :], False
+        if arg in values:
             i += 2
             continue
-        if arg.startswith("-") or arg in skip_subcommands:
+        if arg.startswith("-") and arg != "--" and _may_take_next(args, i, values, switches):
+            return None, [], True
+        if arg.startswith("-") or arg in skip:
             i += 1
             continue
-        return arg
-    return None
+        return arg, args[i + 1 :], False
+    return None, [], False
+
+
+def _package_token(command: str, args: list[str], skip: frozenset[str]) -> tuple[str | None, bool]:
+    if command in _NPM_RUNNERS:
+        found = _first_package_token(_npm_words(args), _NPM_PACKAGE, _NPM_VALUES, _NPM_SWITCHES, skip)
+    elif command == "pipx":
+        found = _first_package_token(args, frozenset({"--from"}), _PIPX_VALUES, _PIPX_SWITCHES, skip)
+    else:
+        found = _first_package_token(args, frozenset({"--from"}), _UV_VALUES, _UV_SWITCHES, skip)
+    return found[0], found[2]
+
+
+def runner_source(command: str, args: list[str]) -> tuple[str | None, bool]:
+    """The package or image as ``npx``, ``uvx`` or ``docker`` was told, and whether that is uncertain."""
+    if command != "docker":
+        return _package_token(command, args, frozenset())
+    none: frozenset[str] = frozenset()
+    word, rest, uncertain = _first_package_token(args, none, _DOCKER_VALUES, _DOCKER_SWITCHES)
+    for subcommands in ({"container", "image"}, {"pull", "run"}):
+        if word in subcommands:
+            word, rest, uncertain = _first_package_token(rest, none, _DOCKER_RUN_VALUES, _DOCKER_SWITCHES)
+    return word, uncertain
 
 
 def resolve_package_refs(server_config: ServerConfig) -> list[PackageRef]:
@@ -172,17 +285,14 @@ def resolve_package_refs(server_config: ServerConfig) -> list[PackageRef]:
     command = (server_config.command or "").rsplit("/", 1)[-1].lower()
     args = [str(a) for a in server_config.args]
 
+    if command not in _NPM_RUNNERS | _PYPI_RUNNERS:
+        return []
+    token, _ = _package_token(command, args, frozenset({"exec", "run", "tool", "x", "--"}))
+    if not token:
+        return []
     if command in _NPM_RUNNERS:
-        token = _first_package_token(args, {"--package", "-p"})
-        if token:
-            name, version = _split_npm_spec(token)
-            return [PackageRef("npm", name, version)]
-    elif command in _PYPI_RUNNERS:
-        token = _first_package_token(args, {"--from"})
-        if token:
-            name, version = _split_pypi_spec(token)
-            return [PackageRef("pypi", name, version)]
-    return []
+        return [PackageRef("npm", *_split_npm_spec(token))]
+    return [PackageRef("pypi", *_split_pypi_spec(token))]
 
 
 def _iter_pinned_refs(
@@ -425,7 +535,7 @@ class PackageVerifier:
         """
         captured: dict[str, str] = {}
         for ref in resolve_package_refs(server_config):
-            if ref.version is None:
+            if ref.version is None or ":" in ref.name + ref.version:  # a URL is no registry package
                 continue
             digest = self._fetch(ref)
             if digest:
@@ -650,7 +760,7 @@ class ArtifactVerifier:
         """
         capture = ArtifactCapture()
         for ref in resolve_package_refs(server_config):
-            if ref.version is None:
+            if ref.version is None or ":" in ref.name + ref.version:  # a URL is no registry package
                 continue
             label = f"{ref.name}@{ref.version}"
             result = self._fetch(ref)
