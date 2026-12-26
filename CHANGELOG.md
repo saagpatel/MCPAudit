@@ -22,7 +22,8 @@ those that Claude Code lists or that are running. Reports gain fields; `schema_v
   `fail_on.shadowing` among them. So scores, findings and exit codes can change, and a policy with
   `allow_servers` can newly fail. Nothing of Codex or of an extension is started by default.
   `pin --stale` and `--clear-stale` can newly stop with exit code 1 if a Codex or extension source
-  cannot be read.
+  cannot be read, or if the project you are in has a `.codex/config.toml`, which MCPAudit does not
+  read; run `pin` from another folder then.
 - **The way back.** To keep the earlier set, name the clients:
 
   ```bash
