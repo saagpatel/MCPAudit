@@ -294,6 +294,22 @@ def test_registry_remote_must_match_the_exact_endpoint(listed: str) -> None:
     assert resolution.remote is not None and resolution.remote.url == "https://mcp.example.com/mcp"
 
 
+@pytest.mark.parametrize(
+    ("types", "kept"), [(["sse"], "sse"), (["sse", "streamable-http"], "streamable-http")]
+)
+def test_a_listed_address_keeps_its_declared_transport(types: list[str], kept: str) -> None:
+    url = "https://mcp.example.com/mcp"
+    server = {"name": "com.example/remote", "version": "1.0.0", "description": "x"}
+    remotes = [{"type": kind, "url": url} for kind in types]
+    routes = {
+        f"{REGISTRY}/v0.1/servers?search=com.example": {
+            "servers": [{"server": server | {"remotes": remotes}}]
+        }
+    }
+    resolution = Resolver(FakeFetch(routes), REGISTRY).resolve(url)
+    assert resolution.remote is not None and (resolution.remote.type, resolution.remote.url) == (kept, url)
+
+
 def test_registry_match_keeps_the_user_supplied_url() -> None:
     server = {
         "name": "com.example/remote",
