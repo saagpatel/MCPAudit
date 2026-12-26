@@ -13,6 +13,7 @@ CheckStatus = Literal["pass", "warn", "fail", "unknown", "info"]
 Severity = Literal["high", "medium", "low", "info"]
 Verdict = Literal["no_mismatches_observed", "review", "do_not_install", "incomplete"]
 ObservationMode = Literal["container", "outside", "none"]
+Proof = Literal["isolation", "running", "recording", "clean-up"]
 ObservationStatus = Literal["complete", "partial", "failed", "skipped"]
 
 
@@ -112,7 +113,7 @@ class Phase(BaseModel):
     file_changes: list[FileChange] = Field(default_factory=list)
     file_changes_truncated: int = 0
     network: list[NetworkEvent] = Field(default_factory=list)
-    rewrites_checked: bool = True
+    rewrites_checked: bool = False
 
 
 class ToolSummary(BaseModel):
@@ -144,6 +145,11 @@ class Observation(BaseModel):
     prompts: list[str] = Field(default_factory=list)
     resources: int | None = None
     phases: list[Phase] = Field(default_factory=list)
+    # What had to be confirmed: "" once it was, else what was wrong. Absent means never confirmed.
+    proof: dict[Proof, str] = Field(default_factory=dict)
+    # What keeps this from being a whole observation. Only verdict.settle() writes it, and every
+    # reassuring sentence, rule and verdict depends on it being empty.
+    missing: list[str] = Field(default_factory=list)
     synthetic_env: list[str] = Field(default_factory=list)
     sandbox: list[str] = Field(default_factory=list)
     limits: list[str] = Field(default_factory=list)

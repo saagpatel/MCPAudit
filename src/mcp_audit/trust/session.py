@@ -8,15 +8,16 @@ synthetic inputs only; tool results are never resolved, stored, or forwarded.
 from __future__ import annotations
 
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, cast
 
 import anyio
-from mcp import Client
+from mcp import Client, MCPError
 from mcp.client.stdio import StdioServerParameters
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import Implementation
+from mcp.types import CONNECTION_CLOSED, Implementation
 from mcp.types import Tool as SdkTool
 
 from mcp_audit import __version__
@@ -249,12 +250,24 @@ async def _record(observation: Observation, phase: Phase, snapshot: Snapshot, se
     observation.phases.append(phase)
 
 
+@asynccontextmanager
+async def _checked(
+    transport: AbstractAsyncContextManager[Any], after_start: Callable[[], Awaitable[None]] | None
+) -> AsyncIterator[Any]:
+    """The started server's transport, once after_start is through; the handshake comes later."""
+    async with transport as streams:
+        if after_start is not None:
+            await after_start()
+        yield streams
+
+
 async def observe_stdio(
     params: StdioServerParameters,
     snapshot: Snapshot,
     plan: ExercisePlan,
     observation: Observation,
     after_start: Callable[[], Awaitable[None]] | None = None,
+    before_end: Callable[[], Awaitable[None]] | None = None,
 ) -> list[ToolInfo]:
     """Run one session: startup, listing, read-only-safe calls. Phases attribute effects in time."""
     capture = ProtocolCapture(ProtocolObservation())
@@ -264,22 +277,15 @@ async def observe_stdio(
         budget = plan.startup_timeout + plan.max_calls * (plan.call_timeout + plan.settle_seconds + 5) + 30
         try:
             with anyio.fail_after(budget):
-                transport = bounded_stdio_client(params, errlog=errlog)
+                transport = _checked(bounded_stdio_client(params, errlog=errlog), after_start)
                 async with Client(observe_transport(transport, capture), client_info=CLIENT_INFO) as client:
-                    if after_start is not None:
-                        await after_start()
                     with anyio.fail_after(plan.startup_timeout):
                         await _inspect(client, observation, tools)
                     await _record(observation, Phase(name="startup"), snapshot, plan.settle_seconds)
                     await _exercise(client, tools, plan, observation, snapshot)
-            unchecked = [p.name for p in observation.phases if not p.rewrites_checked]
-            observation.status = "partial" if unchecked or observation.status == "partial" else "complete"
-            if unchecked:
-                observation.limits.append(
-                    "Rewrite checks were incomplete during "
-                    + ", ".join(unchecked)
-                    + "; effects may be missing."
-                )
+                    if before_end is not None:
+                        await before_end()
+            observation.status = "partial" if observation.status == "partial" else "complete"
         except Exception as exc:  # noqa: BLE001 - every failure becomes card evidence
             observation.status = "partial" if observation.tools_listed else "failed"
             observation.error = f"Session failed ({_kinds(exc)})."
@@ -289,7 +295,7 @@ async def observe_stdio(
                 except Exception as record_error:  # noqa: BLE001 - the session error already explains it
                     known = isinstance(record_error, SandboxError)
                     reason = str(record_error) if known else type(record_error).__name__
-                    observation.limits.append(f"Startup effects could not be recorded ({reason}).")
+                    observation.proof["recording"] = f"Startup effects could not be recorded ({reason})."
     return tools
 
 
@@ -311,11 +317,21 @@ async def _exercise(
             with anyio.fail_after(plan.call_timeout):
                 result = await client.call_tool(tool.name, arguments)
             phase.is_error = bool(result.is_error)
+            summary.exercised = not phase.is_error
         except TimeoutError:
             phase.error = f"no response within {plan.call_timeout:.0f}s"
+        except MCPError as exc:
+            # Servers use this code for errors of their own, too; the SDK always sends this text.
+            if exc.code == CONNECTION_CLOSED and exc.message == "Connection closed":
+                phase.error = "connection closed"
+            else:
+                phase.is_error = True  # An error is an answer, too.
         except Exception as exc:  # noqa: BLE001 - recorded on the phase
             phase.error = type(exc).__name__
-        summary.exercised = True
+        if not summary.exercised:
+            summary.skip_reason = (
+                f"called, but it {'returned an error' if phase.is_error else 'did not answer'}"
+            )
         await _record(observation, phase, snapshot, plan.settle_seconds)
 
 
@@ -360,6 +376,8 @@ async def observe_remote(
                 ) as client,
             ):
                 await _inspect(client, observation, tools)
+                await client.list_tools(cache_mode="bypass")
+                observation.proof["running"] = ""  # The session was still open at the end.
         observation.status = "partial" if observation.status == "partial" else "complete"
     except Exception as exc:  # noqa: BLE001 - recorded on the card
         leaves = _leaves(exc)

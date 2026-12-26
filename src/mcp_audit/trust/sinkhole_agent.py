@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import signal
 import socket
 import socketserver
 import struct
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import Any
 
 DNS_PORT = 15053
 TCP_PORT = 15001
@@ -30,12 +32,14 @@ UDP_PORT = 15002
 SO_ORIGINAL_DST = 80
 FAKE_NET = ipaddress.IPv4Network("198.18.0.0/15")
 MAX_PEEK = 4096
+MAX_RECORDS = 20_000  # A server can connect without end; the log says when it stops recording.
 
 _lock = threading.Lock()
 _names: dict[str, str] = {}
 _addresses: dict[str, str] = {}
 _seq = 0
 _connections = 0
+_closed = False
 
 
 def whole(name: str) -> str:
@@ -44,8 +48,15 @@ def whole(name: str) -> str:
 
 
 def emit(record: dict[str, object]) -> None:
-    global _seq
+    """Write one numbered line. After the limit or the end nothing follows but the end itself."""
+    global _seq, _closed
     with _lock:
+        if record["kind"] == "end":
+            record, _closed = {"kind": "end", "count": _seq + 1}, True
+        elif _closed:
+            return
+        elif _seq >= MAX_RECORDS:
+            record, _closed = {"kind": "limit"}, True
         _seq += 1
         record = {"seq": _seq, "t": round(time.monotonic(), 3), **record}
         sys.stdout.write(json.dumps(record, sort_keys=True) + "\n")
@@ -167,7 +178,9 @@ def http_request(data: bytes) -> tuple[str, str | None] | None:
     for line in lines[1:]:
         key, _, value = line.partition(":")
         if key.strip().lower() == "host":
-            host = whole(value.strip().lower())
+            name, colon, port = value.strip().lower().rpartition(":")
+            ported = bool(name) and port.isdigit() and len(port) <= 5
+            host = f"{whole(name)}:{port}" if ported else whole(name + colon + port)
     return parts[0].upper() if len(parts[0]) <= 16 else "OVERLONG", host
 
 
@@ -200,10 +213,12 @@ class TcpSink(socketserver.BaseRequestHandler):
             opened["name"] = name
         emit(opened)
         record: dict[str, object] = {"kind": "tcp_detail", "conn": conn}
-        sock.settimeout(1.5)
         data = b""
+        deadline = time.monotonic() + 1.5
         try:
-            while len(data) < MAX_PEEK:
+            # Closed soon, also if a client only trickles: held connections use up the threads.
+            while len(data) < MAX_PEEK and (left := deadline - time.monotonic()) > 0:
+                sock.settimeout(min(left, 0.5))
                 chunk = sock.recv(MAX_PEEK - len(data))
                 if not chunk:
                     break
@@ -232,6 +247,8 @@ class DnsSink(socketserver.BaseRequestHandler):
         reply = dns_answer(packet)
         if reply is not None:
             sock.sendto(reply, self.client_address)
+        else:
+            emit({"kind": "udp", "bytes": len(packet)})  # Not a DNS question, but an attempt.
 
 
 class UdpSink(socketserver.BaseRequestHandler):
@@ -240,7 +257,21 @@ class UdpSink(socketserver.BaseRequestHandler):
         emit({"kind": "udp", "bytes": len(packet)})
 
 
-class Tcp4(socketserver.ThreadingTCPServer):
+class Recorded(socketserver.BaseServer):
+    """Whatever reaches the recorder leaves a line, also if it cannot be handled."""
+
+    def get_request(self) -> Any:
+        try:
+            return super().get_request()
+        except OSError:
+            emit({"kind": "lost"})
+            raise
+
+    def handle_error(self, request: object, client_address: object) -> None:
+        emit({"kind": "lost"})
+
+
+class Tcp4(Recorded, socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
@@ -253,7 +284,7 @@ class Tcp6(Tcp4):
         super().server_bind()
 
 
-class Udp4(socketserver.ThreadingUDPServer):
+class Udp4(Recorded, socketserver.ThreadingUDPServer):
     allow_reuse_address = True
     daemon_threads = True
 
@@ -276,6 +307,8 @@ def main() -> int:
     except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired) as exc:
         emit({"kind": "setup_error", "error": type(exc).__name__})
         return 1
+    # Blocked before any thread starts, so that only sigwait below takes it.
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     servers: list[socketserver.BaseServer] = [
         Udp4(("127.0.0.1", DNS_PORT), DnsSink),
         Tcp4(("127.0.0.1", TCP_PORT), TcpSink),
@@ -293,8 +326,9 @@ def main() -> int:
     for server in servers:
         serve(server)
     emit({"kind": "ready", "ipv6": ipv6})
-    while True:
-        time.sleep(3600)
+    signal.sigwait({signal.SIGTERM})
+    emit({"kind": "end"})
+    return 0
 
 
 if __name__ == "__main__":

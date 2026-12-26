@@ -168,9 +168,18 @@ pin before you share it.
   without its description, and gets no suggested permission.
 - A tool whose name has other characters than `A-Z a-z 0-9 _ -` gets no suggested permission:
   `*` could stand for every tool, and a client can turn `a.b` into `a_b`. The card names it.
-- If a list of prompts or resources fails, the run is incomplete.
-- If the server didn't run, didn't list all its tools or lists a tool name twice, the card
-  suggests no rules, and there is no pin. Tools that were listed still count for mismatches.
+- Good news needs a whole observation: the container runtime confirmed the isolation, the
+  server listed its tools, answered every call and still ran at the end, and recording and
+  clean-up worked. For a remote server the session was still open at the end. Otherwise the
+  card says what is missing, suggests no rules and never ends with `no_mismatches_observed`.
+- If the runtime reports another network than the closed one, the server is stopped at
+  once. This is read as soon as the container exists, before the MCP handshake, but the
+  server can have run for a moment.
+- A call that returned an error was answered, but doesn't count as exercised. If every
+  call returned an error, the observation is not whole.
+- If a list of prompts or resources fails, the observation is not whole.
+- If the server didn't list all its tools or lists a tool name twice, there is no pin. Tools
+  that were listed still count for mismatches.
 - If an address turns out not to be public during the run, the card keeps what was seen
   until then, but suggests neither the address nor a rule, and there is no pin.
 - If one declared argument can't be shown, the suggested launch entry has
@@ -282,6 +291,10 @@ the output says so.
   20,000, or the check fails), the run is partial and no tool gets `allow`.
 - Recorded host names are reduced to letters, digits, `.`, `-` and `:`; any
   other character a server put in a name shows as `?`.
+- The network recorder numbers its lines and stops after 20,000. A missing or unreadable
+  line, an attempt it could not handle, a missing end or a reached limit makes the run
+  incomplete. Attempts that the system drops before they reach the recorder, because a
+  queue is full, are not seen.
 - If write or network recording fails, the run is reported as incomplete
   rather than clean.
 - One short session is observed. Delayed or conditional behaviour may not

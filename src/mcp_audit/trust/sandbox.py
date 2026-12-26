@@ -39,6 +39,7 @@ HOME = "/scratch"
 MAX_CHANGES_PER_PHASE = 200
 STAT_BATCH = 500
 MAX_STAT_PATHS = 20000
+ATTEST_SECONDS = 20.0
 _PASSTHROUGH_ENV = (
     "PATH",
     "HOME",
@@ -257,10 +258,28 @@ def parse_sink_log(output: str, after: int) -> tuple[list[NetworkEvent], int, di
     return events, last, status
 
 
+def sink_log_gap(output: str) -> str:
+    """What keeps the recorder's whole log from being complete, or "": lines 1 to n and an end that says n."""
+    number, record = 0, {}
+    for number, line in enumerate(output.splitlines(), start=1):
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            return "has an unreadable line"
+        if not isinstance(record, dict) or record.get("seq") != number:
+            return "misses a line"
+        if record.get("kind") == "limit":
+            return "reached its limit, so later attempts are not in it"
+        if record.get("kind") == "lost":
+            return "lost an attempt that it could not handle"
+    return "" if record.get("kind") == "end" and record.get("count") == number else "has no proper end"
+
+
 def _text(value: object) -> str | None:
     if not isinstance(value, str) or not value:
         return None
-    return value if len(value) <= 253 else "overlong-name"  # Never a part of it: see the agent.
+    # A name and its port, or a marker, never a part: see the agent.
+    return value if len(value) <= 259 else "overlong-name"
 
 
 _NOT_HOSTNAME = re.compile(r"[^a-z0-9._:-]")
@@ -315,9 +334,9 @@ def sink_context(agent_source: bytes, base_image: str) -> tuple[bytes, str]:
 class Sandbox:
     """One run's containers. Use as an async context manager; exit removes everything it made."""
 
-    def __init__(self, config: SandboxConfig, note: Callable[[str], None] = lambda _: None) -> None:
+    def __init__(self, config: SandboxConfig, cleaned_up: Callable[[str], None] = lambda _: None) -> None:
         self.config = config
-        self.note = note  # Takes what has to be said about the clean-up.
+        self.cleaned_up = cleaned_up  # Called with "" or with what can be left.
         self.name = Path(config.binary).name
         resolved = shutil.which(config.binary)
         if resolved is None:
@@ -329,6 +348,8 @@ class Sandbox:
         self.server = f"mcp-audit-trust-server-{run_id}"
         self.installer = f"mcp-audit-trust-install-{run_id}"
         self.image = f"mcp-audit-trust-run:{run_id}"
+        self.sink_id: str | None = None
+        self.stopped_early = False  # Because the server was not in the closed network.
         self.runtime: str | None = None
         self.ipv6 = False
         self._seen = _Seen()
@@ -374,8 +395,8 @@ class Sandbox:
                     await self.docker(verb, "-f", name)
                 except SandboxError:
                     left.append(name)
-        if left:
-            self.note(f"Cleaning up failed, so these can be left: {', '.join(left)}. They carry {LABEL}.")
+        text = f"Cleaning up failed, so these can be left: {', '.join(left)}. They carry {LABEL}."
+        self.cleaned_up(text if left else "")
 
     async def prepare(self, package: PackageRef) -> Prepared:
         """Install the package into a fresh container and commit it as the run image."""
@@ -491,7 +512,7 @@ class Sandbox:
                 "build", "--quiet", *_NO_PROXY_BUILD_ARGS, "--tag", tag, "-", input=context, timeout=300
             )
         self._made.insert(0, ("rm", self.sink))
-        await self.docker(
+        started = await self.docker(
             "run",
             "--detach",
             "--name",
@@ -515,6 +536,7 @@ class Sandbox:
             *_NO_PROXY_ENV,
             tag,
         )
+        self.sink_id = (started.stdout.decode("utf-8", "replace").split() or [""])[-1]
         with anyio.move_on_after(20):
             while True:
                 logs = await self.docker("logs", self.sink, check=False)
@@ -564,24 +586,39 @@ class Sandbox:
         docker_args += ["--entrypoint", prepared.command[0], prepared.image, *prepared.command[1:], *args]
         return StdioServerParameters(command=self.binary, args=docker_args, env=self.env)
 
-    async def attest(self) -> list[str]:
-        """Read back the server container's isolation settings from the runtime."""
+    async def attest(self) -> tuple[list[str], str]:
+        """The server container's isolation as the runtime reports it: the facts, and what isn't confirmed.
+
+        Asked as soon as the container exists. A server outside the closed network is stopped at once.
+        """
         asked = "|".join(template for template, _, _ in _ISOLATION.values())
-        result = await self.docker("inspect", "--format", asked, self.server, check=False)
+        deadline = anyio.current_time() + ATTEST_SECONDS
+        while True:
+            result = await self.docker("inspect", "--format", asked, self.server, check=False)
+            if result.returncode == 0 or anyio.current_time() > deadline:
+                break
+            await anyio.sleep(0.05)
         if result.returncode != 0:
-            return ["Server container settings could not be read back."]
+            return [], "The isolation settings could not be read back."
         parts = result.stdout.decode("utf-8", "replace").strip().split("|")
         if len(parts) != len(_ISOLATION):
-            return ["Server container settings could not be parsed."]
-        facts = []
+            return [], "The isolation settings could not be parsed."
+        facts, doubts = [], []
         for part, (label, (_, wanted, text)) in zip(parts, _ISOLATION.items(), strict=True):
-            as_asked = part.startswith("container:") if wanted is None else part in wanted
-            facts.append(
-                f"{label}: {text}."
-                if as_asked
-                else f"{label}: the runtime reports something else than was asked for."
-            )
-        return facts
+            if part in (wanted or {f"container:{self.sink}", f"container:{self.sink_id}"}):
+                facts.append(f"{label}: {text}.")
+                continue
+            doubts.append(f"{label}: the runtime reports something else than was asked for.")
+            if wanted is None:
+                self.stopped_early = True
+                await self.docker("kill", self.server, check=False)
+                doubts.append("The server was stopped, because its network was not the closed one.")
+        return facts, " ".join(doubts)
+
+    async def running(self) -> bool:
+        """Whether the server still runs; a server that ended early was not observed to the end."""
+        state = await self.docker("inspect", "--format", "{{.State.Running}}", self.server, check=False)
+        return state.returncode == 0 and state.stdout.strip() == b"true"
 
     async def snapshot(self) -> PhaseRecord:
         """Changes and egress attempts since the previous snapshot.
@@ -652,6 +689,15 @@ class Sandbox:
             network=events,
             rewrites_checked=complete,
         )
+
+    async def recorder_gap(self) -> str:
+        """Stop the network recorder after the last snapshot and check its log as a whole."""
+        await self.docker("stop", "--time", "5", self.sink)
+        logs = await self.docker("logs", self.sink)
+        output = logs.stdout.decode("utf-8", "replace")
+        late, _, _ = parse_sink_log(output, self._seen.last_seq)
+        gap = sink_log_gap(output) or ("has attempts after the last snapshot" if late else "")
+        return f"The network record {gap}." if gap else ""
 
     async def _stat(self, paths: list[str]) -> dict[str, str] | None:
         """Size and mtime of paths inside the running server, in bounded batches.

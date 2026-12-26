@@ -20,13 +20,16 @@ _MODE_LABEL = {
     "outside": "outside view only (remote server)",
     "none": "not observed",
 }
+# The first only if the observation is whole.
+_NOTHING = "no writes, no network"
+_UNSURE = "not fully observed"
 
 
 def _t(value: object) -> str:
     return strip_controls(str(value))
 
 
-def _phase_line(phase: Phase) -> str:
+def _phase_line(phase: Phase, whole: bool) -> str:
     bits: list[str] = []
     if phase.file_changes:
         bits.append(f"{len(phase.file_changes) + phase.file_changes_truncated} file change(s)")
@@ -37,7 +40,7 @@ def _phase_line(phase: Phase) -> str:
         bits.append(f"error: {phase.error}")
     elif phase.is_error:
         bits.append("tool returned an error result")
-    return f"{phase.name}: " + ("; ".join(bits) if bits else "no writes, no network")
+    return f"{phase.name}: " + ("; ".join(bits) if bits else _NOTHING if whole else _UNSURE)
 
 
 def terminal(card: VerdictCard) -> str:
@@ -58,6 +61,7 @@ def terminal(card: VerdictCard) -> str:
         lines.append(f"  remote   {_t(target.remote.url)}")
     if obs.error:
         lines.append(f"  error    {_t(obs.error)}")
+    lines.extend(f"  missing  {_t(gap)}" for gap in obs.missing)
     lines += ["", "Claims"]
     if target.description:
         lines.append(f"  description: {_t(target.description)}")
@@ -68,21 +72,22 @@ def terminal(card: VerdictCard) -> str:
         lines.append(f"  tools: {len(obs.tools)} listed, {read_only} declared read-only")
     lines += ["", "Touched"]
     if not obs.phases:
-        unseen = (
-            "not observable from outside (remote server)" if obs.mode == "outside" else "nothing observed"
-        )
+        unseen = "not observable from outside (remote server)" if obs.mode == "outside" else "not observed"
         lines.append("  " + unseen)
     for phase in obs.phases:
-        lines.append("  " + _t(_phase_line(phase)))
+        lines.append("  " + _t(_phase_line(phase, not obs.missing)))
         for change in phase.file_changes[:5]:
             kind = "entries" if change.entries_only else change.change
             lines.append(f"      {kind:<8} {_t(change.path)}")
     exercised = [t.name for t in obs.tools if t.exercised]
     if obs.tools:
         lines.append(f"  exercised: {', '.join(map(_t, exercised)) if exercised else 'none'}")
+        called = {phase.tool for phase in obs.phases}
+        failed = [t for t in obs.tools if t.name in called and not t.exercised]
+        lines.extend(f"      {_t(t.name)}: {_t(t.skip_reason)}" for t in failed)
     lines += ["", "Mismatches"]
     if not card.mismatches:
-        lines.append("  none")
+        lines.append(f"  {_UNSURE if obs.missing else 'none'}")
     for mismatch in card.mismatches:
         tool = f" [{_t(mismatch.tool)}]" if mismatch.tool else ""
         lines.append(f"  {mismatch.severity.upper():<6} {mismatch.rule}{tool} {_t(mismatch.summary)}")
@@ -167,6 +172,8 @@ def html(card: VerdictCard) -> str:
         facts.append(("Synthetic env", escape(", ".join(obs.synthetic_env))))
     if obs.error:
         facts.append(("Error", escape(obs.error)))
+    if obs.missing:
+        facts.append(("Missing", "<br>".join(map(escape, obs.missing))))
     parts = [
         "<!doctype html><html lang=en><head><meta charset=utf-8>",
         '<meta name=viewport content="width=device-width,initial-scale=1">',
@@ -203,7 +210,7 @@ def html(card: VerdictCard) -> str:
                 _row(
                     f"<code>{escape(tool.name)}</code><div class=note>{escape(tool.description or '')}</div>",
                     escape(declared or "no hints"),
-                    escape(", ".join(tool.inferred) or "none"),
+                    escape(", ".join(tool.inferred) or "no keyword found"),
                     "yes" if tool.exercised else escape(tool.skip_reason or "no"),
                 )
             )
@@ -226,7 +233,7 @@ def html(card: VerdictCard) -> str:
         label = escape(phase.name)
         if phase.error or phase.is_error:
             label += f"<div class=note>{escape(phase.error or 'returned an error result')}</div>"
-        nothing = "none" if obs.tools_listed else "not known"
+        nothing = _UNSURE if obs.missing else "none"
         parts.append(_row(label, files or nothing, net or nothing))
     if not obs.phases:
         unseen = "not observable from outside" if obs.mode == "outside" else "not observed"
@@ -244,7 +251,12 @@ def html(card: VerdictCard) -> str:
         ]
         parts.append("</table></div>")
     else:
-        parts.append("<p>None found between what it claims and what it did.</p>")
+        text = (
+            "Not compared as a whole."
+            if obs.missing
+            else "None found between what it claims and what it did."
+        )
+        parts.append(f"<p>{text}</p>")
     parts.append("<h2>Suggested lines</h2>")
     for suggestion in card.suggestions:
         parts.append(f"<b>{escape(suggestion.title)}</b><pre>{escape(suggestion.body)}</pre>")
