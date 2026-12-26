@@ -1104,7 +1104,11 @@ def _source_pin_names(config_only: bool) -> set[str]:
     ]
     problems += [
         one_line(redact_text(w.message.split(" To go on")[0]))
-        + " To go on, move or change that file, or run pin from another folder."
+        + (
+            " To go on, remove that setting."
+            if "project_root_markers" in w.message
+            else " To go on, move or change that file, or run pin from another folder."
+        )
         for w in found.warnings
         if w.code == "codex_config_not_read"
     ]
