@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 from dataclasses import dataclass, field
+from functools import partial
 from urllib.parse import urlsplit
 
 import anyio
@@ -13,12 +14,12 @@ from mcp_audit.models import ToolInfo
 from mcp_audit.trust.models import Check, Observation, PackageRef, Phase, Resolution, TrustPin, VerdictCard
 from mcp_audit.trust.resolve import SYNTHETIC_VALUE, Resolver
 from mcp_audit.trust.sandbox import PROXY_NAMES, Sandbox, SandboxConfig, SandboxError
-from mcp_audit.trust.session import ExercisePlan, observe_remote, observe_stdio
+from mcp_audit.trust.session import NOT_PUBLIC, ExercisePlan, observe_remote, observe_stdio
 from mcp_audit.trust.verdict import build_card, build_pin, compare_pin
 
 SINKHOLE_POLICY = (
-    "sinkhole: DNS is answered with placeholder addresses and every TCP connection and UDP datagram "
-    "is captured inside the sandbox; nothing leaves it"
+    "sinkhole: DNS is answered with placeholder addresses and every {ipv4}TCP connection "
+    "and UDP datagram is captured inside the sandbox{ipv6}; nothing leaves it"
 )
 CONTAINER_LIMITS = (
     "File reads are not recorded; writes are measured against the freshly installed image.",
@@ -69,7 +70,7 @@ def synthetic_env(package: PackageRef) -> dict[str, str]:
 async def observe_container(
     package: PackageRef, options: TrustOptions, checks: list[Check] | None = None
 ) -> tuple[Observation, list[ToolInfo], list[str] | None]:
-    observation = Observation(mode="container", status="failed", network_policy=SINKHOLE_POLICY)
+    observation = Observation(mode="container", status="failed")
     env = synthetic_env(package)
     observation.synthetic_env = sorted(env)
     if proxies := sorted(var.name for var in package.env if var.required and var.name in PROXY_NAMES):
@@ -81,7 +82,7 @@ async def observe_container(
         "with install scripts and source builds "
         + ("enabled." if options.sandbox.allow_install_scripts else "disabled.")
     )
-    async with Sandbox(options.sandbox) as sandbox:
+    async with Sandbox(options.sandbox, partial(observation.proof.__setitem__, "clean-up")) as sandbox:
         observation.runtime = sandbox.runtime
         try:
             prepared = await sandbox.prepare(package)
@@ -102,17 +103,27 @@ async def observe_container(
                 f" ({prepared.base_digest})" if prepared.base_digest else ""
             )
             await sandbox.start_sink()
+            only = {"ipv4": "", "ipv6": ""}
+            if not sandbox.ipv6:
+                only = {"ipv4": "IPv4 ", "ipv6": ", and IPv6 is blocked without a record"}
+            observation.network_policy = SINKHOLE_POLICY.format(**only)
         except SandboxError as exc:
             observation.error = str(exc)
             observation.limits.insert(0, install)
             return observation, tools, command
 
         async def attest() -> None:
-            observation.sandbox = await sandbox.attest()
+            observation.sandbox, observation.proof["isolation"] = await sandbox.attest()
+            if sandbox.stopped_early:
+                raise SandboxError("The server was not in the closed network.")
+
+        async def before_end() -> None:
+            ended = "The server ended by itself, so it was not observed to the end."
+            observation.proof["running"] = "" if await sandbox.running() else ended
 
         params = sandbox.server_parameters(prepared, package.arguments, env)
-        tools = await observe_stdio(params, sandbox.snapshot, options.plan, observation, attest)
-        observation.limits = [install, *CONTAINER_LIMITS, *observation.limits]
+        tools = await observe_stdio(params, sandbox.snapshot, options.plan, observation, attest, before_end)
+        observation.limits[:0] = [install, *CONTAINER_LIMITS]
         try:
             await sandbox.stop_server()
             record = await sandbox.snapshot()
@@ -125,9 +136,9 @@ async def observe_container(
                     rewrites_checked=record.rewrites_checked,
                 )
             )
+            observation.proof.setdefault("recording", await sandbox.recorder_gap())
         except SandboxError as exc:
-            observation.status = "partial" if observation.status == "complete" else observation.status
-            observation.limits.append(f"Shutdown was not recorded: {exc}")
+            observation.proof["recording"] = f"Shutdown was not recorded: {exc}"
         if not sandbox.ipv6:
             observation.limits.append("IPv6 attempts were blocked but not recorded.")
     return observation, tools, command
@@ -147,13 +158,10 @@ def remote_refusal(url: str, user_supplied: bool) -> str | None:
     try:
         infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
     except OSError:
-        return f"The remote host {host} did not resolve."
+        return "The remote host did not resolve."
     addresses = {ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]) for info in infos}
     if not addresses or any(not address.is_global for address in addresses):
-        return (
-            f"The registry-supplied remote host {host} resolves to a non-public address; "
-            "not connecting. Pass the URL directly to connect anyway."
-        )
+        return NOT_PUBLIC
     return None
 
 
@@ -178,7 +186,7 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
                 resolution.remote.url, options.plan, observation, public_only=resolution.kind != "url"
             )
         else:
-            observation.status, observation.error = "skipped", refusal
+            observation.status, observation.error, observation.refused = "skipped", refusal, True
     else:
         reason = (
             f"{package.registry_type} package with {package.transport} transport "
@@ -188,6 +196,9 @@ async def run_trust(target: str, resolver: Resolver, options: TrustOptions) -> T
         )
         observation = Observation(mode="none", status="skipped", error=reason)
     # An empty listing still pins: a server that drops every tool is drift too.
-    pin = build_pin(resolution, observation, tools) if observation.tools_listed else None
+    sound = observation.tools_listed and not observation.refused
+    pin = build_pin(resolution, observation, tools) if sound else None
     drift = compare_pin(options.previous_pin, pin) if options.previous_pin and pin else []
-    return TrustResult(card=build_card(resolution, observation, drift, command), pin=pin)
+    card = build_card(resolution, observation, drift, command)
+    card.pin_surface_sha256 = pin.surface_sha256 if pin else None
+    return TrustResult(card=card, pin=pin)
