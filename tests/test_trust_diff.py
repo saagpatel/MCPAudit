@@ -175,11 +175,15 @@ def test_a_run_that_is_not_whole_is_never_compared(edit: Edit, reason: str) -> N
 
 def test_failed_calls_are_counted_and_shown() -> None:
     def fail(obs: Observation) -> None:
-        obs.phases[1].is_error = True
+        obs.phases[1].is_error, obs.tools[0].exercised = True, False  # As a real run does.
 
-    diff = diff_cards([card("1")], [card("2", edit=fail)])
+    old, failed = card("1"), card("2", edit=fail)
+    diff = diff_cards([old], [failed])
     assert [c.text for c in diff.changes] == ["call failed: the call returned an error"]
-    assert diff.new.tools_failed == 1 and diff.new.tools_run_max == 1
+    assert (diff.new.tools_failed, diff.new.tools_run_max, diff.gaps) == (1, 1, [])
+    assert "1 of 2 tools ran, 1 call(s) failed" in terminal(diff_cards([failed], [failed]))
+    # It was called before, only without success, so its first file is a plain change.
+    assert _changes(failed, card("2", files=("/data/x",))) == ["file write: added /data/x"]
 
 
 def _only_startup(obs: Observation) -> None:

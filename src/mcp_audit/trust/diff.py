@@ -153,10 +153,9 @@ def _effects(card: VerdictCard) -> _Run:
             tuple(tool.inferred),
             tuple(tool.injection),
         )
-        if tool.exercised:
-            run.called.add(tool.name)
-            run.failed += tool.name in failed_tools
-            run.ran += tool.name not in failed_tools
+    # Not from `exercised`, which a card sets only for calls that worked.
+    run.called = {phase.tool for phase in card.observation.phases if phase.tool}
+    run.failed, run.ran = len(failed_tools), len(run.called - failed_tools)
     return run
 
 
