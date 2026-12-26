@@ -266,7 +266,7 @@ def test_zero_source_hook_translation_differs_only_by_no_sources_warning() -> No
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads files regardless of mode bits")
-def test_unreadable_source_uses_scan_wording_only_under_the_selector(tmp_path: Path) -> None:
+def test_unreadable_source_uses_scan_wording(tmp_path: Path) -> None:
     source = tmp_path / ".mcp.json"
     _write(source, {"mcpServers": _servers("unreadable")})
     # One accepted source keeps the comparison free of no_sources_reviewed.
@@ -284,8 +284,7 @@ def test_unreadable_source_uses_scan_wording_only_under_the_selector(tmp_path: P
     assert _stable(actual) == _stable(expected)
     assert exit_code == plain_exit == 0
     plain_text = json.dumps(_stable(plain))
-    assert "unreadable config: PermissionError" in plain_text
-    assert "unreadable config file:" not in plain_text
+    assert "unreadable config file: PermissionError" in plain_text
 
 
 @pytest.mark.parametrize(

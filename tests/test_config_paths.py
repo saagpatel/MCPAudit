@@ -319,5 +319,5 @@ def test_cli_unreadable_empty_state(tmp_path: Path) -> None:
         )
     assert result.exit_code == 1
     assert "Cannot review" in result.output
-    assert "unreadable config: PermissionError" in result.output
+    assert "unreadable config file: PermissionError" in result.output
     assert "Scanned: no" in result.output

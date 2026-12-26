@@ -1,12 +1,13 @@
 """Shared parsing for individual MCP server config entries."""
 
+import hashlib
+import json
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from mcp_audit.discovery._config import record_issue
-from mcp_audit.discovery.base import ConfigParseError, is_project_config
+from mcp_audit.discovery.base import ConfigParseError, is_project_config, record_issue
 from mcp_audit.models import ClientType, ServerConfig, TransportType
 
 
@@ -47,7 +48,7 @@ def parse_server_entry(
     if not isinstance(args, list):
         args = []
 
-    return ServerConfig(
+    server = ServerConfig(
         name=name,
         client=client,
         config_path=config_path,
@@ -61,6 +62,14 @@ def parse_server_entry(
         url=entry.get("url") or None,
         headers_keys=headers_keys,
     )
+    try:  # Empty fields and a type that is the default say nothing; false and 0 do.
+        stated = {key: value for key, value in entry.items() if value not in (None, "", [], {})}
+        stated["type"] = transport.value
+        said = json.dumps(stated, sort_keys=True, default=str)
+    except Exception:  # not from JSON: like no other entry
+        said = str(id(entry))
+    server._definition = hashlib.sha256(said.encode()).hexdigest()
+    return server
 
 
 def parse_server_map(
@@ -71,8 +80,11 @@ def parse_server_map(
     project_path: str | None = None,
     *,
     map_pointer: str = "/mcpServers",
+    named: bool = False,
 ) -> list[ServerConfig]:
     """Keep valid sibling entries and report malformed entries without their values."""
+    if servers is None and not named:  # null says "no servers", but not in a file the user named
+        return []
     if not isinstance(servers, dict):
         raise ConfigParseError(config_path, client, "server map is not an object")
     results: list[ServerConfig] = []
