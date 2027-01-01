@@ -26,13 +26,14 @@ KINDS = {
 
 def read_notes(folder: Path) -> tuple[list[Path], dict[str, list[str]]]:
     """Every note and its lines by kind. Any bad note stops the run before a write."""
-    paths = sorted(path for path in folder.glob("*.md") if path.name != "README.md")
+    found = folder.glob("*")  # not "*.md": a note saved wrongly must not be left out in silence
+    paths = sorted(p for p in found if p.name != "README.md" and not p.name.startswith("."))
     entries: dict[str, list[str]] = {}
     for path in paths:
         _, dot, kind = path.stem.rpartition(".")
-        lines = path.read_text(encoding="utf-8").strip().splitlines()
-        if not dot or kind not in KINDS:
+        if path.is_dir() or path.suffix != ".md" or not dot or kind not in KINDS:
             raise SystemExit(f"{path.name}: name it <branch>.<{'|'.join(KINDS)}>.md")
+        lines = path.read_text(encoding="utf-8").strip().splitlines()
         if not lines or not lines[0].startswith("- ") or any(line.startswith("#") for line in lines):
             raise SystemExit(f"{path.name}: write the entry as it should read, from '- ', no headings")
         entries.setdefault(kind, []).extend(lines)

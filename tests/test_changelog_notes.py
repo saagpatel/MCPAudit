@@ -76,7 +76,7 @@ def test_a_dry_run_prints_the_section_and_writes_nothing(
 @pytest.mark.parametrize(
     ("name", "text"),
     [("one.md", "- One.\n"), ("one.fix.md", "- One.\n"), ("one.fixed.md", ""), ("one.fixed.md", "One.\n")]
-    + [("one.fixed.md", "- One.\n## [9.9.9]\n")],
+    + [("one.fixed.md", "- One.\n## [9.9.9]\n"), ("one.fixed.txt", "- One.\n")],
 )
 def test_a_bad_note_stops_before_any_write(repo: Path, name: str, text: str) -> None:
     note(repo, "good.added.md", "- Good.\n")
@@ -85,6 +85,13 @@ def test_a_bad_note_stops_before_any_write(repo: Path, name: str, text: str) -> 
         changelog.main(["build"])
     assert log(repo) == HEAD + TAIL
     assert (repo / "changes/good.added.md").exists()
+
+
+def test_a_note_in_a_folder_is_not_left_out_in_silence(repo: Path) -> None:
+    (repo / "changes/fix").mkdir()
+    note(repo, "fix/one.fixed.md", "- One.\n")
+    with pytest.raises(SystemExit, match="fix: name it"):
+        changelog.main(["build"])
 
 
 def test_path_turns_every_slash_of_the_branch_into_a_dash(
