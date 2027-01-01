@@ -1,0 +1,14 @@
+# Change notes
+
+Each change adds its own note here and leaves `CHANGELOG.md` alone, so that changes made side by
+side do not collide there.
+
+1. `python3 scripts/changelog.py path fixed` prints the file name for your branch. Kinds: `upgrade`,
+   `added`, `changed`, `removed`, `fixed`, `security`.
+2. Write the entry in that file as it should read in the log, starting with `- `.
+
+To correct an entry that is still a note, edit the note. Edit `CHANGELOG.md` itself only to correct
+text that is already in it, or for a release.
+
+At release, `python3 scripts/changelog.py build` moves the notes under `[Unreleased]` and deletes
+them. Add `--dry-run` to look first.

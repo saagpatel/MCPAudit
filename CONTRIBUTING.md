@@ -182,7 +182,9 @@ You can also use `make` if you prefer — see the [Makefile](Makefile) for all a
 
 3. **Add or update tests** for any changed behavior. The CI matrix runs against Python 3.11 through 3.14 — keep compatibility in mind.
 
-4. **Update CHANGELOG.md** under the `[Unreleased]` section.
+4. **Add a change note** for anything users should read about, and leave `CHANGELOG.md` alone.
+   `python3 scripts/changelog.py path fixed` prints the file name for your branch. Write the entry
+   there as it should read in the log. See [changes/README.md](changes/README.md).
 
 5. **Run the full check suite** before pushing:
    ```bash

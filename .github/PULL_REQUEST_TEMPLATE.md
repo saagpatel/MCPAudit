@@ -12,7 +12,7 @@
 
 - [ ] Canonical verifier passes (`uv run pytest`, `uv run ruff check`, `uv run mypy .`)
 - [ ] **Security implications considered** — does this change affect risk scoring, threat detection, config parsing, or output that feeds into AI systems? If yes, describe the implications below.
-- [ ] CHANGELOG.md updated under `[Unreleased]`
+- [ ] Change note added in `changes/` (`CHANGELOG.md` left alone, see `changes/README.md`)
 - [ ] New or changed behavior is documented (README, docstrings, or both)
 
 ## Security implications

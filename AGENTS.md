@@ -39,4 +39,4 @@ Run `make check` for lint, formatting, type checking, and the default test suite
 
 ## Delivery
 
-Use small Conventional Commits. Before proposing a release, follow `maintainers/RELEASE-CHECKLIST.md`; do not claim hosted CI, publication, or runtime behavior from local checks alone.
+Use small Conventional Commits. Put the log entry for a change in its own note (see `changes/README.md`) and leave `CHANGELOG.md` alone. Before proposing a release, follow `maintainers/RELEASE-CHECKLIST.md`; do not claim hosted CI, publication, or runtime behavior from local checks alone.

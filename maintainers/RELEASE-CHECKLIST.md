@@ -58,6 +58,9 @@ so a quoted marker value such as `extra == "labs "` never passes as `labs`.
 
 ## Candidate Metadata Check
 
+- The change notes are in the log: look with `python3 scripts/changelog.py build --dry-run`, then
+  run it without `--dry-run` and commit the result, before `[Unreleased]` is retitled. Only
+  `README.md` is left in `changes/`.
 - `pyproject.toml`, `docs/release-state.json`, and `CHANGELOG.md` agree on the
   candidate version.
 - While `docs/release-state.json` has `status: candidate`, `server.json`,
