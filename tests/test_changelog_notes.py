@@ -63,7 +63,9 @@ def test_no_notes_and_a_second_run_change_nothing(repo: Path) -> None:
     assert log(repo) == once
 
 
-def test_dry_run_prints_the_section_and_writes_nothing(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_dry_run_prints_the_section_and_writes_nothing(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     note(repo, "one.fixed.md", "- One.\n")
     changelog.main(["build", "--dry-run"])
     assert capsys.readouterr().out == "## [Unreleased]\n\n### Fixed\n\n- One.\n\n"
