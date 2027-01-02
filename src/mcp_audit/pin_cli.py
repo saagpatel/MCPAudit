@@ -176,6 +176,10 @@ def pin_command(
         raise click.UsageError("--server, --clear and --refresh need a name. No pins were changed.")
     if config_only and not extra_config:
         raise click.UsageError("--config-only requires --config.")
+    if pin_file:
+        from mcp_audit.artifact_paths import refuse_settings_as_pin_file
+
+        refuse_settings_as_pin_file(Path(pin_file), Path(extra_config) if extra_config else None)
 
     if ctx.invoked_subcommand is not None:
         if any((server_name, clear_server, clear_stale, status, stale, refresh_server, apply_refresh)):

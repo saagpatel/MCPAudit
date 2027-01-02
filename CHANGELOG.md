@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.2] - 2027-01-02
+
+MCPAudit 4.2.2 is 4.2.1 plus security fixes. Report fields and `schema_version` do not change.
+What to do if this happened to you is in the [release notes](docs/4.2.2-RELEASE-NOTES.md).
+
+### Security
+
+- `pin --pin-file` and the `lab` commands with `--force` no longer replace a settings file of an MCP
+  client. Before, `mcp-audit pin --pin-file ~/.claude.json` ended with exit code 0 and had rewritten
+  Claude Code's settings as a pin file, and `lab agent-ui scan FILE --json ~/.claude.json --force` put
+  a report in their place. Both now end with exit code 2 and leave the file as it is.
+- `pin` no longer writes through a link that lies beside the pin file under the name of one of its
+  helper files, and no longer takes a link to a file that holds something other than pins. In a folder
+  that somebody else prepared, such links could lead to any file of yours.
+- `checkup` no longer writes its usual card, `checkup.html`, through a link of that name.
+- The GitHub Action no longer writes its `sarif` and `json` reports through a link, nor through a
+  linked folder in a relative path, and uploads none. It stops with exit code 2 before the scan. A
+  pull request could bring such a link. Of a full path, only the file itself is checked. With
+  `working-directory`, the upload now takes the report of the run, not a file of the same name in
+  the top folder.
+- Not covered: a report file that you name yourself in `check`, `checkup`, `inspect` or `watch`. If it is
+  a link, the report is still written to where the link leads, unless that is a settings file.
+  A linked folder in the path of such a report is followed in the same way.
+- Not covered either: A `working-directory` of the Action that is a link, or lies in a linked folder, is
+  still followed.
+- Not covered: a linked folder in the path that you give as `--pin-file`. `pin` follows it, unless it
+  leads to a settings file.
+- Not covered, as in 4.2.1: Claude Desktop's `config.json` and `developer_settings.json` on Windows,
+  and a settings link inside an extensions folder or a Codex or VS Code profile whose target has
+  another name. Nor are settings that a client keeps under a name and in a place that are not on the
+  list under 4.2.1.
+
+### Changed
+
+- `pin` takes no settings file of a client as its pin file, whatever it is asked to do, `--status`
+  included. It refuses the places that clients are known to use, and names like theirs (the list is
+  under 4.2.1). Pins that you already keep under such a name, for example `.claude/pins.json`, keep
+  working: a file that holds only pins is recognized. In a `.claude`, `.codex`, `.cursor` or `.vscode`
+  folder, names that end in `.yaml` or `.yml` are always free for pins.
+- Pins that lie at the very place of a client's settings, such as `.vscode/mcp.json` or
+  `.claude/settings.json` of the project you are in, are refused now. So is a damaged pin file with a
+  name like that of settings. Move the file to another name yourself and give that to `--pin-file`.
+- `pin` refuses a pin file that is the file given as `--config`.
+- `pin` refuses a link to an empty or damaged pin file. Give the real path of that file instead.
+- `pin` stops with exit code 1 if the lock file beside the pin file is a link or can't be opened.
+- The `lab` commands refuse an output that is one file under several names (hard links).
+
+### Fixed
+
+- The demo commands in `docs/MCP-TRUST-PACKET.md` run the current `fastmcp-builder` and `mcp-audits`
+  releases instead of old pinned ones, and the example workflow `examples/ci/forge-then-audit.yml`
+  builds its server with `fastmcp-builder` 0.5.0.
+
+### Release boundary details
+
+Release status: approved
+Publication decision: GO
+
+Release metadata for all three distributions, the Registry descriptor, Action
+examples, pre-commit example, and `docs/release-state.json` identify 4.2.2.
+Until publication completes, those source references are proposed release
+identities rather than proof that any public artifact or Registry entry exists.
+To go back to 4.2.1, install `mcp-audits==4.2.1`, or `mcp-audits[labs]==4.2.1` if
+labs is in the same environment. That also brings back the faults fixed here.
+
 ## [4.2.1] - 2027-01-01
 
 MCPAudit 4.2.1 is 4.2.0 plus security fixes. Report fields and `schema_version` do not change.
@@ -3400,7 +3465,8 @@ real workstations; API surface may still shift before the `1.0.0` stable cut.
 - Risk score output with pass/warn/fail thresholds
 - `mcp-audit` CLI entry point
 
-[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v4.2.1...HEAD
+[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v4.2.2...HEAD
+[4.2.2]: https://github.com/saagpatel/MCPAudit/compare/v4.2.1...v4.2.2
 [4.2.1]: https://github.com/saagpatel/MCPAudit/compare/v4.2.0...v4.2.1
 [4.2.0]: https://github.com/saagpatel/MCPAudit/compare/v4.1.1...v4.2.0
 [4.1.1]: https://github.com/saagpatel/MCPAudit/compare/v4.1.0...v4.1.1

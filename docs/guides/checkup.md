@@ -5,7 +5,7 @@ Markdown sticker line. It shows counts, date, coverage-qualified grade or
 **Preview**, and “reach and hygiene, not a safety certificate.” Names are absent
 unless `--names` is supplied; even then, paths, hostnames, credential key names
 and tool text stay out of the card. Nothing is uploaded. The default destination
-is `checkup.html`. `checkup --connect --server ID` uses the same explicit
+is `checkup.html`; if that is a link, nothing is written. `checkup --connect --server ID` uses the same explicit
 connection boundary as `check` and adds the card's metadata checks.
 
 An accepted legacy `scan --skip-connect --card checkup.html` form runs the

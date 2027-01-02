@@ -312,3 +312,76 @@ def test_recorded_failure_is_enforced_by_action_gate() -> None:
         ["bash", "-c", gate["run"]], env={**os.environ, "CODE": "2"}, capture_output=True, text=True
     )
     assert result.returncode == 2
+
+
+@pytest.mark.parametrize(("key", "extra"), [("SARIF", {}), ("JSON", {"SARIF": ""})])
+def test_the_action_writes_no_report_through_a_link(
+    run_action: RunAction, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, extra: dict[str, str]
+) -> None:
+    """The checkout can be somebody else's pull request."""
+    monkeypatch.chdir(tmp_path)
+    Path("report.out").symlink_to(tmp_path / "elsewhere")
+    result, calls, output = run_action(CAPABILITY="expanded", **extra, **{key: "report.out"})
+    assert "is a link" in result.stderr and "exit-code=2" in output
+    assert calls == [["check", "--help"]]
+    result, calls, output = run_action(CAPABILITY="expanded", **extra, **{key: "/dev/stdout"})
+    assert "exit-code=0" in output and len(calls) == 2
+
+
+@pytest.mark.parametrize("value", ["results/a.out", "./results/deep/a.out", "results/../a.out"])
+@pytest.mark.parametrize("key", ["SARIF", "JSON"])
+def test_the_action_writes_no_report_into_a_linked_folder(
+    run_action: RunAction, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, value: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "elsewhere/deep").mkdir(parents=True)
+    Path("results").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    result, calls, output = run_action(CAPABILITY="expanded", **{"SARIF": "", key: value})
+    assert "is a link" in result.stderr and "exit-code=2" in output and len(calls) == 1
+    # A full path is the choice of whoever wrote the workflow; /tmp is such a link on macOS.
+    result, calls, output = run_action(CAPABILITY="expanded", **{"SARIF": "", key: str(tmp_path / value)})
+    assert "exit-code=0" in output and len(calls) == 2
+
+
+def _upload(folder: Path, sarif: str, working_directory: str = ".") -> dict[str, str]:
+    """What the step before the upload says, run where the action runs it."""
+    steps = yaml.safe_load((ROOT / "action.yml").read_text())["runs"]["steps"]
+    step = next(step for step in steps if step.get("id") == "sarif-check")
+    upload = next(step for step in steps if "upload-sarif" in step.get("uses", ""))
+    assert upload["with"]["sarif_file"] == "${{ steps.sarif-check.outputs.path }}"
+    assert step["env"]["WORKING_DIRECTORY"] == step["working-directory"] == "${{ inputs.working-directory }}"
+    output = folder / "upload.out"
+    output.unlink(missing_ok=True)
+    env = {**os.environ, "SARIF": sarif, "WORKING_DIRECTORY": working_directory, "GITHUB_OUTPUT": str(output)}
+    command = ["bash", "-c", step["run"]]
+    subprocess.run(command, cwd=folder / working_directory, env=env, check=True, capture_output=True)
+    return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+
+def test_the_action_uploads_nothing_through_a_link(tmp_path: Path) -> None:
+    (tmp_path / "other").mkdir()
+    for name in ("other/c.sarif", "b.sarif"):
+        (tmp_path / name).write_text("{}")
+    (tmp_path / "a.sarif").symlink_to(tmp_path / "b.sarif")
+    (tmp_path / "linked").symlink_to(tmp_path / "other", target_is_directory=True)
+    full = str(tmp_path / "linked/c.sarif")
+    for name, expected in (
+        ("a.sarif", "false"),
+        ("linked/c.sarif", "false"),
+        ("./linked/../b.sarif", "false"),
+        ("b.sarif", "true"),
+        ("other/c.sarif", "true"),
+        (full, "true"),
+        ("missing.sarif", "false"),
+    ):
+        assert _upload(tmp_path, name)["exists"] == expected, name
+    assert _upload(tmp_path, full)["path"] == full
+
+
+def test_the_action_uploads_the_report_of_the_run(tmp_path: Path) -> None:
+    """The upload starts in the top folder, and a file of the same name can lie there."""
+    (tmp_path / "inner").mkdir()
+    (tmp_path / "a.sarif").write_text("another")
+    (tmp_path / "inner/a.sarif").write_text("of the run")
+    found = _upload(tmp_path, "a.sarif", "inner")
+    assert found["exists"] == "true" and (tmp_path / found["path"]).read_text() == "of the run"
