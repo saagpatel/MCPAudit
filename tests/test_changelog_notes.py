@@ -175,6 +175,40 @@ def test_a_note_edited_during_the_build_is_kept(repo: Path, monkeypatch: pytest.
     assert log(repo) == HEAD + "\n### Fixed\n\n- One.\n- Late.\n" + TAIL
 
 
+def test_a_note_edited_while_another_is_deleted_is_kept(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    note(repo, "a.fixed.md", "- A.\n")
+    note(repo, "b.fixed.md", "- B.\n")
+    unlink = Path.unlink
+
+    def edit_b(path: Path, missing_ok: bool = False) -> None:
+        if path.name == "a.fixed.md":
+            note(repo, "b.fixed.md", "- B.\n- Late.\n")
+        unlink(path, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", edit_b)
+    with pytest.raises(SystemExit, match="'b.fixed.md': edited"):
+        changelog.main(["build"])
+    assert "- Late." in (repo / "changes/b.fixed.md").read_text()
+
+
+def test_a_log_edited_during_the_build_is_not_overwritten(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note(repo, "one.fixed.md", "- One.\n")
+    join = changelog.join
+
+    def edit_then_join(text: str, notes: list[changelog.Note]) -> tuple[str, str]:
+        (repo / "CHANGELOG.md").write_text("# Newer\n")
+        return join(text, notes)
+
+    monkeypatch.setattr(changelog, "join", edit_then_join)
+    with pytest.raises(SystemExit, match="edited during the build"):
+        changelog.main(["build"])
+    assert log(repo) == "# Newer\n"
+    assert (repo / "changes/one.fixed.md").exists()
+    assert sorted(path.name for path in repo.iterdir()) == ["CHANGELOG.md", "changes"]
+
+
 def test_a_folder_that_cannot_be_listed_is_not_an_empty_one(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

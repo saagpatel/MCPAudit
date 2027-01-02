@@ -1,7 +1,7 @@
 # Change notes
 
 Each change adds its own note here and leaves `CHANGELOG.md` alone, so that changes made side by
-side do not collide there.
+side do not collide there. A change that users would not notice needs no note.
 
 1. `python3 scripts/changelog.py path fixed` prints the file name for your branch. Kinds: `upgrade`,
    `added`, `changed`, `removed`, `fixed`, `security`.

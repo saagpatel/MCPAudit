@@ -5,7 +5,7 @@ python3 scripts/changelog.py path KIND        print the note file for this branc
 python3 scripts/changelog.py build --dry-run  print [Unreleased] with the notes in it
 python3 scripts/changelog.py build            write that to CHANGELOG.md, delete the notes
 
-If a build is cut off, run it again: an entry that is already there word for word is not added twice.
+Run one build at a time. If it is cut off, run it again: an entry that is already there word for word is not added twice.
 """
 
 from __future__ import annotations
@@ -127,13 +127,15 @@ def join(log: str, notes: list[Note]) -> tuple[str, str]:
     return "\n".join(lines[:start] + section + lines[end:]), "\n".join(section)
 
 
-def replace(path: Path, text: str) -> None:
+def replace(path: Path, old: bytes, text: str) -> None:
     """Swap in the new text whole, so that a run that is cut off leaves the old file."""
     handle, name = tempfile.mkstemp(prefix=f"{path.name}.", dir=path.parent)
     try:
         with open(handle, "w", encoding="utf-8", newline="") as file:
             file.write(text)
         shutil.copymode(path, name)
+        if path.read_bytes() != old:
+            raise SystemExit(f"{path.name} was edited during the build. Nothing is changed, run it again")
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
@@ -155,7 +157,8 @@ def main(argv: list[str]) -> None:
         log = ROOT / "CHANGELOG.md"
         if log.is_symlink() or not log.is_file():
             raise SystemExit("CHANGELOG.md is missing, or a link instead of a file")
-        old = log.read_bytes().decode("utf-8")
+        raw = log.read_bytes()
+        old = raw.decode("utf-8")
         newline = "\r\n" if "\r\n" in old else "\n"
         plain = old.replace("\r\n", "\n")
         if plain.replace("\n", newline) != old:
@@ -164,11 +167,13 @@ def main(argv: list[str]) -> None:
         if "--dry-run" in argv:
             print(section)
             return
-        replace(log, text.replace("\n", newline))
-        edited = [note for note in notes if note.path.read_bytes() != note.raw]
+        replace(log, raw, text.replace("\n", newline))
+        edited = []
         for note in notes:
-            if note not in edited:
+            if note.path.read_bytes() == note.raw:
                 note.path.unlink()
+            else:
+                edited.append(note)
         if edited:
             names = ", ".join(repr(note.path.name) for note in edited)
             raise SystemExit(
