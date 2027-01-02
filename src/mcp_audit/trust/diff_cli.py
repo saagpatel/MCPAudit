@@ -11,6 +11,7 @@ from pathlib import Path
 import anyio
 import click
 
+from mcp_audit.artifact_paths import refuse_client_configs
 from mcp_audit.redaction import one_line_path
 from mcp_audit.trust import diff_render
 from mcp_audit.trust.cli import _open, _outputs, _place, _put
@@ -137,6 +138,9 @@ def trust_diff(
     resolver = Resolver(default_fetcher(registry_url), registry_url)
     directory = out_dir or Path("mcp-audit-trust-diff")
     _outputs([directory], None)  # Refuses a link.
+    # Every run deletes and writes these, and the run cards beside them, so a folder of settings is refused.
+    pages = [("--out", directory / name) for name in ("diff.json", "diff.html")]
+    refuse_client_configs(pages, rewritten=True)
     try:
         with _Folder(directory) as folder:
             code = _compare(rows, resolver, options, repeats, folder, as_json)
