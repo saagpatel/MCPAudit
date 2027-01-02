@@ -19,11 +19,14 @@ security fixes until March 1, 2027. What to do if this happened to you is in the
   client. Before, `mcp-audit pin --pin-file ~/.claude.json` ended with exit code 0 and had rewritten
   Claude Code's settings as a pin file, and `lab agent-ui scan FILE --json ~/.claude.json --force` put
   a report in their place. Both now end with exit code 2 and leave the file as it is.
-- `monitor --log` no longer adds its lines to such a file, nor to one that has several names (hard
-  links). If you keep a log under a name like that of settings, or directly in a `.claude`, `.codex`,
-  `.cursor` or `.vscode` folder, choose another.
 - `pin` no longer writes through a link that lies beside the pin file under the name of one of its
-  helper files. In a folder that somebody else prepared, such a link could lead to any file of yours.
+  helper files, and no longer takes a link to a file that holds something other than pins. In a folder
+  that somebody else prepared, such links could lead to any file of yours.
+- `checkup` no longer writes its usual card, `checkup.html`, through a link of that name.
+- The GitHub Action no longer writes its `sarif` and `json` reports through a link, and uploads none.
+  It stops with exit code 2 before the scan. A pull request could bring such a link.
+- Not covered: a report file that you name yourself in `check`, `checkup`, `inspect`, `scan` or `watch`. If it is
+  a link, the report is still written to where the link leads, unless that is a settings file.
 - Not covered, as in 2.12.2: Claude Desktop's `config.json` and `developer_settings.json` on Windows,
   and a settings link inside an extensions folder or a Codex or VS Code profile whose target has
   another name. Nor are settings that a client keeps under a name and in a place that are not on the
@@ -33,10 +36,17 @@ security fixes until March 1, 2027. What to do if this happened to you is in the
 
 - `pin` takes no settings file of a client as its pin file, whatever it is asked to do, `--status`
   included. It refuses the places that clients are known to use, and names like theirs (the list is
-  under 2.12.2). Pins that you already keep under such a name, for example in a `.claude` folder, keep
-  working: a file that holds only pins is recognized. A new pin file directly in a `.claude`, `.codex`,
-  `.cursor` or `.vscode` folder needs a name that ends in `.yaml` or `.yml`.
+  under 2.12.2). Pins that you already keep under such a name, for example `.claude/pins.json`, keep
+  working: a file that holds only pins is recognized. In a `.claude`, `.codex`, `.cursor` or `.vscode`
+  folder, names that end in `.yaml` or `.yml` are always free for pins.
+- Pins that lie at the very place of a client's settings, such as `.vscode/mcp.json` or
+  `.claude/settings.json` of the project you are in, are refused now. So is a damaged pin file with a
+  name like that of settings. Move the file to another name yourself and give that to `--pin-file`.
+- `pin` refuses a pin file that is the file given as `--config`.
 - `pin` stops with exit code 1 if the lock file beside the pin file is a link or can't be opened.
+- The `lab` commands refuse an output that is one file under several names (hard links).
+- `monitor --log` refuses a settings file of a client, too. No log was ever written over one: on 2.x
+  `monitor` stops before it logs anything.
 
 ### Release boundary details
 
