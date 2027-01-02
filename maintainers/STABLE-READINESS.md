@@ -22,8 +22,8 @@ tests, and install path agree.
 ## Current 4.2.2 Release State
 
 The 4.2.2 source state is 4.2.1 plus security fixes: a pin file and a forced lab report no
-longer replace a client's settings, and `pin` no longer writes through a link beside the
-pin file. Remaining limitations are recorded in the changelog and
+longer replace a client's settings, and `pin`, the usual `checkup` card and the Action's
+reports are no longer written through a prepared link. Remaining limitations are recorded in the changelog and
 [release notes](../docs/4.2.2-RELEASE-NOTES.md); the 3.0 breaks stay in the
 [migration guide](../docs/3.0-MIGRATION.md). The supported
 MCP dependency remains `mcp>=2.2.0,<3.0`, and `schema_version` is unchanged.
