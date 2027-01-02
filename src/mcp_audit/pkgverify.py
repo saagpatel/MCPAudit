@@ -189,6 +189,14 @@ def _split_pypi_spec(spec: str) -> tuple[str, str | None]:
     return spec.strip(), None
 
 
+def _left_empty(args: list[str], i: int) -> bool:
+    """Whether ``args[i]`` is "--key=" or "-key=" with a word after it that may be its value."""
+    arg = args[i]
+    if not arg.startswith("-") or arg.find("=") != len(arg) - 1:
+        return False
+    return i + 1 < len(args) and not args[i + 1].startswith("-")
+
+
 def _may_take_next(args: list[str], i: int, values: frozenset[str], switches: frozenset[str]) -> bool:
     """Whether the word after ``args[i]``, an option that is not in ``values``, can be its value."""
     arg = args[i]
@@ -241,6 +249,8 @@ def _first_package_token(
         flag, _, value = arg.partition("=")
         if flag in from_flags and value:
             return value, args[i + 1 :], False
+        if _left_empty(args, i):
+            return None, [], True
         if arg in values:
             i += 2
             continue

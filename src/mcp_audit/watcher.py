@@ -11,6 +11,7 @@ import click
 from rich.console import Console
 from rich.text import Text
 
+from mcp_audit.artifact_paths import refuse_client_configs, refuse_hard_links, validate_artifact_paths
 from mcp_audit.discovery import discover_all_configs
 from mcp_audit.models import AuditReport
 from mcp_audit.report import ReportGenerator
@@ -113,6 +114,16 @@ async def _watch_loop(
         terminal_safe(f"Watching {len(watch_paths)} config file(s) for changes. Ctrl+C to stop."), style="dim"
     )
 
+    # Before the first scan, not after it: no output is a file that is read, or settings.
+    validate_artifact_paths(
+        [
+            ("--json", Path(json_output) if json_output else None),
+            ("--sarif", Path(sarif_output) if sarif_output else None),
+        ],
+        [*watch_paths, *([Path(extra_config)] if extra_config else [])],
+    )
+    _validate_watch_outputs(json_output, sarif_output)
+
     # Initial scan
     try:
         report = await run_scan(scan_options, override_applier=override_applier, console=_console)
@@ -181,8 +192,18 @@ def _render_diff(prev: AuditReport, curr: AuditReport) -> None:
                 )
 
 
+def _validate_watch_outputs(json_output: str | None, sarif_output: str | None) -> None:
+    outputs = [
+        ("--json", Path(json_output) if json_output else None),
+        ("--sarif", Path(sarif_output) if sarif_output else None),
+    ]
+    refuse_client_configs([(flag, path) for flag, path in outputs if path], rewritten=True)
+    refuse_hard_links(outputs, behind_links_only=True)
+
+
 def _write_outputs(report: AuditReport, json_output: str | None, sarif_output: str | None) -> None:
     """Write JSON and/or SARIF outputs if paths are configured."""
+    _validate_watch_outputs(json_output, sarif_output)
     gen = ReportGenerator(console=_console)
     if json_output:
         gen.render_json(report, Path(json_output))

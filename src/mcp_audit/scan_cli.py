@@ -10,7 +10,7 @@ import click
 import yaml
 from rich.console import Console
 
-from mcp_audit.artifact_paths import validate_artifact_paths
+from mcp_audit.artifact_paths import refuse_hard_links, validate_artifact_paths
 from mcp_audit.client_filter import _parse_clients
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.overrides import DEFAULT_OVERRIDE_PATH, OverrideApplier, load_override_config
@@ -190,6 +190,14 @@ async def _run_scan(
             ("--card", card),
         ],
         config_paths,
+    )
+    refuse_hard_links(
+        [
+            ("--json", Path(json_output) if json_output else None),
+            ("--sarif", Path(sarif_output) if sarif_output else None),
+            ("--html", Path(html_output) if html_output else None),
+            ("--card", card),
+        ]
     )
 
     apply_suppressions(report, cli_rules=ignore_rules, cli_reason=ignore_reason)
