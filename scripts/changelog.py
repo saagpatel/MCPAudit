@@ -5,8 +5,9 @@ python3 scripts/changelog.py path KIND        print the note file for this branc
 python3 scripts/changelog.py build --dry-run  print [Unreleased] with the notes in it
 python3 scripts/changelog.py build            write that to CHANGELOG.md, delete the notes
 
-Run one build at a time. If it is cut off, run it again: an entry that is already there word for word
-is not added twice.
+Run one build at a time, and edit neither the log nor the notes meanwhile: an edit is noticed up to the
+moment before a file is replaced or deleted, not in that moment. If a build is cut off, run it again:
+an entry that is already there word for word is not added twice.
 """
 
 from __future__ import annotations
