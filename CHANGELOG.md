@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.3] - 2027-01-02
+
+MCPAudit 2.12.3 is 2.12.2 plus security fixes, for people who stay on 2.x. This line gets
+security fixes until March 1, 2027. What to do if this happened to you is in the
+[release notes](docs/2.12-RELEASE-NOTES.md).
+
+### Security
+
+- `pin --pin-file` and the `lab` commands with `--force` no longer replace a settings file of an MCP
+  client. Before, `mcp-audit pin --pin-file ~/.claude.json` ended with exit code 0 and had rewritten
+  Claude Code's settings as a pin file, and `lab agent-ui scan FILE --json ~/.claude.json --force` put
+  a report in their place. Both now end with exit code 2 and leave the file as it is.
+- `monitor --log` no longer adds its lines to such a file, nor to one that has several names (hard
+  links). If you keep a log under a name like that of settings, or directly in a `.claude`, `.codex`,
+  `.cursor` or `.vscode` folder, choose another.
+- `pin` no longer writes through a link that lies beside the pin file under the name of one of its
+  helper files. In a folder that somebody else prepared, such a link could lead to any file of yours.
+- Not covered, as in 2.12.2: Claude Desktop's `config.json` and `developer_settings.json` on Windows,
+  and a settings link inside an extensions folder or a Codex or VS Code profile whose target has
+  another name. Nor are settings that a client keeps under a name and in a place that are not on the
+  list under 2.12.2.
+
+### Changed
+
+- `pin` takes no settings file of a client as its pin file, whatever it is asked to do, `--status`
+  included. It refuses the places that clients are known to use, and names like theirs (the list is
+  under 2.12.2). Pins that you already keep under such a name, for example in a `.claude` folder, keep
+  working: a file that holds only pins is recognized. A new pin file directly in a `.claude`, `.codex`,
+  `.cursor` or `.vscode` folder needs a name that ends in `.yaml` or `.yml`.
+- `pin` stops with exit code 1 if the lock file beside the pin file is a link or can't be opened.
+
+### Release boundary details
+
+Release status: approved
+Publication decision: GO
+
+Release metadata, the Registry descriptor, Action examples, pre-commit example,
+and `docs/release-state.json` identify 2.12.3. Until publication completes,
+those source references are proposed release identities rather than proof that
+any public artifact or Registry entry exists. Retain `mcp-audits==2.12.2` as the
+rollback pin and verify installed command identity after rollback. Going back
+also brings back the faults described first.
+
 ## [2.12.2] - 2027-01-02
 
 MCPAudit 2.12.2 is 2.12.1 plus security fixes, for people who stay on 2.x. This line gets
@@ -2768,7 +2811,8 @@ real workstations; API surface may still shift before the `1.0.0` stable cut.
 - Risk score output with pass/warn/fail thresholds
 - `mcp-audit` CLI entry point
 
-[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v2.12.2...HEAD
+[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v2.12.3...HEAD
+[2.12.3]: https://github.com/saagpatel/MCPAudit/compare/v2.12.2...v2.12.3
 [2.12.2]: https://github.com/saagpatel/MCPAudit/compare/v2.12.1...v2.12.2
 [2.12.1]: https://github.com/saagpatel/MCPAudit/compare/v2.12.0...v2.12.1
 [2.12.0]: https://github.com/saagpatel/MCPAudit/compare/v2.11.0...v2.12.0
