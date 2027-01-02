@@ -142,8 +142,8 @@ def test_mcp_trust_packet_is_discoverable_and_safe() -> None:
     packet = MCP_TRUST_PACKET.read_text()
 
     assert "docs/MCP-TRUST-PACKET.md" in readme
-    assert "uvx --from fastmcp-builder==0.3.4 mcpforge init" in packet
-    assert "uvx --from mcp-audits==3.0.0 mcp-audit check" in packet
+    assert "uvx --from fastmcp-builder mcpforge init" in packet
+    assert "uvx --from mcp-audits mcp-audit check" in packet
     assert "examples/ci/forge-then-audit.yml" in packet
     assert "It has been smoke-checked" in packet
     assert "mcp-audit scan" not in packet
@@ -151,7 +151,7 @@ def test_mcp_trust_packet_is_discoverable_and_safe() -> None:
     # a new or changed one has to be added here on purpose.
     blocks = "\n".join(re.findall(r"^```.*?\n(.*?)^```", packet, re.DOTALL | re.MULTILINE))
     lines = [" ".join(line.split()) for line in blocks.replace("\\\n", " ").splitlines()]
-    check = "uvx --from mcp-audits==3.0.0 mcp-audit check --config"
+    check = "uvx --from mcp-audits mcp-audit check --config"
     assert [line for line in lines if re.search(r"mcp-audits?\b", line)] == [
         f'{check} "$tmpdir/trust-packet-demo/config.json" --output-json "$tmpdir/mcp-audit-config.json" '
         '--sarif "$tmpdir/mcp-audit-config.sarif" --html "$tmpdir/mcp-audit-config.html" --redact',
