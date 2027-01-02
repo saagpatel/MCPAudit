@@ -17,6 +17,7 @@ from rich.console import Console
 from rich.live import Live
 from rich.table import Table
 
+from mcp_audit.artifact_paths import refuse_client_configs, refuse_hard_links
 from mcp_audit.connector import _capture_stderr
 from mcp_audit.discovery import discover_all_configs
 from mcp_audit.report import error_console as _error_console
@@ -292,6 +293,9 @@ class MCPProxyMonitor:
 @click.option("--log", "log_path", default=None, metavar="PATH", help="Write JSONL log to PATH.")
 def monitor_command(server_name: str, log_path: str | None) -> None:
     """Proxy a running MCP server and log tool call activity in real-time."""
+    if log_path:
+        refuse_client_configs([("--log", Path(log_path))])
+        refuse_hard_links([("--log", Path(log_path))])
     anyio.run(_run_monitor, server_name, log_path)
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -142,6 +143,41 @@ def _describe_parse_error(exc: Exception) -> str:
     return name
 
 
+_PIN_FILE_KEYS = {"servers", "pinned_at", "pin_schema", "manifest"}
+_PIN_ENTRY_KEYS = {
+    *("tools", "config_snapshot", "pin_schema", "pinned_at", "protocol"),
+    *("surface_sha256", "canonical_bytes_len", "signature", "signer"),
+}
+
+
+def holds_only_pins(path: Path) -> bool:
+    """Whether this is a file that ``pin`` wrote: pins, and nothing that something else put there."""
+    try:
+        if not path.is_file():
+            return False
+        with path.open("rb") as handle:
+            data = handle.read(_MAX_PIN_FILE_BYTES + 1)
+        if len(data) > _MAX_PIN_FILE_BYTES:
+            return False
+        found: Any = yaml.load(data.decode("utf-8"), Loader=_NoAliasSafeLoader)  # noqa: S506 - subclasses SafeLoader
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError, yaml.YAMLError):
+        return False
+    if not isinstance(found, dict) or not _PIN_FILE_KEYS.issuperset(found):
+        return False
+    servers = found.get("servers")
+    return (
+        isinstance(servers, dict)
+        and (bool(servers) or "pinned_at" in found)
+        and all(
+            isinstance(entry, dict)
+            and _PIN_ENTRY_KEYS.issuperset(entry)
+            and isinstance(entry.get("tools"), dict)
+            and all(isinstance(tool, dict) and "hash" in tool for tool in entry["tools"].values())
+            for entry in servers.values()
+        )
+    )
+
+
 @contextmanager
 def _file_lock(path: Path) -> Iterator[None]:
     """Hold an exclusive advisory lock for a read-modify-write of ``path``.
@@ -157,12 +193,21 @@ def _file_lock(path: Path) -> Iterator[None]:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_suffix(".yaml.lock")
-    with open(lock_path, "w") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+    # Neither followed if it is a link, nor emptied: it may be another name for somebody's file.
+    try:
+        descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o666)
+    except OSError as exc:
+        from mcp_audit.pin_signing import PinSigningError
+
+        raise PinSigningError(
+            f"The lock file {lock_path} could not be opened ({exc.strerror}). "
+            "It must be an ordinary file that you may write. No pins were changed."
+        ) from exc
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)  # and with it the lock
 
 
 @dataclass(frozen=True)
@@ -1338,18 +1383,17 @@ class PinStore:
             return {}
 
     def _write(self) -> None:
-        """Write pin data atomically (tmp file → rename)."""
+        """Write pin data atomically, by a new file with a name that nobody could prepare."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(".yaml.tmp")
-        tmp.write_text(
-            yaml.dump(
-                self._data,
-                Dumper=_NoAliasSafeDumper,
-                default_flow_style=False,
-                allow_unicode=True,
-            )
-        )
-        tmp.rename(self._path)
+        text = yaml.dump(self._data, Dumper=_NoAliasSafeDumper, default_flow_style=False, allow_unicode=True)
+        tmp = self._path.with_name(f".pins.{secrets.token_hex(8)}.tmp")
+        try:
+            with tmp.open("x", encoding="utf-8") as handle:
+                handle.write(text)
+            os.replace(tmp, self._path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def _parse_datetime(self, value: object) -> datetime | None:
         if not isinstance(value, str):

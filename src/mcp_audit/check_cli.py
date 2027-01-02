@@ -13,7 +13,11 @@ import click
 import yaml
 from rich.console import Console
 
-from mcp_audit.artifact_paths import refuse_hard_links, validate_artifact_paths
+from mcp_audit.artifact_paths import (
+    refuse_hard_links,
+    refuse_linked_usual_card,
+    validate_artifact_paths,
+)
 from mcp_audit.checkup import generate_card, load_previous, sticker
 from mcp_audit.engine import ScanOptions, run_scan
 from mcp_audit.models import ClientType, ScanWarning
@@ -615,6 +619,7 @@ def checkup(
     output_json: Path | None,
 ) -> None:
     """Write a local shareable HTML card; static Preview unless explicitly connected."""
+    refuse_linked_usual_card(card)
     ctx.invoke(
         check,
         config=config,
