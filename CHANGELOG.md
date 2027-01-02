@@ -23,7 +23,7 @@ security fixes until March 1, 2027.
 - Still shown, as before: the word after a secret option written with an empty `=` (in the
   arguments that `discover --verbose` lists, in scan reports and in saved pins), a token given as
   a query item without a name (`?<token>`), a key in the path of an address, and in the `args`
-  field the value of an option this version can't read.
+  field and in `discover --verbose` the value of an option this version can't read.
 
 ### Fixed
 
@@ -41,15 +41,17 @@ security fixes until March 1, 2027.
   and again.
 - `watch` also writes nothing over a configuration file that it reads, its override file or the
   saved pin file.
-- `checkup` does not call launches checked when a start command was not read fully.
+- `checkup` says "not checked" for auto-updating launches when it met an option it can't read in an
+  `npx`, `uvx` or `docker` start command or a similar one. It still reads only the first package of
+  `uvx --with`, and no images of `docker compose` or `podman`.
 - Not covered by this: Claude Desktop's `config.json` and `developer_settings.json` on Windows,
   and a settings link inside an extensions folder or a Codex or VS Code profile whose target has
   another name.
 
 ### Changed
 
-- A start command with an option written with an empty `=` is no longer looked up in a package
-  registry. Artifact coverage for it can fall from `complete` to `not_run`, and a policy with
+- A start command with an option written with an empty `=`, followed by a value before the package
+  name, is no longer looked up in a package registry. Artifact coverage for it can fall from `complete` to `not_run`, and a policy with
   `fail_on.coverage` can newly fail.
 
 ### Release boundary details
