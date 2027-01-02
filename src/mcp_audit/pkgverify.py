@@ -117,7 +117,7 @@ _UV_VALUES = frozenset(
 )
 _UV_SWITCHES = frozenset(
     "--active --all-extras --all-groups --all-packages --compile-bytecode --exact --frozen --gui-script "
-    "--isolated --locked -m --managed-python --module -n --native-tls --offline --only-dev -q --quiet "
+    "--isolated --lfs --locked -m --managed-python --module -n --native-tls --offline --only-dev -q --quiet "
     "--refresh --reinstall --require-build-hashes -s --script --system-certs -U --upgrade -v --verbose "
     "--with".split()
 )
@@ -288,9 +288,11 @@ def runner_source(command: str, args: list[str]) -> tuple[str | None, bool]:
 def launch_read_fully(server_config: ServerConfig) -> bool:
     """Whether the start command was read to the package it runs, so that no ref is missing."""
     command = (server_config.command or "").rsplit("/", 1)[-1].lower()
+    args = [str(a) for a in server_config.args]
+    if command == "docker":
+        return not runner_source(command, args)[1]
     if command not in _NPM_RUNNERS | _PYPI_RUNNERS:
         return True
-    args = [str(a) for a in server_config.args]
     return not _package_token(command, args, frozenset({"exec", "run", "tool", "x", "--"}))[1]
 
 

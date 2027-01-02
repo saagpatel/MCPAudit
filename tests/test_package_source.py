@@ -9,7 +9,13 @@ import pytest
 from click.testing import CliRunner
 
 from mcp_audit.cli import main
-from mcp_audit.pkgverify import ArtifactVerifier, PackageVerifier, resolve_package_refs, runner_source
+from mcp_audit.pkgverify import (
+    ArtifactVerifier,
+    PackageVerifier,
+    launch_read_fully,
+    resolve_package_refs,
+    runner_source,
+)
 from mcp_audit.server import _build_mcp_server
 from tests.conftest import make_server_config
 
@@ -84,3 +90,40 @@ def test_outputs_name_no_doubtful_source(
     assert not any("made-up-value" in text for text in shown)
     findings = json.loads((tmp_path / "output-json").read_text())["config_health_findings"]
     assert [finding["finding_type"] for finding in findings].count("package_runner_source_review") == 3
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["run", "--unknown", "v", "img"],
+        ["run", "--name=", "img"],
+        ["container", "run", "--env=", "K=v", "img"],
+    ],
+)
+def test_a_docker_start_command_that_was_not_read_is_not_called_checked(args: list[str]) -> None:
+    assert not launch_read_fully(make_server_config(command="docker", args=args))
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["run", "-i", "--rm", "img"],
+        ["run", "-i", "--rm", "-e", "KEY", "img"],
+        ["run", "--name", "made-up", "img"],
+        ["run", "-v", "/made/up:/data", "img"],
+        ["run", "-p", "8080:80", "img"],
+        ["run", "--network", "host", "img"],
+        ["container", "run", "-i", "img"],
+        ["compose", "up"],
+    ],
+)
+def test_an_ordinary_docker_start_command_stays_checked(args: list[str]) -> None:
+    assert launch_read_fully(make_server_config(command="docker", args=args))
+
+
+@pytest.mark.parametrize("args", [["--lfs", "pkg==1.0.0"], ["--lfs", "--quiet", "pkg==1.0.0"]])
+def test_the_uv_switch_lfs_takes_no_value(args: list[str]) -> None:
+    config = make_server_config(command="uvx", args=args)
+    assert runner_source("uvx", args) == ("pkg==1.0.0", False)
+    assert launch_read_fully(config)
+    assert [(ref.name, ref.version) for ref in resolve_package_refs(config)] == [("pkg", "1.0.0")]

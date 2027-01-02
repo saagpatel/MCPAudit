@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.2] - 2027-01-02
+
+MCPAudit 2.12.2 is 2.12.1 plus security fixes, for people who stay on 2.x. This line gets
+security fixes until March 1, 2027.
+
+### Security
+
+- If an option was written with an empty `=` (`--api-key=`) and its value followed as the next
+  word, MCPAudit named that word as the package source, and `pin` with `--verify-artifacts` or
+  `--download-artifacts` could ask a package registry for it. 2.12.1 left this case open.
+  Security notice: [GHSA-43hx-5587-x4r7](https://github.com/saagpatel/MCPAudit/security/advisories/GHSA-43hx-5587-x4r7).
+- `discover` showed secrets that stood in the start command of a server.
+- Long GitHub app tokens, age secret keys and Google API keys are now recognized by their shape.
+- Still shown, as before: the word after a secret option written with an empty `=` (in the
+  arguments that `discover --verbose` lists, in scan reports and in saved pins), a token given as
+  a query item without a name (`?<token>`), a key in the path of an address, and in the `args`
+  field and in `discover --verbose` the value of an option this version can't read.
+
 ### Fixed
 
 - A report no longer replaces a settings file of an MCP client that the run did not read. Before,
@@ -23,28 +41,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and again.
 - `watch` also writes nothing over a configuration file that it reads, its override file or the
   saved pin file.
-- `checkup` does not call launches checked when a start command was not read fully.
+- `checkup` says "not checked" for auto-updating launches when it met an option it can't read in an
+  `npx`, `uvx` or `docker` start command or a similar one. It still reads only the first package of
+  `uvx --with`, and no images of `docker compose` or `podman`.
 - Not covered by this: Claude Desktop's `config.json` and `developer_settings.json` on Windows,
   and a settings link inside an extensions folder or a Codex or VS Code profile whose target has
   another name.
 
 ### Changed
 
-- A start command with an option written with an empty `=` is no longer looked up in a package
-  registry. Artifact coverage for it can fall from `complete` to `not_run`, and a policy with
+- A start command with an option written with an empty `=`, followed by a value before the package
+  name, is no longer looked up in a package registry. Artifact coverage for it can fall from `complete` to `not_run`, and a policy with
   `fail_on.coverage` can newly fail.
 
-### Security
+### Release boundary details
 
-- If an option was written with an empty `=` (`--api-key=`) and its value followed as the next
-  word, MCPAudit named that word as the package source, and `pin` with `--verify-artifacts` or
-  `--download-artifacts` could ask a package registry for it. 2.12.1 left this case open.
-- `discover` showed secrets that stood in the start command of a server.
-- Long GitHub app tokens, age secret keys and Google API keys are now recognized by their shape.
-- Still shown, as before: the word after a secret option written with an empty `=` (in the
-  arguments that `discover --verbose` lists, in scan reports and in saved pins), a token given as
-  a query item without a name (`?<token>`), a key in the path of an address, and in the `args`
-  field the value of an option this version can't read.
+Release status: approved
+Publication decision: GO
+
+Release metadata, the Registry descriptor, Action examples, pre-commit example,
+and `docs/release-state.json` identify 2.12.2. Until publication completes,
+those source references are proposed release identities rather than proof that
+any public artifact or Registry entry exists. Retain `mcp-audits==2.12.1` as the
+rollback pin and verify installed command identity after rollback. Going back
+also brings back the faults described first.
 
 ## [2.12.1] - 2026-12-25
 
@@ -2748,7 +2768,8 @@ real workstations; API surface may still shift before the `1.0.0` stable cut.
 - Risk score output with pass/warn/fail thresholds
 - `mcp-audit` CLI entry point
 
-[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v2.12.1...HEAD
+[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v2.12.2...HEAD
+[2.12.2]: https://github.com/saagpatel/MCPAudit/compare/v2.12.1...v2.12.2
 [2.12.1]: https://github.com/saagpatel/MCPAudit/compare/v2.12.0...v2.12.1
 [2.12.0]: https://github.com/saagpatel/MCPAudit/compare/v2.11.0...v2.12.0
 [2.11.0]: https://github.com/saagpatel/MCPAudit/compare/v2.10.1...v2.11.0
