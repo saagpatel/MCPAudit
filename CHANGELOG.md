@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.12.2] - 0000-00-00
+## [2.12.2] - 2027-01-02
 
 MCPAudit 2.12.2 is 2.12.1 plus security fixes, for people who stay on 2.x. This line gets
 security fixes until March 1, 2027.
