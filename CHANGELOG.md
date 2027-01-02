@@ -30,6 +30,9 @@ security fixes until March 1, 2027. What to do if this happened to you is in the
   the top folder.
 - Not covered: a report file that you name yourself in `check`, `checkup`, `inspect`, `scan` or `watch`. If it is
   a link, the report is still written to where the link leads, unless that is a settings file.
+  A linked folder in the path of such a report is followed in the same way.
+- Not covered either: A `working-directory` of the Action that is a link, or lies in a linked folder, is
+  still followed.
 - Not covered: a linked folder in the path that you give as `--pin-file`. `pin` follows it, unless it
   leads to a settings file.
 - Not covered, as in 2.12.2: Claude Desktop's `config.json` and `developer_settings.json` on Windows,
