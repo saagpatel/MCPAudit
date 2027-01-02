@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 # File name suffix and heading, in the order the headings take in the log.
@@ -32,12 +33,19 @@ RELEASE = re.compile(r"## \[?(Unreleased|v?\d+\.)")
 RELEASE_LINK = re.compile(r"\[(Unreleased|v?\d+\.[^]]*)\]:")
 
 
-def read_notes(folder: Path) -> list[tuple[Path, str, list[str]]]:
-    """Every note with its kind and lines. Any bad note stops the run before a write."""
+class Note(NamedTuple):
+    path: Path
+    kind: str
+    raw: bytes
+    lines: list[str]
+
+
+def read_notes(folder: Path) -> list[Note]:
+    """Every note in the folder. Any bad note stops the run before a write."""
     if folder.is_symlink() or not folder.is_dir():
         raise SystemExit("changes/ is missing, or a link instead of a folder")
-    found = folder.glob("*")  # not "*.md": a note saved wrongly must not be left out in silence
-    paths = sorted(p for p in found if p.name not in ("README.md", ".DS_Store"))
+    # Every name, not "*.md": a note saved wrongly must not be left out in silence.
+    paths = sorted(p for p in folder.iterdir() if p.name not in ("README.md", ".DS_Store"))
     for path in paths:  # all of them, before the first is read
         if path.is_symlink() or not path.is_file():
             raise SystemExit(f"{path.name!r}: only plain files belong in changes/, no folders and no links")
@@ -46,15 +54,17 @@ def read_notes(folder: Path) -> list[tuple[Path, str, list[str]]]:
             raise SystemExit(f"{path.name!r}: name it <branch>.<{'|'.join(KINDS)}>.md")
     notes = []
     for path in paths:
+        raw = path.read_bytes()
         try:
-            lines = path.read_text(encoding="utf-8-sig").strip().split("\n")
+            text = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
         except UnicodeDecodeError:
             raise SystemExit(f"{path.name!r}: not UTF-8 text") from None
-        if not lines[0].startswith("- ") or any(re.match(r"(?!- |  )\s*\S", line) for line in lines):
+        lines = text.strip().split("\n")
+        if not lines[0].startswith("- ") or any(re.match(r"(?!- +\S|  )\s*\S", line) for line in lines):
             raise SystemExit(
                 f"{path.name!r}: start each entry with '- ', indent its other lines by two spaces"
             )
-        notes.append((path, path.stem.rpartition(".")[2], lines))
+        notes.append(Note(path, path.stem.rpartition(".")[2], raw, lines))
     return notes
 
 
@@ -79,7 +89,7 @@ def entries(lines: list[str]) -> list[str]:
     return [entry.rstrip() for entry in re.split(r"\n(?=- )", "\n".join(lines))]
 
 
-def join(log: str, notes: list[tuple[Path, str, list[str]]]) -> tuple[str, str]:
+def join(log: str, notes: list[Note]) -> tuple[str, str]:
     """The log with the notes under [Unreleased], and that section alone."""
     lines = log.split("\n")
     if "## [Unreleased]" not in lines:
@@ -97,7 +107,7 @@ def join(log: str, notes: list[tuple[Path, str, list[str]]]) -> tuple[str, str]:
             block.pop()
     headings = [f"### {title}" for title in KINDS.values()]
     for kind, heading in zip(KINDS, headings, strict=True):
-        new = [(path, entry) for path, its_kind, text in notes if its_kind == kind for entry in entries(text)]
+        new = [(note.path, entry) for note in notes if note.kind == kind for entry in entries(note.lines)]
         if not new:
             continue
         found = next((block for block in blocks if block[0] == heading), None)
@@ -155,8 +165,15 @@ def main(argv: list[str]) -> None:
             print(section)
             return
         replace(log, text.replace("\n", newline))
-        for path, _, _ in notes:
-            path.unlink()
+        edited = [note for note in notes if note.path.read_bytes() != note.raw]
+        for note in notes:
+            if note not in edited:
+                note.path.unlink()
+        if edited:
+            names = ", ".join(repr(note.path.name) for note in edited)
+            raise SystemExit(
+                f"{names}: edited during the build and kept. Check CHANGELOG.md, then run it again"
+            )
         print(f"Moved {len(notes)} note(s) into CHANGELOG.md.")
     else:
         raise SystemExit(__doc__)

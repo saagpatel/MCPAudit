@@ -78,7 +78,12 @@ def test_a_dry_run_prints_the_section_and_writes_nothing(
 @pytest.mark.parametrize(
     ("name", "text"),
     [("one.md", "- One.\n"), ("one.fix.md", "- One.\n"), ("one.fixed.md", ""), ("one.fixed.md", "One.\n")]
-    + [("one.fixed.md", "- One.\n## [9.9.9]\n"), ("one.fixed.txt", "- One.\n"), (".one.md", "- One.\n")]
+    + [
+        ("one.fixed.md", "- One.\n## [9.9.9]\n"),
+        ("one.fixed.txt", "- One.\n"),
+        (".one.md", "- One.\n"),
+        ("one.fixed.md", "- One.\n- \n- Two.\n"),
+    ]
     + [("one.fixed.md", "- One.\n ## [9.9.9]\n"), ("one.fixed.md", "- One.\n\n[1.0.0]: x\n")]
     + [("one.fixed.md", "- One.\r## [9.9.9]\n"), ("one.fixed.md", "- Not UTF-8: \udcff\n")],
 )
@@ -152,6 +157,34 @@ def test_a_run_cut_off_between_two_deletions_can_be_repeated(
     changelog.main(["build"])
     assert log(repo) == once
     assert [path.name for path in (repo / "changes").iterdir()] == ["README.md"]
+
+
+def test_a_note_edited_during_the_build_is_kept(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    note(repo, "one.fixed.md", "- One.\n")
+    swap = os.replace
+
+    def edit_then_swap(source: str, target: Path) -> None:
+        note(repo, "one.fixed.md", "- One.\n- Late.\n")
+        swap(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", edit_then_swap)
+        with pytest.raises(SystemExit, match="'one.fixed.md': edited"):
+            changelog.main(["build"])
+    changelog.main(["build"])
+    assert log(repo) == HEAD + "\n### Fixed\n\n- One.\n- Late.\n" + TAIL
+
+
+def test_a_folder_that_cannot_be_listed_is_not_an_empty_one(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def deny(*_: object) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(os, "scandir", deny)
+    monkeypatch.setattr(os, "listdir", deny)
+    with pytest.raises(PermissionError):
+        changelog.main(["build"])
 
 
 def test_only_the_same_entry_word_for_word_is_left_out(
