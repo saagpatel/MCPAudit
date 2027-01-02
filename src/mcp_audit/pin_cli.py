@@ -160,6 +160,10 @@ def pin_command(
     """Pin tool schemas for drift detection on subsequent scans."""
     if config_only and not extra_config:
         raise click.UsageError("--config-only requires --config.")
+    if pin_file:
+        from mcp_audit.artifact_paths import refuse_settings_as_pin_file
+
+        refuse_settings_as_pin_file(Path(pin_file))
 
     if ctx.invoked_subcommand is not None:
         if any((server_name, clear_server, clear_stale, status, stale, refresh_server, apply_refresh)):
