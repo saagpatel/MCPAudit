@@ -489,7 +489,7 @@ write, or that moves a config to the destination while the scan runs. Existing d
 be overwritten, except a settings file of an MCP client: `check`, `inspect`, `watch` and `skills scan` write
 nothing to one in a known place, or to an existing file named like one (`watch` also refuses the name before the
 file exists). So do the `lab` commands with `--force`, and `pin --pin-file`, which still takes an existing file
-that holds only pins. Report fields and `schema_version` are unchanged.
+that holds only pins, and any `.yaml` or `.yml` file directly in a client's folder. Report fields and `schema_version` are unchanged.
 
 Discovery reads only supported adapter candidates and the selected project
 (cwd by default, `--project PATH` to select another). It skips symlinks, rejects

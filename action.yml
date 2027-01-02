@@ -151,9 +151,23 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         SARIF: ${{ inputs.sarif }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
       run: |
         set -uo pipefail
-        if [ -f "${SARIF}" ] && [ ! -L "${SARIF}" ]; then
+        # As in run_action.py: a relative path is looked at part by part, a full path only at its end.
+        linked=false
+        part="${SARIF}"
+        while true; do
+          if [ -L "${part}" ]; then linked=true; fi
+          case "${part}" in /*|[A-Za-z]:*|.|..) break ;; esac
+          part="$(dirname -- "${part}")"
+        done
+        # The upload starts in the workspace, not in the working directory.
+        case "${SARIF}" in
+          /*|[A-Za-z]:*) echo "path=${SARIF}" >> "${GITHUB_OUTPUT}" ;;
+          *) echo "path=${WORKING_DIRECTORY:-.}/${SARIF}" >> "${GITHUB_OUTPUT}" ;;
+        esac
+        if [ -f "${SARIF}" ] && [ "${linked}" = false ]; then
           echo "exists=true" >> "${GITHUB_OUTPUT}"
         else
           echo "exists=false" >> "${GITHUB_OUTPUT}"
@@ -164,7 +178,7 @@ runs:
       if: ${{ always() && steps.sarif-check.outputs.exists == 'true' }}
       uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
       with:
-        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        sarif_file: ${{ steps.sarif-check.outputs.path }}
         category: ${{ inputs.sarif-category }}
 
     - name: Enforce scan result

@@ -135,11 +135,19 @@ def build_command(env: Mapping[str, str], *, check: bool) -> list[str]:
 
 
 def refuse_links(env: Mapping[str, str]) -> None:
-    """The checkout may be somebody else's pull request, and a link in it could lead anywhere."""
+    """The checkout may be somebody else's pull request, and a link in it could lead anywhere.
+
+    A relative path is looked at part by part. Of a full path only the file itself is: its folders are
+    the choice of whoever wrote the workflow.
+    """
     for key in ("SARIF", "JSON"):
         value = env.get(key, "")
-        if value and not value.startswith("/dev/") and Path(value).is_symlink():
-            raise ValueError(f"The {key.lower()} output is a link; nothing was scanned or written.")
+        path = Path(value)
+        parts = [path] if path.is_absolute() else [path, *path.parents]
+        if value and not value.startswith("/dev/") and any(part.is_symlink() for part in parts):
+            raise ValueError(
+                f"The {key.lower()} output is a link or lies in a linked folder; nothing was scanned."
+            )
 
 
 def main() -> None:
