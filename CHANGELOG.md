@@ -23,10 +23,15 @@ security fixes until March 1, 2027. What to do if this happened to you is in the
   helper files, and no longer takes a link to a file that holds something other than pins. In a folder
   that somebody else prepared, such links could lead to any file of yours.
 - `checkup` no longer writes its usual card, `checkup.html`, through a link of that name.
-- The GitHub Action no longer writes its `sarif` and `json` reports through a link, and uploads none.
-  It stops with exit code 2 before the scan. A pull request could bring such a link.
+- The GitHub Action no longer writes its `sarif` and `json` reports through a link, nor through a
+  linked folder in a relative path, and uploads none. It stops with exit code 2 before the scan. A
+  pull request could bring such a link. Of a full path, only the file itself is checked. With
+  `working-directory`, the upload now takes the report of the run, not a file of the same name in
+  the top folder.
 - Not covered: a report file that you name yourself in `check`, `checkup`, `inspect`, `scan` or `watch`. If it is
   a link, the report is still written to where the link leads, unless that is a settings file.
+- Not covered: a linked folder in the path that you give as `--pin-file`. `pin` follows it, unless it
+  leads to a settings file.
 - Not covered, as in 2.12.2: Claude Desktop's `config.json` and `developer_settings.json` on Windows,
   and a settings link inside an extensions folder or a Codex or VS Code profile whose target has
   another name. Nor are settings that a client keeps under a name and in a place that are not on the
@@ -43,6 +48,7 @@ security fixes until March 1, 2027. What to do if this happened to you is in the
   `.claude/settings.json` of the project you are in, are refused now. So is a damaged pin file with a
   name like that of settings. Move the file to another name yourself and give that to `--pin-file`.
 - `pin` refuses a pin file that is the file given as `--config`.
+- `pin` refuses a link to an empty or damaged pin file. Give the real path of that file instead.
 - `pin` stops with exit code 1 if the lock file beside the pin file is a link or can't be opened.
 - The `lab` commands refuse an output that is one file under several names (hard links).
 - `monitor --log` refuses a settings file of a client, too. No log was ever written over one: on 2.x
