@@ -21,10 +21,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself, because its other names would change with it. If you keep a report under such a name,
   choose another. A new file is never refused, except by `watch`, which writes its outputs again
   and again.
-- `watch` also writes nothing over a configuration file that it reads.
+- `watch` also writes nothing over a configuration file that it reads, its override file or the
+  saved pin file.
+- `checkup` does not call launches checked when a start command was not read fully.
 - Not covered by this: Claude Desktop's `config.json` and `developer_settings.json` on Windows,
   and a settings link inside an extensions folder or a Codex or VS Code profile whose target has
   another name.
+
+### Changed
+
+- A start command with an option written with an empty `=` is no longer looked up in a package
+  registry. Artifact coverage for it can fall from `complete` to `not_run`, and a policy with
+  `fail_on.coverage` can newly fail.
 
 ### Security
 

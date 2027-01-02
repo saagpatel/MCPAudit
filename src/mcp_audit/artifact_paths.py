@@ -156,17 +156,12 @@ def refuse_client_configs(outputs: Iterable[tuple[str, Path]], *, rewritten: boo
             )
 
 
-def refuse_hard_links(outputs: Iterable[tuple[str, Path | None]], *, behind_links_only: bool = False) -> None:
-    """For a command that writes into an existing file: its other names, maybe settings, would change.
-
-    ``behind_links_only`` is for one that does so only through a link, and replaces other files.
-    """
+def refuse_hard_links(outputs: Iterable[tuple[str, Path | None]]) -> None:
+    """For a command that writes into an existing file: its other names, maybe settings, would change."""
     for flag, path in outputs:
         if path is None:
             continue
         try:
-            if behind_links_only and not _is_link(path):
-                continue
             info = list(_places(path))[-1].stat()
         except (FileNotFoundError, NotADirectoryError):
             continue

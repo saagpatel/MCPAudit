@@ -91,6 +91,7 @@ async def _watch_loop(
     from mcp_audit.client_filter import _parse_clients
     from mcp_audit.engine import ScanOptions, run_scan
     from mcp_audit.overrides import DEFAULT_OVERRIDE_PATH, OverrideApplier, load_override_config
+    from mcp_audit.pinning import DEFAULT_PIN_PATH
 
     client_list = _parse_clients(clients_str)
     cfg_path = Path(override_config_path) if override_config_path else DEFAULT_OVERRIDE_PATH
@@ -120,7 +121,7 @@ async def _watch_loop(
             ("--json", Path(json_output) if json_output else None),
             ("--sarif", Path(sarif_output) if sarif_output else None),
         ],
-        [*watch_paths, *([Path(extra_config)] if extra_config else [])],
+        [*watch_paths, *([Path(extra_config)] if extra_config else []), cfg_path, DEFAULT_PIN_PATH],
     )
     _validate_watch_outputs(json_output, sarif_output)
 
@@ -198,7 +199,7 @@ def _validate_watch_outputs(json_output: str | None, sarif_output: str | None) -
         ("--sarif", Path(sarif_output) if sarif_output else None),
     ]
     refuse_client_configs([(flag, path) for flag, path in outputs if path], rewritten=True)
-    refuse_hard_links(outputs, behind_links_only=True)
+    refuse_hard_links(outputs)
 
 
 def _write_outputs(report: AuditReport, json_output: str | None, sarif_output: str | None) -> None:

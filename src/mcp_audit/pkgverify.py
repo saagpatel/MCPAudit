@@ -285,6 +285,15 @@ def runner_source(command: str, args: list[str]) -> tuple[str | None, bool]:
     return word, uncertain
 
 
+def launch_read_fully(server_config: ServerConfig) -> bool:
+    """Whether the start command was read to the package it runs, so that no ref is missing."""
+    command = (server_config.command or "").rsplit("/", 1)[-1].lower()
+    if command not in _NPM_RUNNERS | _PYPI_RUNNERS:
+        return True
+    args = [str(a) for a in server_config.args]
+    return not _package_token(command, args, frozenset({"exec", "run", "tool", "x", "--"}))[1]
+
+
 def resolve_package_refs(server_config: ServerConfig) -> list[PackageRef]:
     """Resolve package references from a server's launch command + args.
 

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import click
 import pytest
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 
 from mcp_audit.artifact_paths import validate_artifact_paths
 from mcp_audit.cli import main
@@ -222,3 +222,65 @@ def test_watch_writes_over_no_file_it_reads(made_up_home: Path, monkeypatch: pyt
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 2 and "aliases" in result.output, result.output
         assert output.read_bytes() == before
+
+
+def _watch(monkeypatch: pytest.MonkeyPatch, made_up_home: Path, *args: str) -> Result:
+    watched = made_up_home / "project" / "one.json"
+    monkeypatch.setattr("mcp_audit.watcher._get_watch_paths", lambda: [watched])
+    # The optional extra is not needed: the refusal comes before anything is watched.
+    monkeypatch.setitem(sys.modules, "watchfiles", SimpleNamespace(awatch=None))
+    return CliRunner().invoke(main, ["watch", "--skip-connect", *args])
+
+
+@pytest.mark.parametrize("flag", ["--json", "--sarif"])
+@pytest.mark.parametrize("place", ["project/team.code-workspace", "elsewhere/.mcp.json"])
+def test_watch_writes_into_no_hard_link_of_settings(
+    made_up_home: Path, monkeypatch: pytest.MonkeyPatch, flag: str, place: str
+) -> None:
+    settings = _settings(made_up_home, place)
+    output = made_up_home / "project" / "r.out"
+    output.hardlink_to(settings)
+    result = _watch(monkeypatch, made_up_home, flag, str(output))
+    assert result.exit_code == 2 and "several names" in " ".join(result.output.split()), result.output
+    assert settings.read_text(encoding="utf-8") == KEPT
+
+
+@pytest.mark.parametrize("which", ["override", "pin"])
+def test_watch_writes_over_neither_overrides_nor_pins(
+    made_up_home: Path, monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    if which == "override":
+        kept = made_up_home / "project" / "ov.yaml"
+        kept.write_text("{}\n", encoding="utf-8")
+        extra = ["--override-config", str(kept)]
+    else:
+        kept = _settings(made_up_home, ".mcp-audit-pins.yaml")
+        extra = []
+        monkeypatch.setattr("mcp_audit.pinning.DEFAULT_PIN_PATH", kept)
+    before = kept.read_bytes()
+    result = _watch(monkeypatch, made_up_home, *extra, "--json", str(kept))
+    assert result.exit_code == 2 and "aliases" in result.output, result.output
+    assert kept.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "row"),
+    [
+        ("uvx", ["--python=", "made-up-server"], "not checked"),
+        ("uvx", ["--index-url=", "made-up-server"], "not checked"),
+        ("pipx", ["run", "--index-url=", "made-up-server"], "not checked"),
+        ("npm", ["exec", "--registry=", "made-up-server"], "not checked"),
+        ("npx", ["made-up-server@1.2.3"], ">0</span>"),
+    ],
+)
+def test_the_card_does_not_call_an_unread_launch_checked(
+    made_up_home: Path, command: str, args: list[str], row: str
+) -> None:
+    project = made_up_home / "project"
+    server = {"command": command, "args": args}
+    (project / "one.json").write_text(json.dumps({"mcpServers": {"a": server}}))
+    result = CliRunner().invoke(main, ["check", *STATIC, "--card", "card.html"])
+    assert result.exit_code in (0, 1), result.output
+    card = (project / "card.html").read_text(encoding="utf-8")
+    line = card[card.index("Auto-updating launches") :][:160]
+    assert row in line.lower(), line
