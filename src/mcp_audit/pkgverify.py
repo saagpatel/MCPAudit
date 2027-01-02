@@ -336,10 +336,20 @@ class _ParsedArgs:
     uncertain: bool = False  # a word may be the value of an unknown option: reading stopped there
 
 
+def _left_empty(args: list[str], i: int) -> bool:
+    """Whether ``args[i]`` is "--key=" or "-key=" with a word after it that may be its value."""
+    arg = args[i]
+    if not arg.startswith("-") or arg.find("=") != len(arg) - 1:
+        return False
+    return i + 1 < len(args) and not args[i + 1].startswith("-")
+
+
 def _may_take_next(args: list[str], i: int, value_flags: set[str], switches: set[str]) -> bool:
     """Whether the word after ``args[i]``, an option that is no value flag, can be its value."""
     arg = args[i]
-    if i + 1 >= len(args) or args[i + 1].startswith("-") or "=" in arg or arg.startswith("--no-"):
+    if i + 1 >= len(args) or args[i + 1].startswith("-"):
+        return False
+    if "=" in arg or arg.startswith("--no-"):
         return False
     if arg.startswith("--"):
         return arg not in switches
@@ -363,6 +373,15 @@ def parse_runner_args(args: list[str], value_flags: set[str], switches: set[str]
             if i + 1 < len(args):
                 parsed.positional, parsed.rest = args[i + 1], args[i + 2 :]
             return parsed
+        if _left_empty(args, i):
+            parsed.uncertain = True
+            return parsed
+        # uv's "-wPKG==1". A plain word such as "-webhook" stays a doubt, as a one-dash long option.
+        attached = len(arg) > 2 and arg.startswith("-w") and not re.fullmatch(r"-\w[a-z][\w-]*", arg)
+        if attached and "--with" in value_flags:
+            parsed.values.setdefault("-w", []).append(arg[2:].removeprefix("="))
+            i += 1
+            continue
         if arg.startswith("-") and "=" in arg and arg.split("=", 1)[0] in value_flags:
             flag, value = arg.split("=", 1)
             parsed.values.setdefault(flag, []).append(value)
@@ -456,27 +475,32 @@ def _npx_specs(args: list[str]) -> tuple[list[str], bool]:
     return named or [parsed.positional or ""], parsed.uncertain
 
 
-def _npx_refs(args: list[str]) -> list[PackageRef]:
+def _npx_refs(args: list[str]) -> tuple[list[PackageRef], bool]:
     """``npx``: options end at the first positional. Every ``--package``/``-p`` is a
     package; without one, the first positional is."""
-    return _npm_spec_refs(_npx_specs(args)[0])
+    specs, unsure = _npx_specs(args)
+    return _npm_spec_refs(specs), unsure
 
 
-def _npm_refs(args: list[str]) -> list[PackageRef]:
+def _npm_refs(args: list[str]) -> tuple[list[PackageRef], bool]:
     """``npm``: options are read anywhere until ``--`` (unlike npx), and ``-p`` is the
     boolean ``--parseable``, not a package. Only ``exec``/``x`` launch a package: every
     ``--package``, or else the command."""
     packages: list[str] = []
     positionals: list[str] = []
+    unsure = False  # a word may be an option's value: only an explicit --package counts after it
     args = _npm_words(args)
     i = 0
     while i < len(args):
         arg = args[i]
         if arg == "--":
-            positionals.extend(args[i + 1 :])
+            positionals.extend([] if unsure else args[i + 1 :])
             break
         flag, has_value, value = arg.partition("=")
-        if arg.startswith("-") and has_value and flag == "--package":
+        if _left_empty(args, i):
+            unsure = True
+            i += 1
+        elif arg.startswith("-") and has_value and flag == "--package":
             packages.append(value)
             i += 1
         elif arg == "--package":
@@ -487,23 +511,23 @@ def _npm_refs(args: list[str]) -> list[PackageRef]:
         elif arg in _NPM_VALUE_FLAGS:
             i += 2
         elif arg.startswith("-"):
-            if _may_take_next(args, i, _NPM_VALUE_FLAGS, _NPM_SWITCHES | {"-p"}):
-                break
+            unsure = unsure or _may_take_next(args, i, _NPM_VALUE_FLAGS, _NPM_SWITCHES | {"-p"})
             i += 1
         else:
-            positionals.append(arg)
+            if not unsure:
+                positionals.append(arg)
             i += 1
     if not positionals or positionals[0] not in {"exec", "x"}:
-        return []
-    return _npm_spec_refs(packages or positionals[1:2])
+        return [], unsure
+    return _npm_spec_refs(packages or positionals[1:2]), unsure
 
 
-def _uv_tool_run_refs(args: list[str]) -> list[PackageRef]:
+def _uv_tool_run_refs(args: list[str]) -> tuple[list[PackageRef], bool]:
     """``uvx`` / ``uv tool run``: the package (``--from`` or the command) plus ``--with``."""
     parsed = parse_runner_args(args, _UV_VALUE_FLAGS, _UV_SWITCHES)
     source = parsed.values.get("--from", [None])[0] or parsed.positional
     ref = _pypi_ref(source, at_version=True) if source else None
-    return ([ref] if ref else []) + _with_refs(parsed)
+    return ([ref] if ref else []) + _with_refs(parsed), parsed.uncertain
 
 
 def resolve_package_refs(server_config: ServerConfig) -> list[PackageRef]:
@@ -511,11 +535,17 @@ def resolve_package_refs(server_config: ServerConfig) -> list[PackageRef]:
 
     See ``_resolve_package_refs`` for the per-runner grammar.
     """
-    return list(dict.fromkeys(_resolve_package_refs(server_config)))
+    return list(dict.fromkeys(_resolve_package_refs(server_config)[0]))
 
 
-def _resolve_package_refs(server_config: ServerConfig) -> list[PackageRef]:
-    """Resolve the registry packages a server's launch installs and runs.
+def launch_read_fully(server_config: ServerConfig) -> bool:
+    """Whether the start command was read to the package it runs, so that no ref is missing."""
+    return not _resolve_package_refs(server_config)[1]
+
+
+def _resolve_package_refs(server_config: ServerConfig) -> tuple[list[PackageRef], bool]:
+    """Resolve the registry packages a server's launch installs and runs, and say whether
+    reading stopped at a word that may be an option's value.
 
     Best-effort: returns an empty list when the launch isn't a recognised package
     runner or the spec can't be parsed (never invents a ref). Per runner:
@@ -546,17 +576,20 @@ def _resolve_package_refs(server_config: ServerConfig) -> list[PackageRef]:
         if parsed.positional == "tool" and parsed.rest[:1] == ["run"]:
             return _uv_tool_run_refs(parsed.rest[1:])
         if parsed.positional == "run":
-            return _with_refs(parse_runner_args(parsed.rest, _UV_VALUE_FLAGS, _UV_SWITCHES))
-        return []
+            run = parse_runner_args(parsed.rest, _UV_VALUE_FLAGS, _UV_SWITCHES)
+            return _with_refs(run), run.uncertain
+        return [], parsed.uncertain
     if command == "pipx":
         parsed = parse_runner_args(args, _PIPX_VALUE_FLAGS, _PIPX_SWITCHES)
         if parsed.positional != "run":
-            return []
+            return [], parsed.uncertain
         run = parse_runner_args(parsed.rest, _PIPX_VALUE_FLAGS, _PIPX_SWITCHES)
         spec = run.values.get("--spec", [None])[0] or run.positional
         ref = _pypi_ref(spec) if spec else None
-        return ([ref] if ref else []) + _with_refs(run, uv=False)
-    return []
+        return ([ref] if ref else []) + _with_refs(run, uv=False), run.uncertain
+    if command == "docker":  # no registry package to check, but the image may not be read
+        return [], runner_source(command, args)[1]
+    return [], False
 
 
 def runner_source(command: str, args: list[str]) -> tuple[str | None, bool]:
@@ -603,6 +636,10 @@ def verification_coverage(
     artifact: bool = False,
 ) -> CheckCoverage:
     """Account for current, applicable and actually fetched package references."""
+    if not launch_read_fully(server_config):
+        return CheckCoverage(
+            state="partial", reason="start command not read fully; a package may be unchecked"
+        )
     refs = resolve_package_refs(server_config)
     applicable = {
         ref.key() for ref, _ in _iter_pinned_refs(server_config, baseline_hashes or {}, artifact=artifact)

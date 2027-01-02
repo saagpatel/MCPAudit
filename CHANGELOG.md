@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.1] - 2027-01-01
+
+MCPAudit 4.2.1 is 4.2.0 plus security fixes. Report fields and `schema_version` do not change.
+A coverage state or an exit code can: read the [release notes](docs/4.2.1-RELEASE-NOTES.md).
+
+### Fixed
+
+- A report no longer replaces a settings file of an MCP client that the run did not read. Before,
+  `mcp-audit check --config a.json --output-json ~/.claude.json` ended with exit code 0 and had
+  written the report over Claude Code's settings. `check`, `inspect`, `watch` and `skills scan`
+  now write nothing if the output is a settings file in a place a client is known to use, or
+  exists and is named like one: `.claude.json`, `.mcp.json`, `mcp.json`, `mcp_config.json`,
+  `claude_desktop_config.json`, `settings.json`, `settings.local.json`, `managed-settings.json`,
+  `managed-mcp.json`, any `.toml` or `.code-workspace`, a file directly in a `.claude`, `.codex`,
+  `.cursor` or `.vscode` folder, or anything below `Claude Extensions` or
+  `Claude Extensions Settings`. A link is followed to its end. An existing output that is a hard
+  link is refused wherever the command writes into the file itself, because its other names would
+  change with it. If you keep a report under such a name, choose another. A new file is never
+  refused, except by `watch`, which writes its outputs again and again.
+- Not covered by this: Claude Desktop's `config.json` and `developer_settings.json` on Windows,
+  and a settings link inside an extensions folder or a Codex or VS Code profile whose target has
+  another name.
+- Artifact checks say `partial`, never `complete`, for a start command that was not read fully,
+  and `checkup` does not then call its launches checked.
+- `uvx -wPKG==1` is read like `uvx --with PKG==1`.
+
+### Security
+
+- If an option was written with an empty `=` (`--api-key=`) and its value followed as the next
+  word, MCPAudit named that word as the package source, and `pin` with `--verify-artifacts` or
+  `--download-artifacts` could ask a package registry for it.
+- `discover` showed secrets that stood in the start command of a server.
+- Long GitHub app tokens, age secret keys and Google API keys are now recognized by their shape.
+- Still shown, as before: the word after a secret option written with an empty `=` (in the
+  arguments that `discover --verbose` lists, in scan reports and in saved pins), a token given as
+  a query item without a name (`?<token>`), a key in the path of an address, and in the `args`
+  field the value of an option this version can't read.
+
+### Release boundary details
+
+Release status: approved
+Publication decision: GO
+
+Release metadata for all three distributions, the Registry descriptor, Action
+examples, pre-commit example, and `docs/release-state.json` identify 4.2.1.
+Until publication completes, those source references are proposed release
+identities rather than proof that any public artifact or Registry entry exists.
+To go back to 4.2.0, install `mcp-audits==4.2.0`, or `mcp-audits[labs]==4.2.0` if
+labs is in the same environment. That also brings back the faults fixed here.
+
 ## [4.2.0] - 2026-12-25
 
 MCPAudit 4.2.0 finds more servers: those of Codex and of Claude Desktop extensions and, when asked,
@@ -3350,7 +3400,8 @@ real workstations; API surface may still shift before the `1.0.0` stable cut.
 - Risk score output with pass/warn/fail thresholds
 - `mcp-audit` CLI entry point
 
-[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v4.2.0...HEAD
+[Unreleased]: https://github.com/saagpatel/MCPAudit/compare/v4.2.1...HEAD
+[4.2.1]: https://github.com/saagpatel/MCPAudit/compare/v4.2.0...v4.2.1
 [4.2.0]: https://github.com/saagpatel/MCPAudit/compare/v4.1.1...v4.2.0
 [4.1.1]: https://github.com/saagpatel/MCPAudit/compare/v4.1.0...v4.1.1
 [4.1.0]: https://github.com/saagpatel/MCPAudit/compare/v4.0.0...v4.1.0

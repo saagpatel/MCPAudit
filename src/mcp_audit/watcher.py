@@ -19,7 +19,7 @@ import yaml
 from rich.console import Console
 from rich.text import Text
 
-from mcp_audit.artifact_paths import validate_artifact_paths
+from mcp_audit.artifact_paths import refuse_client_configs, refuse_hard_links, validate_artifact_paths
 from mcp_audit.discovery import _DISCOVERERS
 from mcp_audit.models import AuditReport, ClientType, ServerAudit
 from mcp_audit.redaction import one_line, one_line_error, one_line_path
@@ -311,13 +311,14 @@ def _write_outputs(report: AuditReport, json_output: str | None, sarif_output: s
 
 
 def _validate_watch_outputs(json_output: str | None, sarif_output: str | None, inputs: list[Path]) -> None:
-    validate_artifact_paths(
-        [
-            ("--json", Path(json_output) if json_output else None),
-            ("--sarif", Path(sarif_output) if sarif_output else None),
-        ],
-        inputs,
-    )
+    outputs = [
+        ("--json", Path(json_output) if json_output else None),
+        ("--sarif", Path(sarif_output) if sarif_output else None),
+    ]
+    validate_artifact_paths(outputs, inputs)
+    # Last, so that an output which is an input file is still named as that.
+    refuse_client_configs([(flag, path) for flag, path in outputs if path], rewritten=True)
+    refuse_hard_links(outputs, behind_links_only=True)
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
