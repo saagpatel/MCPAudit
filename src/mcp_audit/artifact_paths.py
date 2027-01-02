@@ -79,14 +79,14 @@ def _places(path: Path) -> Iterator[Path]:
     yield place
 
 
-def _named_like_settings(place: Path, *, new_pins: bool = False) -> bool:
-    """``new_pins``: no client keeps YAML settings directly in its folder, so a new pin file may go there."""
+def _named_like_settings(place: Path, *, pins: bool = False) -> bool:
+    """``pins``: no client keeps YAML settings directly in its folder, so a pin file may lie there."""
     name = place.name.casefold()
     folders = [part.casefold() for part in place.parent.parts]
     return (
         name in _SETTINGS_NAMES
         or name.endswith((".toml", ".code-workspace"))
-        or (folders[-1] in _SETTINGS_FOLDERS and not (new_pins and name.endswith((".yaml", ".yml"))))
+        or (folders[-1] in _SETTINGS_FOLDERS and not (pins and name.endswith((".yaml", ".yml"))))
         or not _EXTENSION_FOLDERS.isdisjoint(folders)
     )
 
@@ -172,31 +172,49 @@ def refuse_client_configs(outputs: Iterable[tuple[str, Path]], *, rewritten: boo
             )
 
 
-def refuse_settings_as_pin_file(path: Path) -> None:
-    """A pin file is no settings file of a client.
+def refuse_settings_as_pin_file(path: Path, config: Path | None = None) -> None:
+    """A pin file is no settings file of a client, nor the config that is read.
 
     One that is there counts by what it holds, because people keep pins in a folder of a client, too.
-    The places that clients are known to use stay closed, whatever is in them.
+    The places that clients are known to use stay closed, whatever is in them. A link may lead to pins
+    that are kept elsewhere, but to nothing else: that would be copied into the new pin file.
     """
     from mcp_audit.pinning import holds_only_pins
 
     try:
         places = list(_places(path))
-        new = not (places[-1].exists() or _is_link(path))
         refused = _is_known_settings(places[-1], True) or (
-            any(_named_like_settings(place, new_pins=new) for place in places)
+            any(_named_like_settings(place, pins=True) for place in places)
             and not holds_only_pins(places[-1])
         )
+        there = places[-1].exists()
+        read = there and config is not None and config.exists() and config.samefile(places[-1])
+        stray = there and _is_link(path) and not holds_only_pins(places[-1])
     except (OSError, RuntimeError, ValueError) as exc:
         raise click.BadParameter(
             f"Cannot verify the pin file path: {type(exc).__name__}; no pins were changed.",
             param_hint="--pin-file",
         ) from None
     if refused:
+        problem = "is a settings file of an MCP client, or is named like one and holds no readable pins"
+    elif read:
+        problem = "is the file given as --config"
+    elif stray:
+        problem = "is a link to a file that holds something other than pins"
+    else:
+        return
+    raise click.BadParameter(
+        f"{one_line_path(path)} {problem}. No pins were changed. Choose another name.",
+        param_hint="--pin-file",
+    )
+
+
+def refuse_linked_usual_card(card: Path) -> None:
+    """The usual card is written without being asked where, also in a folder that somebody else made."""
+    if card == Path("checkup.html") and card.is_symlink():
         raise click.BadParameter(
-            f"{one_line_path(path)} is a settings file of an MCP client, or is named like one. "
-            "No pins were changed. Choose another name.",
-            param_hint="--pin-file",
+            "checkup.html is a link here, so nothing was written. Remove it, or name another file.",
+            param_hint="--card",
         )
 
 

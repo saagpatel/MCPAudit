@@ -179,7 +179,7 @@ def pin_command(
     if pin_file:
         from mcp_audit.artifact_paths import refuse_settings_as_pin_file
 
-        refuse_settings_as_pin_file(Path(pin_file))
+        refuse_settings_as_pin_file(Path(pin_file), Path(extra_config) if extra_config else None)
 
     if ctx.invoked_subcommand is not None:
         if any((server_name, clear_server, clear_stale, status, stale, refresh_server, apply_refresh)):

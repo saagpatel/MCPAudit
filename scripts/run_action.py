@@ -134,9 +134,18 @@ def build_command(env: Mapping[str, str], *, check: bool) -> list[str]:
     return [*command, *extra]
 
 
+def refuse_links(env: Mapping[str, str]) -> None:
+    """The checkout may be somebody else's pull request, and a link in it could lead anywhere."""
+    for key in ("SARIF", "JSON"):
+        value = env.get(key, "")
+        if value and not value.startswith("/dev/") and Path(value).is_symlink():
+            raise ValueError(f"The {key.lower()} output is a link; nothing was scanned or written.")
+
+
 def main() -> None:
     check = supports_check()
     try:
+        refuse_links(os.environ)
         command = build_command(os.environ, check=check)
     except ValueError as exc:
         print(f"::error title=MCPAudit::{exc}", file=sys.stderr)

@@ -312,3 +312,30 @@ def test_recorded_failure_is_enforced_by_action_gate() -> None:
         ["bash", "-c", gate["run"]], env={**os.environ, "CODE": "2"}, capture_output=True, text=True
     )
     assert result.returncode == 2
+
+
+@pytest.mark.parametrize(("key", "extra"), [("SARIF", {}), ("JSON", {"SARIF": ""})])
+def test_the_action_writes_no_report_through_a_link(
+    run_action: RunAction, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, extra: dict[str, str]
+) -> None:
+    """The checkout can be somebody else's pull request."""
+    monkeypatch.chdir(tmp_path)
+    Path("report.out").symlink_to(tmp_path / "elsewhere")
+    result, calls, output = run_action(CAPABILITY="expanded", **extra, **{key: "report.out"})
+    assert "is a link" in result.stderr and "exit-code=2" in output
+    assert calls == [["check", "--help"]]
+    result, calls, output = run_action(CAPABILITY="expanded", **extra, **{key: "/dev/stdout"})
+    assert "exit-code=0" in output and len(calls) == 2
+
+
+def test_the_action_uploads_nothing_through_a_link(tmp_path: Path) -> None:
+    (tmp_path / "other").write_text("made up")
+    (tmp_path / "a.sarif").symlink_to(tmp_path / "other")
+    (tmp_path / "b.sarif").write_text("{}")
+    steps = yaml.safe_load((ROOT / "action.yml").read_text())["runs"]["steps"]
+    script = next(step["run"] for step in steps if step.get("id") == "sarif-check")
+    for name, expected in (("a.sarif", "false"), ("b.sarif", "true")):
+        output = tmp_path / f"{name}.out"
+        env = {**os.environ, "SARIF": name, "GITHUB_OUTPUT": str(output)}
+        subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, check=True, capture_output=True)
+        assert output.read_text() == f"exists={expected}\n"

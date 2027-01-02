@@ -8,7 +8,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from mcp_audit.artifact_paths import refuse_client_configs
+from mcp_audit.artifact_paths import refuse_client_configs, refuse_hard_links
 
 
 def _same_path(first: Path, second: Path) -> bool:
@@ -139,7 +139,9 @@ def _write_artifacts(
     if not artifacts:
         return
     _require_descriptor_bound_writes()
-    refuse_client_configs([("output", path) for path, _ in artifacts])
+    outputs = [("output", path) for path, _ in artifacts]
+    refuse_client_configs(outputs)
+    refuse_hard_links(outputs)
     for path, _ in artifacts:
         if _same_path(fixture, path):
             raise ValueError(f"output must not alias the input fixture: {path}")

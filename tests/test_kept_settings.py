@@ -12,6 +12,7 @@ import os
 import sys
 from pathlib import Path
 
+import click
 import pytest
 import yaml
 from click.testing import CliRunner, Result
@@ -134,6 +135,18 @@ def test_an_existing_pin_file_is_known_by_what_it_holds(home: Path, name: str) -
     assert result.exit_code == (2 if name == "mcp.json" else 0), result.output
 
 
+def test_a_damaged_pin_file_in_a_client_folder_can_be_cleared(home: Path) -> None:
+    place = home / ".claude/pins.yaml"
+    assert _run(*PIN, place).exit_code == 0
+    damaged = yaml.safe_load(place.read_text(encoding="utf-8"))
+    del next(iter(damaged["servers"]["a"]["tools"].values()))["hash"]
+    place.write_text(yaml.safe_dump(damaged), encoding="utf-8")
+    assert _run("pin", "--clear", "a", "--pin-file", place).exit_code == 0
+    place.write_text("servers: [", encoding="utf-8")
+    result = _run(*PIN, place)
+    assert result.exit_code == 1 and "cannot parse pin file" in " ".join(result.output.split())
+
+
 def test_a_pin_file_of_version_1_is_known_too(home: Path) -> None:
     from mcp_audit.pinning import holds_only_pins
 
@@ -163,12 +176,61 @@ def test_settings_are_not_taken_for_pins(home: Path, text: str) -> None:
     assert result.exit_code == 2 and place.read_text(encoding="utf-8") == text, result.output
 
 
+def test_the_config_that_is_read_is_no_pin_file(home: Path) -> None:
+    Path("second").hardlink_to("one.json")
+    Path("link").symlink_to("one.json")
+    before = Path("one.json").read_bytes()
+    for name in ("one.json", "./one.json", "second", "link"):
+        result = _run(*PIN, name)
+        assert result.exit_code == 2 and Path("one.json").read_bytes() == before, result.output
+
+
+def test_a_link_as_pin_file_leads_to_pins_or_to_nothing(home: Path) -> None:
+    (home / "hosts.yml").write_text("host.example.test:\n  token: made-up-token\n", encoding="utf-8")
+    Path("pins.yaml").symlink_to(home / "hosts.yml")
+    result = _run(*PIN, "pins.yaml")
+    assert result.exit_code == 2 and Path("pins.yaml").is_symlink(), result.output
+    # Somebody's own link to the pins they keep elsewhere.
+    assert _run(*PIN, home / "kept.yaml").exit_code == 0
+    Path("mine.yaml").symlink_to(home / "kept.yaml")
+    for command in (["pin", "--status", "--pin-file"], PIN):
+        result = _run(*command, "mine.yaml")
+        assert result.exit_code == 0, result.output
+
+
+def test_a_long_pin_file_name_still_works(home: Path) -> None:
+    name = "p" * 240 + ".yaml"
+    for _ in range(2):
+        assert _run(*PIN, name).exit_code == 0
+    assert sorted(os.listdir()) == ["one.json", name, name + ".lock"]
+
+
+@pytest.mark.parametrize("target", ["made-up-key", "not-there-yet"])
+@pytest.mark.parametrize("given", [[], ["--card", "checkup.html"], ["--card", "./checkup.html"]])
+def test_the_usual_card_is_not_written_through_a_link(home: Path, given: list[str], target: str) -> None:
+    place = home / target
+    if target == "made-up-key":
+        place.write_text("made up, must stay", encoding="utf-8")
+    Path("checkup.html").symlink_to(place)
+    result = _run("checkup", "--config", "one.json", *given)
+    assert result.exit_code == 2 and "is a link" in " ".join(result.output.split()), result.output
+    assert (place.read_text(encoding="utf-8") if place.exists() else None) == (
+        "made up, must stay" if target == "made-up-key" else None
+    )
+    Path("checkup.html").unlink()
+    assert _run("checkup", "--config", "one.json", *given).exit_code == 0
+    Path("own.html").symlink_to(home / "elsewhere.html")
+    assert _run("checkup", "--config", "one.json", "--card", "own.html").exit_code == 0
+    assert (home / "elsewhere.html").exists()
+
+
 def test_a_new_pin_file_never_gets_a_settings_name(home: Path) -> None:
     for place in (".claude/new.json", ".codex/config.toml", "work/.mcp.json", ".cursor/mcp.json"):
         result = _run(*PIN, home / place)
         assert result.exit_code == 2 and not (home / place).exists(), result.output
 
 
+_CAPSULE = "distributions/proof/src/proof_before_action/proof_capsule.py"
 LABS = "mcp_audit_labs"
 
 
@@ -188,8 +250,7 @@ def test_a_forced_lab_report_keeps_settings(
     command = getattr(importlib.import_module(f"{LABS}.{module}"), group)
     output = str(_output(home, kind))
     result = CliRunner().invoke(command, ["scan", "input.json", flag, output, "--force"])
-    # A second name is replaced by the new report, and the settings keep their own.
-    assert result.exit_code == (0 if kind == "hard link" else 2), result.output
+    assert result.exit_code == 2, result.output
     assert _kept(home)
 
 
@@ -218,7 +279,7 @@ WRITERS = {
         skillscan_cli._write_report watcher._atomic_write_text""",
     "checked by refuse_settings_as_pin_file; the files beside it are never followed": """
         pinning._file_lock pinning._write""",
-    "checked by refuse_client_configs": """
+    "checked by refuse_client_configs, and by refuse_hard_links where it replaces a file": """
         _artifacts._stage_artifact _artifacts._rollback_created_artifacts _artifacts._write_artifacts
         cli._put diff_cli.__enter__""",
     "writes only into an empty folder, or one that it marked as its own": """
@@ -248,7 +309,8 @@ def _writes(call: ast.Call, around: str) -> bool:
         ]
         return any(isinstance(m, str) and m[:1] in set("wax") and len(m) < 4 for m in modes)
     if name in {"replace", "link", "remove", "unlink", "rename"}:
-        return text.startswith("os.") or name in {"unlink", "rename"}
+        moved = isinstance(call.func, ast.Attribute) and len(call.args) == 1 and not call.keywords
+        return text.startswith("os.") or name in {"unlink", "rename"} or (name == "replace" and moved)
     return name in {
         *("write_text", "write_bytes", "touch", "truncate", "symlink_to", "hardlink_to", "rmtree"),
         *("copy2", "copyfile", "copytree", "move", "urlretrieve", "extractall", "FileHandler", "mkstemp"),
@@ -264,3 +326,37 @@ def test_every_place_that_changes_a_file_was_looked_at() -> None:
                 if any(_writes(call, ast.unparse(function)) for call in calls):
                     found.add(f"{file.stem}.{function.name}")
     assert found == set(" ".join(WRITERS.values()).split())
+
+
+def test_every_output_with_a_name_of_its_own_was_looked_at() -> None:
+    """Such a name can be prepared as a link in a folder that somebody else made."""
+    found = set()
+
+    def walk(command: click.Command, name: str, context: click.Context) -> None:
+        for option in command.params:
+            usual = option.get_default(context)
+            if isinstance(usual, Path) or (isinstance(option.type, click.Path) and isinstance(usual, str)):
+                found.add(f"{name} {option.opts[0]}".strip())
+        if isinstance(command, click.Group):
+            for inner in command.list_commands(context):
+                child = command.get_command(context, inner)
+                assert child is not None, inner
+                walk(child, f"{name} {inner}".strip(), click.Context(child, parent=context))
+
+    walk(main, "", click.Context(main))
+    assert found == {"checkup --card"}
+    relative = set()
+    for file in [*ROOT.glob("src/**/*.py"), *ROOT.glob("distributions/*/src/**/*.py")]:
+        for call in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if isinstance(call, ast.Call) and getattr(call.func, "id", "") == "Path" and call.args:
+                first = call.args[0]
+                if (
+                    isinstance(first, ast.Constant)
+                    and isinstance(first.value, str)
+                    and first.value[:1] != "/"
+                ):
+                    relative.add(first.value)
+    # The card; folders that are refused if they are a link; and two that are only read or compared.
+    assert relative == {"checkup.html", "mcp-audit-trust", "mcp-audit-trust-diff", ".", _CAPSULE}
+    action = yaml.safe_load((ROOT / "action.yml").read_text(encoding="utf-8"))
+    assert {k for k, v in action["inputs"].items() if "." in str(v.get("default", ""))[1:]} == {"sarif"}

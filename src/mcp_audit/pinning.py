@@ -1494,7 +1494,7 @@ class PinStore:
         """Write pin data atomically, by a new file with a name that nobody could prepare."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
         text = yaml.dump(self._data, Dumper=_NoAliasSafeDumper, default_flow_style=False, allow_unicode=True)
-        tmp = self._path.with_name(f".{self._path.name}.{secrets.token_hex(8)}.tmp")
+        tmp = self._path.with_name(f".pins.{secrets.token_hex(8)}.tmp")
         try:
             with tmp.open("x", encoding="utf-8") as handle:
                 handle.write(text)
