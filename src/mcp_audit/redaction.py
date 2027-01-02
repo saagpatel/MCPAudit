@@ -108,7 +108,8 @@ _SECRET_VALUE = re.compile(
     r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
     r"sk-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|"
     r"(?:AKIA|ASIA)[0-9A-Z]{16}|"
-    r"glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}"
+    r"glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|"
+    r"ghs_\d+_eyJ[A-Za-z0-9_.-]{20,}|AIza[0-9A-Za-z_-]{35,}|AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]{50,}"
 )
 _JWT_HEADER = re.compile(r"eyJ[A-Za-z0-9_-]*")
 _JWT_TAIL = re.compile(r"\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")

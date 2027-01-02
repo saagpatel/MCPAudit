@@ -21,6 +21,7 @@
 ## Reference
 
 - [4.2.0 release and upgrade notes](4.2-RELEASE-NOTES.md)
+- [4.2.1 security release notes](4.2.1-RELEASE-NOTES.md)
 - [4.1.1 release and upgrade notes](4.1.1-RELEASE-NOTES.md)
 - [4.1.0 release and upgrade notes](4.1-RELEASE-NOTES.md)
 - [4.0.0 release and upgrade notes](4.0-RELEASE-NOTES.md)

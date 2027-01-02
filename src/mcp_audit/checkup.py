@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from mcp_audit import __version__
 from mcp_audit.models import AuditReport
-from mcp_audit.pkgverify import resolve_package_refs
+from mcp_audit.pkgverify import launch_read_fully, resolve_package_refs
 from mcp_audit.redaction import redacted_excerpt
 
 _STYLE = """
@@ -87,7 +87,11 @@ def vitals(report: AuditReport) -> list[tuple[str, int, bool]]:
             complete("trifecta_check"),
         ),
         ("Lookalike tool names", len(report.shadowing_findings), complete("shadow_check")),
-        ("Auto-updating launches", floating, complete("config_health")),
+        (
+            "Auto-updating launches",
+            floating,
+            complete("config_health") and all(launch_read_fully(audit.server) for audit in report.audits),
+        ),
     ]
 
 

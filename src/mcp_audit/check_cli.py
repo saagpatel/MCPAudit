@@ -15,7 +15,7 @@ import click
 import yaml
 from rich.console import Console
 
-from mcp_audit.artifact_paths import validate_artifact_paths
+from mcp_audit.artifact_paths import refuse_hard_links, validate_artifact_paths
 from mcp_audit.checkup import generate_card, load_previous, sticker
 from mcp_audit.discovery import _SOURCE_DISCOVERERS
 from mcp_audit.engine import ScanOptions, connect_refusal, run_scan
@@ -83,6 +83,7 @@ def _validate_destinations(
 ) -> None:
     try:
         validate_artifact_paths(outputs, inputs)
+        refuse_hard_links(outputs)
     except click.BadParameter as exc:
         raise _recovery_error(
             strip_controls(exc.format_message()),
@@ -863,6 +864,7 @@ def inspect(
                 [("--output-json", output_json)],
                 [Path(path) for path, status in sources.paths if status != "absent"],
             )
+            refuse_hard_links([("--output-json", output_json)])
         except click.BadParameter as exc:
             raise _recovery_error(
                 strip_controls(exc.format_message()),
