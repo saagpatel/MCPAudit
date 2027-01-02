@@ -1,5 +1,6 @@
 """scripts/changelog.py: notes in changes/ become the [Unreleased] section."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -8,7 +9,8 @@ import pytest
 from scripts import changelog
 
 HEAD = "# Changelog\n\n## [Unreleased]\n"
-TAIL = "\n## [1.0.0] - 2026-01-01\n\n- First.\n\n[Unreleased]: https://example.invalid/compare\n"
+LINKS = "\n[Unreleased]: https://example.invalid/compare\n"
+TAIL = "\n## [1.0.0] - 2026-01-01\n\n- First.\n" + LINKS
 
 
 @pytest.fixture
@@ -21,7 +23,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def note(repo: Path, name: str, text: str) -> None:
-    (repo / "changes" / name).write_text(text)
+    (repo / "changes" / name).write_bytes(text.encode("utf-8", "surrogateescape"))
 
 
 def log(repo: Path) -> str:
@@ -76,7 +78,9 @@ def test_a_dry_run_prints_the_section_and_writes_nothing(
 @pytest.mark.parametrize(
     ("name", "text"),
     [("one.md", "- One.\n"), ("one.fix.md", "- One.\n"), ("one.fixed.md", ""), ("one.fixed.md", "One.\n")]
-    + [("one.fixed.md", "- One.\n## [9.9.9]\n"), ("one.fixed.txt", "- One.\n")],
+    + [("one.fixed.md", "- One.\n## [9.9.9]\n"), ("one.fixed.txt", "- One.\n"), (".one.md", "- One.\n")]
+    + [("one.fixed.md", "- One.\n ## [9.9.9]\n"), ("one.fixed.md", "- One.\n\n[1.0.0]: x\n")]
+    + [("one.fixed.md", "- One.\r## [9.9.9]\n"), ("one.fixed.md", "- Not UTF-8: \udcff\n")],
 )
 def test_a_bad_note_stops_before_any_write(repo: Path, name: str, text: str) -> None:
     note(repo, "good.added.md", "- Good.\n")
@@ -90,13 +94,120 @@ def test_a_bad_note_stops_before_any_write(repo: Path, name: str, text: str) -> 
 def test_a_note_in_a_folder_is_not_left_out_in_silence(repo: Path) -> None:
     (repo / "changes/fix").mkdir()
     note(repo, "fix/one.fixed.md", "- One.\n")
-    with pytest.raises(SystemExit, match="fix: name it"):
+    with pytest.raises(SystemExit, match="'fix'"):
         changelog.main(["build"])
 
 
-def test_path_turns_every_slash_of_the_branch_into_a_dash(
+@pytest.mark.parametrize("tail", [TAIL, LINKS, ""])
+def test_a_wrapped_link_does_not_end_the_section(repo: Path, tail: str) -> None:
+    old = HEAD + "\n### Changed\n\n- Follow the\n[migration guide](guide.md) before upgrading.\n"
+    (repo / "CHANGELOG.md").write_text(old + tail)
+    for name in ("one", "two"):
+        note(repo, f"{name}.security.md", f"- {name}, see\n  [the guide](guide.md).\n")
+        changelog.main(["build"])
+    added = "\n### Security\n\n- one, see\n  [the guide](guide.md).\n- two, see\n  [the guide](guide.md).\n"
+    assert log(repo) == old + added + tail
+
+
+def test_a_heading_that_is_no_release_stops_the_run(repo: Path) -> None:
+    (repo / "CHANGELOG.md").write_text(HEAD + "\n## Plans\n" + TAIL)
+    note(repo, "one.fixed.md", "- One.\n")
+    with pytest.raises(SystemExit, match="## Plans"):
+        changelog.main(["build"])
+    assert (repo / "changes/one.fixed.md").exists()
+
+
+@pytest.mark.parametrize("linked", ["changes/one.fixed.md", "changes", "CHANGELOG.md"])
+def test_links_are_refused(repo: Path, tmp_path_factory: pytest.TempPathFactory, linked: str) -> None:
+    note(repo, "one.fixed.md", "- One.\n")
+    outside = tmp_path_factory.mktemp("outside") / "target"
+    (repo / linked).rename(outside)
+    (repo / linked).symlink_to(outside)
+    before = {path: path.read_text() for path in (outside, *outside.glob("*")) if path.is_file()}
+    with pytest.raises(SystemExit, match="link"):
+        changelog.main(["build"])
+    assert {path: path.read_text() for path in before} == before
+    assert (repo / linked).is_symlink()
+    assert log(repo) == HEAD + TAIL
+
+
+def test_a_run_cut_off_between_two_deletions_can_be_repeated(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note(repo, "a.fixed.md", "- A.\n  More of A.\n")
+    note(repo, "b.fixed.md", "- B.\n  More of B.\n- B, too.\n")
+    unlink = Path.unlink
+
+    def fail_at_b(path: Path, missing_ok: bool = False) -> None:
+        if path.name == "b.fixed.md":
+            raise OSError("cut off")
+        unlink(path, missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail_at_b)
+        with pytest.raises(OSError, match="cut off"):
+            changelog.main(["build"])
+    once = log(repo)
+    assert once.count("- B") == 2
+    changelog.main(["build"])
+    assert log(repo) == once
+    assert [path.name for path in (repo / "changes").iterdir()] == ["README.md"]
+
+
+def test_only_the_same_entry_word_for_word_is_left_out(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    subprocess.run(["git", "init", "--quiet", "--initial-branch=codex/fix/a-b", str(repo)], check=True)
-    changelog.main(["path", "fixed"])
-    assert capsys.readouterr().out == "changes/codex-fix-a-b.fixed.md\n"
+    old = HEAD + "\n### Fixed\n\n- One.\n  With more.\n- Two.\n"
+    (repo / "CHANGELOG.md").write_text(old + TAIL)
+    note(repo, "one.fixed.md", "- One.\n- Two.\n")
+    changelog.main(["build"])
+    assert log(repo) == old + "- One.\n" + TAIL
+    assert "'one.fixed.md': already there, not added again: - Two." in capsys.readouterr().err
+
+
+def test_a_failed_write_leaves_the_old_log_and_the_notes(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_: object) -> None:
+        raise OSError("disk full")
+
+    note(repo, "one.fixed.md", "- One.\n")
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="disk full"):
+        changelog.main(["build"])
+    assert log(repo) == HEAD + TAIL
+    assert sorted(path.name for path in repo.iterdir()) == ["CHANGELOG.md", "changes"]
+    assert (repo / "changes/one.fixed.md").exists()
+
+
+def test_the_log_keeps_its_line_endings_and_its_mode(repo: Path) -> None:
+    path = repo / "CHANGELOG.md"
+    path.write_bytes((HEAD + "\n### Fixed\n" + TAIL).replace("\n", "\r\n").encode())
+    path.chmod(0o640)
+    note(repo, "one.fixed.md", "\ufeff- One\u2028more.\r\n  End")
+    changelog.main(["build"])
+    expected = HEAD + "\n### Fixed\n\n- One\u2028more.\n  End\n" + TAIL
+    assert path.read_bytes().decode() == expected.replace("\n", "\r\n")
+    assert path.stat().st_mode & 0o777 == 0o640
+
+
+def test_mixed_line_endings_stop_the_run(repo: Path) -> None:
+    (repo / "CHANGELOG.md").write_bytes((HEAD + TAIL).replace("\n", "\r\n", 1).encode())
+    note(repo, "one.fixed.md", "- One.\n")
+    with pytest.raises(SystemExit, match="line endings"):
+        changelog.main(["build"])
+
+
+def test_branches_that_differ_only_in_a_slash_get_their_own_notes(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+    names = []
+    for branch in ("codex/fix/a-b", "codex/fix-a/b", "codex-fix-a-b"):
+        subprocess.run(["git", "-C", str(repo), "symbolic-ref", "HEAD", f"refs/heads/{branch}"], check=True)
+        changelog.main(["path", "fixed"])
+        names.append(capsys.readouterr().out.strip())
+        (repo / names[-1]).write_text(f"- {branch}.\n")
+    assert names == [
+        f"changes/{name}.fixed.md" for name in ("codex~fix~a-b", "codex~fix-a~b", "codex-fix-a-b")
+    ]
+    changelog.main(["build"])
+    assert log(repo).count("- codex") == 3

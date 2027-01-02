@@ -4,12 +4,18 @@
 python3 scripts/changelog.py path KIND        print the note file for this branch
 python3 scripts/changelog.py build --dry-run  print [Unreleased] with the notes in it
 python3 scripts/changelog.py build            write that to CHANGELOG.md, delete the notes
+
+If a build is cut off, run it again: an entry that is already there word for word is not added twice.
 """
 
 from __future__ import annotations
 
+import os
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,32 +28,64 @@ KINDS = {
     "fixed": "Fixed",
     "security": "Security",
 }
+RELEASE = re.compile(r"## \[?(Unreleased|v?\d+\.)")
+RELEASE_LINK = re.compile(r"\[(Unreleased|v?\d+\.[^]]*)\]:")
 
 
-def read_notes(folder: Path) -> tuple[list[Path], dict[str, list[str]]]:
-    """Every note and its lines by kind. Any bad note stops the run before a write."""
+def read_notes(folder: Path) -> list[tuple[Path, str, list[str]]]:
+    """Every note with its kind and lines. Any bad note stops the run before a write."""
+    if folder.is_symlink() or not folder.is_dir():
+        raise SystemExit("changes/ is missing, or a link instead of a folder")
     found = folder.glob("*")  # not "*.md": a note saved wrongly must not be left out in silence
-    paths = sorted(p for p in found if p.name != "README.md" and not p.name.startswith("."))
-    entries: dict[str, list[str]] = {}
-    for path in paths:
+    paths = sorted(p for p in found if p.name not in ("README.md", ".DS_Store"))
+    for path in paths:  # all of them, before the first is read
+        if path.is_symlink() or not path.is_file():
+            raise SystemExit(f"{path.name!r}: only plain files belong in changes/, no folders and no links")
         _, dot, kind = path.stem.rpartition(".")
-        if path.is_dir() or path.suffix != ".md" or not dot or kind not in KINDS:
-            raise SystemExit(f"{path.name}: name it <branch>.<{'|'.join(KINDS)}>.md")
-        lines = path.read_text(encoding="utf-8").strip().splitlines()
-        if not lines or not lines[0].startswith("- ") or any(line.startswith("#") for line in lines):
-            raise SystemExit(f"{path.name}: write the entry as it should read, from '- ', no headings")
-        entries.setdefault(kind, []).extend(lines)
-    return paths, entries
+        if path.suffix != ".md" or not dot or kind not in KINDS:
+            raise SystemExit(f"{path.name!r}: name it <branch>.<{'|'.join(KINDS)}>.md")
+    notes = []
+    for path in paths:
+        try:
+            lines = path.read_text(encoding="utf-8-sig").strip().split("\n")
+        except UnicodeDecodeError:
+            raise SystemExit(f"{path.name!r}: not UTF-8 text") from None
+        if not lines[0].startswith("- ") or any(re.match(r"(?!- |  )\s*\S", line) for line in lines):
+            raise SystemExit(
+                f"{path.name!r}: start each entry with '- ', indent its other lines by two spaces"
+            )
+        notes.append((path, path.stem.rpartition(".")[2], lines))
+    return notes
 
 
-def join(log: str, entries: dict[str, list[str]]) -> tuple[str, str]:
-    """The log with the entries under [Unreleased], and that section alone."""
+def section_end(lines: list[str], start: int) -> int:
+    """The next release heading or, before the first release, the version links that close the log."""
+    for i in range(start + 1, len(lines)):
+        if RELEASE.match(lines[i]):
+            return i
+        if lines[i].startswith("## "):
+            raise SystemExit(f"CHANGELOG.md: '{lines[i]}' under [Unreleased] is not a release heading")
+    end = len(lines)
+    for i in range(len(lines) - 1, start, -1):
+        if RELEASE_LINK.match(lines[i]):
+            end = i
+        elif lines[i].strip():
+            break
+    return end
+
+
+def entries(lines: list[str]) -> list[str]:
+    """Each '- ' entry with the lines that belong to it."""
+    return [entry.rstrip() for entry in re.split(r"\n(?=- )", "\n".join(lines))]
+
+
+def join(log: str, notes: list[tuple[Path, str, list[str]]]) -> tuple[str, str]:
+    """The log with the notes under [Unreleased], and that section alone."""
     lines = log.split("\n")
     if "## [Unreleased]" not in lines:
         raise SystemExit("CHANGELOG.md has no '## [Unreleased]' heading")
     start = lines.index("## [Unreleased]")
-    after = range(start + 1, len(lines))
-    end = next((i for i in after if lines[i].startswith(("## ", "["))), len(lines))
+    end = section_end(lines, start)
     blocks = [[lines[start]]]  # the section's own text, then one block per "###" heading
     for line in lines[start + 1 : end]:
         if line.startswith("### "):
@@ -59,17 +97,36 @@ def join(log: str, entries: dict[str, list[str]]) -> tuple[str, str]:
             block.pop()
     headings = [f"### {title}" for title in KINDS.values()]
     for kind, heading in zip(KINDS, headings, strict=True):
-        if kind not in entries:
+        new = [(path, entry) for path, its_kind, text in notes if its_kind == kind for entry in entries(text)]
+        if not new:
             continue
         found = next((block for block in blocks if block[0] == heading), None)
         if found is None:
             later = headings[headings.index(heading) + 1 :]
             at = next((i for i, block in enumerate(blocks) if block[0] in later), len(blocks))
-            found = [heading, ""]
+            found = [heading]
             blocks.insert(at, found)
-        found.extend(entries[kind])
+        if len(found) == 1:
+            found.append("")
+        for path, entry in new:
+            if entry in entries(found):
+                print(f"{path.name!r}: already there, not added again: {entry}", file=sys.stderr)
+            else:
+                found.extend(entry.split("\n"))
     section = [line for block in blocks for line in [*block, ""]]
     return "\n".join(lines[:start] + section + lines[end:]), "\n".join(section)
+
+
+def replace(path: Path, text: str) -> None:
+    """Swap in the new text whole, so that a run that is cut off leaves the old file."""
+    handle, name = tempfile.mkstemp(prefix=f"{path.name}.", dir=path.parent)
+    try:
+        with open(handle, "w", encoding="utf-8", newline="") as file:
+            file.write(text)
+        shutil.copymode(path, name)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
 
 
 def main(argv: list[str]) -> None:
@@ -78,21 +135,29 @@ def main(argv: list[str]) -> None:
         branch = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True)
         if not branch.stdout.strip():
             raise SystemExit("not on a branch")
-        print(f"changes/{branch.stdout.strip().replace('/', '-')}.{argv[1]}.md")
+        # Git allows no "~" in a branch name, so two branches never share a note file.
+        print(f"changes/{branch.stdout.strip().replace('/', '~')}.{argv[1]}.md")
     elif argv in (["build"], ["build", "--dry-run"]):
-        paths, entries = read_notes(ROOT / "changes")
-        if not paths:
+        notes = read_notes(ROOT / "changes")
+        if not notes:
             print("No notes in changes/. CHANGELOG.md is unchanged.")
             return
         log = ROOT / "CHANGELOG.md"
-        text, section = join(log.read_text(encoding="utf-8"), entries)
+        if log.is_symlink() or not log.is_file():
+            raise SystemExit("CHANGELOG.md is missing, or a link instead of a file")
+        old = log.read_bytes().decode("utf-8")
+        newline = "\r\n" if "\r\n" in old else "\n"
+        plain = old.replace("\r\n", "\n")
+        if plain.replace("\n", newline) != old:
+            raise SystemExit("CHANGELOG.md mixes two kinds of line endings")
+        text, section = join(plain, notes)
         if "--dry-run" in argv:
             print(section)
             return
-        log.write_text(text, encoding="utf-8")
-        for path in paths:
+        replace(log, text.replace("\n", newline))
+        for path, _, _ in notes:
             path.unlink()
-        print(f"Moved {len(paths)} note(s) into CHANGELOG.md.")
+        print(f"Moved {len(notes)} note(s) into CHANGELOG.md.")
     else:
         raise SystemExit(__doc__)
 
