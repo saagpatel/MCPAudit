@@ -21,7 +21,7 @@ from mcp_audit.models import (
     ServerConfig,
 )
 from mcp_audit.overrides import OverrideApplier
-from mcp_audit.redaction import redact_data, redact_url
+from mcp_audit.redaction import redact_data, redact_text, redact_url
 from mcp_audit.report import error_console
 from mcp_audit.scan_cli import _run_scan as _run_scan
 from mcp_audit.scan_translation import classify_scan_options
@@ -89,7 +89,7 @@ def discover(client_filter: str | None, verbose: bool) -> None:
 
     for s in servers:
         scope = "global" if s.project_path is None else _truncate(s.project_path, 30)
-        command_or_url = terminal_safe(redact_url(s.url) if s.url else s.command or "—")
+        command_or_url = terminal_safe(redact_url(s.url) if s.url else redact_text(s.command or "—"))
         if s.args and not verbose:
             command_or_url.append(f" (+{len(s.args)} args)", style="dim")
         elif s.args and verbose:

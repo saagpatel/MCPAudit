@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A report no longer replaces a settings file of an MCP client that the run did not read. Before,
+  `mcp-audit check --config a.json --output-json ~/.claude.json` wrote the report over Claude Code's
+  settings. `check`, `inspect`, `scan`, `watch` and `skills scan` now write nothing if the output
+  is a settings file in a place a client is known to use, or exists and is named like one:
+  `.claude.json`, `.mcp.json`, `mcp.json`, `mcp_config.json`, `claude_desktop_config.json`,
+  `settings.json`, `settings.local.json`, `managed-settings.json`, `managed-mcp.json`, any `.toml`
+  or `.code-workspace`, a file directly in a `.claude`, `.codex`, `.cursor` or `.vscode` folder, or
+  anything below `Claude Extensions` or `Claude Extensions Settings`. A link is followed to its
+  end. An existing output that is a hard link is refused wherever the command writes into the file
+  itself, because its other names would change with it. If you keep a report under such a name,
+  choose another. A new file is never refused, except by `watch`, which writes its outputs again
+  and again.
+- `watch` also writes nothing over a configuration file that it reads, its override file or the
+  saved pin file.
+- `checkup` does not call launches checked when a start command was not read fully.
+- Not covered by this: Claude Desktop's `config.json` and `developer_settings.json` on Windows,
+  and a settings link inside an extensions folder or a Codex or VS Code profile whose target has
+  another name.
+
+### Changed
+
+- A start command with an option written with an empty `=` is no longer looked up in a package
+  registry. Artifact coverage for it can fall from `complete` to `not_run`, and a policy with
+  `fail_on.coverage` can newly fail.
+
+### Security
+
+- If an option was written with an empty `=` (`--api-key=`) and its value followed as the next
+  word, MCPAudit named that word as the package source, and `pin` with `--verify-artifacts` or
+  `--download-artifacts` could ask a package registry for it. 2.12.1 left this case open.
+- `discover` showed secrets that stood in the start command of a server.
+- Long GitHub app tokens, age secret keys and Google API keys are now recognized by their shape.
+- Still shown, as before: the word after a secret option written with an empty `=` (in the
+  arguments that `discover --verbose` lists, in scan reports and in saved pins), a token given as
+  a query item without a name (`?<token>`), a key in the path of an address, and in the `args`
+  field the value of an option this version can't read.
+
 ## [2.12.1] - 2026-12-25
 
 MCPAudit 2.12.1 is 2.12.0 plus security fixes, for people who stay on 2.x. This line gets

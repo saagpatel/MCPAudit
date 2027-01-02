@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from mcp_audit.artifact_paths import refuse_client_configs, refuse_hard_links
 from mcp_audit.skillscan import SkillscanInputError, scan_path
 from mcp_audit.skillscan_models import SkillscanReport, report_json_bytes
 from mcp_audit.terminal_text import strip_controls, terminal_safe
@@ -82,6 +83,12 @@ def _render_report(report: SkillscanReport) -> None:
 )
 def skillscan(path: Path, name: str | None, json_out: Path | None) -> None:
     """Statically scan a skill directory or .mcpb/.zip bundle offline."""
+    if json_out is not None:
+        try:
+            refuse_client_configs([("--json-out", json_out)])
+            refuse_hard_links([("--json-out", json_out)])
+        except click.BadParameter as exc:
+            raise SkillscanUsageError(exc.format_message()) from None
     try:
         report = scan_path(path, name=name)
         if json_out is not None:
