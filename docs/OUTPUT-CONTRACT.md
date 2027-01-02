@@ -486,7 +486,9 @@ counts as the same if only its case differs. While a config sits in a folder tha
 may not be opened, no report is written: that config could be a link to the
 destination. Not covered: another program that swaps files between this look and the
 write, or that moves a config to the destination while the scan runs. Existing distinct artifact files may still
-be overwritten. Report fields and `schema_version` are unchanged.
+be overwritten, except a settings file of an MCP client: `check`, `inspect`, `watch` and `skills scan` write
+nothing to one in a known place, or to an existing file named like one (`watch` also refuses the name before the
+file exists). Report fields and `schema_version` are unchanged.
 
 Discovery reads only supported adapter candidates and the selected project
 (cwd by default, `--project PATH` to select another). It skips symlinks, rejects
@@ -1759,7 +1761,8 @@ Package verification requires current package references with usable baselines
 for the exact configured package/version and successful registry hash or byte
 verification for every reference. A removed, changed, or floated version with
 no applicable baseline is `not_run`; mixed applicability or an unavailable
-fetch is `partial`. A nonempty old baseline and an empty findings list do not
+fetch is `partial`. So is a start command that was not read to the package it runs
+because the value of an option is unclear. A nonempty old baseline and an empty findings list do not
 prove verification ran. Integrity checks are `partial` when a pinned artifact
 cannot be hashed, is excluded by sensitive-path protection (checking both the
 stored path and its resolved target), or cannot be resolved. Excluded entries

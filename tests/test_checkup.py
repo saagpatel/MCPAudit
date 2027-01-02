@@ -119,6 +119,14 @@ def test_auto_updating_count_uses_local_package_reference_parser(
     assert vitals(report)[-1] == ("Auto-updating launches", floating, True)
 
 
+def test_auto_updating_count_is_not_complete_when_a_start_command_was_not_read(
+    report: AuditReport,
+) -> None:
+    report.audits[0].server.command = "uvx"
+    report.audits[0].server.args = ["--python=", "made-up-server"]
+    assert vitals(report)[-1] == ("Auto-updating launches", 0, False)
+
+
 def test_grade_and_optional_comparison_reuse_d6_without_score_changes(report: AuditReport) -> None:
     before = report.model_copy(deep=True)
     before.scan_timestamp -= timedelta(hours=1)

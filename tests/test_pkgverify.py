@@ -505,3 +505,47 @@ def test_malformed_requirements_are_rejected_promptly(spec: str) -> None:
         assert resolve_package_refs(_cfg(command, args)) == []
     PackageVerifier(fetch=lambda ref: None).capture(_cfg("uvx", [spec]))
     assert time.perf_counter() - started < 2.0
+
+
+# Each command has an option written with an empty "=". MCPAudit 4.2.0 read past it and checked
+# the server's own package (the last key), so a changed hash there was reported as HIGH.
+@pytest.mark.parametrize(
+    ("command", "args", "keys"),
+    [
+        ("uvx", ["--with", "dep==1", "--python=", "server==1"], ["pypi:dep:1", "pypi:server:1"]),
+        (
+            "uv",
+            ["tool", "run", "--with", "dep==1", "--python=", "server==1"],
+            ["pypi:dep:1", "pypi:server:1"],
+        ),
+        ("pipx", ["run", "--with", "dep==1", "--index-url=", "server==1"], ["pypi:dep:1", "pypi:server:1"]),
+        (
+            "npx",
+            ["--package=dep@1.0.0", "--registry=", "x", "--package=server@1.0.0", "cmd"],
+            ["npm:dep:1.0.0", "npm:server:1.0.0"],
+        ),
+        ("npm", ["exec", "--registry=", "server@1.0.0"], ["npm:server:1.0.0"]),
+        ("docker", ["run", "--env=", "K=v", "image:1"], ["npm:server:1.0.0"]),
+    ],
+    ids=["uvx", "uv tool run", "pipx run", "npx", "npm exec", "docker"],
+)
+def test_a_start_command_not_read_fully_is_never_covered_completely(
+    command: str, args: list[str], keys: list[str]
+) -> None:
+    cfg = _cfg(command, args)
+    baseline = {key: "saved" for key in keys}
+    table = {**baseline, keys[-1]: "changed"}
+    verified: set[str] = set()
+    found = PackageVerifier(fetch=lambda ref: table.get(ref.key())).analyze_server(
+        "srv", cfg, baseline, verified
+    )
+    coverage = verification_coverage(cfg, baseline, verified)
+    assert any(f.severity == "HIGH" for f in found) or coverage.state == "partial"
+    assert coverage.state == "partial" and "not read fully" in coverage.reason
+
+
+@pytest.mark.parametrize("flag", ["-wdep==1", "-w=dep==1"])
+@pytest.mark.parametrize("command", [["uvx"], ["uv", "tool", "run"]])
+def test_an_attached_with_value_is_read(command: list[str], flag: str) -> None:
+    refs = resolve_package_refs(_cfg(command[0], [*command[1:], flag, "server==1"]))
+    assert [(ref.name, ref.version) for ref in refs] == [("server", "1"), ("dep", "1")]

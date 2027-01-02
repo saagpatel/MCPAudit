@@ -13,7 +13,7 @@ import anyio
 import click
 from pydantic import ValidationError
 
-from mcp_audit.artifact_paths import validate_artifact_paths
+from mcp_audit.artifact_paths import refuse_client_configs, validate_artifact_paths
 from mcp_audit.redaction import one_line_path
 from mcp_audit.trust.local import LocalError, read_project, resolve_folder, tree_digest
 from mcp_audit.trust.models import TrustPin
@@ -55,7 +55,10 @@ def _outputs(folders: list[Path], pin: Path | None) -> tuple[Path, Path, Path]:
         if pin_file.exists() and pin_file.samefile(pin):
             # Never move the baseline: a drifted surface must not become the next anchor.
             pin_file = folders[-1] / "pin.new.json"
-        validate_artifact_paths([("--out", path) for path in (card_file, page_file, pin_file)], [pin])
+        outputs = [("--out", path) for path in (card_file, page_file, pin_file)]
+        validate_artifact_paths(outputs, [pin])
+    else:
+        refuse_client_configs([("--out", path) for path in (card_file, page_file, pin_file)])
     return card_file, page_file, pin_file
 
 
